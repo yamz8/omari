@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QImage>
 #include <QList>
 #include <QString>
 #include <QVector>
@@ -61,6 +62,17 @@ struct LoadResult {
 LoadResult loadScan(const QString &path, const QString &seriesId = {});
 
 namespace scan {
+// One slice as gray levels: plane 0 is axial, 1 coronal, 2 sagittal; the
+// window is `width` wide around `level`. One pixel per voxel.
+QImage renderSlice(const Volume &volume, int plane, int slice, int time, double level, double width);
+// How many slices the plane has.
+int sliceCount(const Volume &volume, int plane);
+// The size in millimeters of one pixel of a slice of the plane, across and down.
+QSizeF pixelSize(const Volume &volume, int plane);
+// The slice stretched so that its pixels are square, as it lies in the patient.
+QImage squarePixels(const Volume &volume, int plane, const QImage &slice);
+// Writes the image as a PNG, whole or not at all.
+bool savePng(const QImage &image, const QString &path);
 // directions[a][v] is how far voxel axis v runs along patient axis a (left,
 // posterior, superior). Turns the grid to those patient axes by swapping and
 // flipping its own, never resampling, and works out its display range.

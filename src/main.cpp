@@ -14,30 +14,31 @@
 
 #include <cstdio>
 
+#define OMARI_VERSION "0.2.0"
+
 #include "backend.h"
+#include "cli.h"
 #include "portalfilepicker.h"
 #include "sliceitem.h"
 #include "theme.h"
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
-    // QGuiApplication aborts without a display, so these answer before it.
-    for (int i = 1; i < argc; ++i) {
-        if (qstrcmp(argv[i], "--version") == 0 || qstrcmp(argv[i], "-v") == 0) {
-            puts("omari 0.1.0");
+    // QGuiApplication aborts without a display, so what needs no window is
+    // answered before it, by an application that needs none.
+    const QString first = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString();
+    if (isCliCommand(first) || first == "--help" || first == "-h" || first == "--version" || first == "-v") {
+        QCoreApplication app(argc, argv);
+        if (first == "--version" || first == "-v") {
+            puts("omari " OMARI_VERSION);
             return 0;
         }
-        if (qstrcmp(argv[i], "--help") == 0 || qstrcmp(argv[i], "-h") == 0) {
-            puts("Usage: omari [scan]\n\n"
-                 "Views an MRI scan: a NIfTI file (.nii, .nii.gz), a DICOM file with the\n"
-                 "rest of its series, or a folder holding a DICOM series.");
-            return 0;
-        }
+        return runCli(app.arguments());
     }
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("omari");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion(OMARI_VERSION);
 
     // Matches the window to omari.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers
@@ -57,8 +58,12 @@ int main(int argc, char *argv[]) {
     Backend backend(&picker);
     qmlRegisterType<SliceItem>("Omari", 1, 0, "SliceView");
     // A relative path is the shell's, so it is resolved before anything else.
-    if (const QStringList arguments = app.arguments(); arguments.size() > 1)
-        backend.openPath(QFileInfo(arguments.at(1)).absoluteFilePath());
+    // `omari open scan` and `omari scan` both open it.
+    QStringList arguments = app.arguments().mid(1);
+    if (arguments.value(0) == "open")
+        arguments.removeFirst();
+    if (!arguments.isEmpty())
+        backend.openPath(QFileInfo(arguments.constFirst()).absoluteFilePath());
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

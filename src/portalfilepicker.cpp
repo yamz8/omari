@@ -12,6 +12,7 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDir>
+#include <QFileInfo>
 #include <QRandomGenerator>
 
 namespace {
@@ -123,6 +124,21 @@ void PortalFilePicker::openScan() {
     requestFile(QStringLiteral("OpenFile"), tr("Open Scan"), options);
 }
 
+void PortalFilePicker::saveImage(const QUrl &suggestedUrl) {
+    const QFileInfo target(suggestedUrl.toLocalFile());
+    const PortalFileFilter png{tr("PNG image"), {{0, QStringLiteral("*.png")}}};
+
+    QVariantMap options;
+    options.insert(QStringLiteral("accept_label"), tr("Save"));
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("current_folder"), portalPathBytes(target.absolutePath()));
+    options.insert(QStringLiteral("current_name"), target.fileName());
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{png}));
+    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(png));
+
+    requestFile(QStringLiteral("SaveFile"), tr("Save Slice"), options);
+}
+
 bool PortalFilePicker::connectToRequestPath(const QString &path) {
     m_pendingPath = path;
     return QDBusConnection::sessionBus().connect(
@@ -171,6 +187,7 @@ void PortalFilePicker::requestFile(const QString &method, const QString &title, 
         QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2").arg(sender, token);
 
     m_pending = true;
+    m_saving = method == QStringLiteral("SaveFile");
     if (!connectToRequestPath(predictedPath)) {
         clearPending();
         emit failed(tr("Could not listen for the portal file picker response."));
@@ -217,13 +234,18 @@ void PortalFilePicker::requestFile(const QString &method, const QString &title, 
 }
 
 void PortalFilePicker::handleResponse(uint response, const QVariantMap &results) {
+    const bool saving = m_saving;
     clearPending();
 
     if (response != 0)
         return;
 
     const QStringList uris = results.value(QStringLiteral("uris")).toStringList();
-    if (!uris.isEmpty())
+    if (uris.isEmpty())
+        return;
+    if (saving)
+        emit saveSelected(QUrl(uris.first()));
+    else
         emit openSelected(QUrl(uris.first()));
 }
 

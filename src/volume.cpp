@@ -2,6 +2,7 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 
 #include <algorithm>
 #include <cmath>
@@ -130,6 +131,51 @@ std::shared_ptr<const Volume> finish(Volume in, const double directions[3][3], b
         out->high = highest;
     }
     return out;
+}
+
+
+int sliceCount(const Volume &v, int plane) {
+    return plane == 0 ? v.nz : plane == 1 ? v.ny : v.nx;
+}
+
+QSizeF pixelSize(const Volume &v, int plane) {
+    return plane == 0 ? QSizeF(v.sx, v.sy) : plane == 1 ? QSizeF(v.sx, v.sz) : QSizeF(v.sy, v.sz);
+}
+
+QImage renderSlice(const Volume &v, int plane, int at, int time, double level, double width) {
+    const int w = plane == 2 ? v.ny : v.nx;
+    const int h = plane == 0 ? v.ny : v.nz;
+    QImage image(w, h, QImage::Format_Grayscale8);
+    const double low = level - width / 2;
+    const double scale = 255.0 / width;
+    for (int row = 0; row < h; ++row) {
+        uchar *line = image.scanLine(row);
+        for (int column = 0; column < w; ++column) {
+            // The head is at the top of a coronal or sagittal slice, so those
+            // read the volume from its last z down.
+            const float value = plane == 0   ? v.at(column, row, at, time)
+                                : plane == 1 ? v.at(column, at, v.nz - 1 - row, time)
+                                             : v.at(at, column, v.nz - 1 - row, time);
+            line[column] = uchar(std::clamp((value - low) * scale, 0.0, 255.0));
+        }
+    }
+    return image;
+}
+
+QImage squarePixels(const Volume &volume, int plane, const QImage &slice) {
+    // The finer of the two spacings sets the pixel, so nothing is thrown away.
+    const QSizeF mm = pixelSize(volume, plane);
+    const double finest = std::min(mm.width(), mm.height());
+    const QSize size(qRound(slice.width() * mm.width() / finest), qRound(slice.height() * mm.height() / finest));
+    return size == slice.size() ? slice : slice.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+}
+
+bool savePng(const QImage &image, const QString &path) {
+    QSaveFile file(path);
+    // Where no temporary file can be written, fail rather than write over
+    // whatever is there in place.
+    file.setDirectWriteFallback(false);
+    return file.open(QIODevice::WriteOnly) && image.save(&file, "PNG") && file.commit();
 }
 
 }

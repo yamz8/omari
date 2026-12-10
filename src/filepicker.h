@@ -3,7 +3,7 @@
 #include <QObject>
 #include <QUrl>
 
-// The open dialog, behind an interface so that tests can put a fake in its
+// The open and save dialogs, behind an interface so that tests can put a fake in its
 // place.
 class FilePicker : public QObject {
     Q_OBJECT
@@ -13,8 +13,11 @@ public:
     virtual ~FilePicker() = default;
 
     virtual void openScan() = 0;
+    // Asks where to save a picture of the slice, offering this name and folder.
+    virtual void saveImage(const QUrl &suggestedUrl) = 0;
 
 signals:
     void openSelected(const QUrl &url);
+    void saveSelected(const QUrl &url);
     void failed(const QString &message);
 };

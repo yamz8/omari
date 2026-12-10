@@ -16,6 +16,7 @@ public:
     ~PortalFilePicker() override;
 
     void openScan() override;
+    void saveImage(const QUrl &suggestedUrl) override;
 
 private slots:
     void handleResponse(uint response, const QVariantMap &results);
@@ -29,6 +30,7 @@ private:
 
     QString m_pendingPath;
     bool m_pending = false;
+    bool m_saving = false;
     // Bumped per request, so a late reply for a replaced request is ignored.
     int m_pendingGeneration = 0;
     QDBusPendingCallWatcher *m_pendingWatcher = nullptr;

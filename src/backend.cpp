@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QStandardPaths>
 #include <QtConcurrent>
 
 #include <algorithm>
@@ -13,6 +14,7 @@ Backend::Backend(FilePicker *picker, QObject *parent) : QObject(parent), m_picke
     if (!m_picker)
         return;
     connect(m_picker, &FilePicker::openSelected, this, &Backend::open);
+    connect(m_picker, &FilePicker::saveSelected, this, [this](const QUrl &url) { saveSlice(url.toLocalFile()); });
     connect(m_picker, &FilePicker::failed, this, [this](const QString &message) {
         m_error = "picker";
         m_errorDetail = message;
@@ -36,20 +38,42 @@ void Backend::open(const QUrl &url) {
     openPath(url.isLocalFile() ? url.toLocalFile() : url.toString());
 }
 
-void Backend::openPath(const QString &path) {
+QVariantList Backend::series() const {
+    QVariantList list;
+    for (const SeriesInfo &info : m_series) {
+        list << QVariantMap{{"id", info.id}, {"number", info.number}, {"description", info.description},
+                            {"modality", info.modality}, {"images", info.images}, {"columns", info.columns},
+                            {"rows", info.rows}};
+    }
+    return list;
+}
+
+int Backend::seriesIndex() const {
+    for (int i = 0; i < m_series.size(); ++i)
+        if (m_series[i].id == m_seriesId)
+            return i;
+    return -1;
+}
+
+void Backend::chooseSeries(int index) {
+    if (index >= 0 && index < m_series.size() && m_series[index].id != m_seriesId)
+        openPath(m_path, m_series[index].id);
+}
+
+void Backend::openPath(const QString &path, const QString &seriesId) {
     if (m_watcher) {
         m_watcher->disconnect(this);
         connect(m_watcher, &QFutureWatcherBase::finished, m_watcher, &QObject::deleteLater);
     }
     m_watcher = new QFutureWatcher<LoadResult>(this);
     connect(m_watcher, &QFutureWatcherBase::finished, this, &Backend::finishLoading);
-    // Cleaned first, so that a folder given with a trailing slash has a name.
-    m_loadingName = QFileInfo(QDir::cleanPath(path)).fileName();
+    // Cleaned, so that a folder given with a trailing slash has a name.
+    m_loadingPath = QDir::cleanPath(path);
     m_loading = true;
     m_error.clear();
     m_errorDetail.clear();
     emit statusChanged();
-    m_watcher->setFuture(QtConcurrent::run(loadScan, path, QString()));
+    m_watcher->setFuture(QtConcurrent::run(loadScan, path, seriesId));
 }
 
 void Backend::finishLoading() {
@@ -61,7 +85,11 @@ void Backend::finishLoading() {
     m_errorDetail = result.detail;
     if (result.volume) {
         m_volume = result.volume;
-        m_fileName = m_loadingName;
+        m_path = m_loadingPath;
+        m_fileName = QFileInfo(m_path).fileName();
+        m_series = result.series;
+        m_seriesId = result.seriesId;
+        m_time = 0;
         m_plane = 0;
         m_slice[0] = m_volume->nz / 2;
         m_slice[1] = m_volume->ny / 2;
@@ -76,20 +104,73 @@ void Backend::finishLoading() {
 }
 
 int Backend::sliceCount() const {
-    if (!m_volume)
-        return 0;
-    return m_plane == 0 ? m_volume->nz : m_plane == 1 ? m_volume->ny : m_volume->nx;
+    return m_volume ? scan::sliceCount(*m_volume, m_plane) : 0;
 }
 
 double Backend::aspect() const {
     if (!m_volume)
         return 1;
+    const QSizeF mm = scan::pixelSize(*m_volume, m_plane);
+    return (m_image.width() * mm.width()) / (m_image.height() * mm.height());
+}
+
+void Backend::setVolume(int volume) {
+    if (!m_volume)
+        return;
+    volume = std::clamp(volume, 0, m_volume->nt - 1);
+    if (volume == m_time)
+        return;
+    m_time = volume;
+    render();
+    emit viewChanged();
+}
+
+QVariantMap Backend::probe(double column, double row) const {
+    if (!m_volume || column < 0 || row < 0 || column >= m_image.width() || row >= m_image.height())
+        return {};
     const Volume &v = *m_volume;
-    switch (m_plane) {
-    case 0: return (v.nx * v.sx) / (v.ny * v.sy);
-    case 1: return (v.nx * v.sx) / (v.nz * v.sz);
-    default: return (v.ny * v.sy) / (v.nz * v.sz);
-    }
+    const int u = int(column), w = int(row), at = m_slice[m_plane];
+    const int x = m_plane == 2 ? at : u;
+    const int y = m_plane == 0 ? w : m_plane == 1 ? at : u;
+    const int z = m_plane == 0 ? at : v.nz - 1 - w;
+    return {{"x", x}, {"y", y}, {"z", z}, {"value", v.at(x, y, z, m_time)}};
+}
+
+double Backend::distance(double column1, double row1, double column2, double row2) const {
+    if (!m_volume)
+        return 0;
+    const QSizeF mm = scan::pixelSize(*m_volume, m_plane);
+    return std::hypot((column2 - column1) * mm.width(), (row2 - row1) * mm.height());
+}
+
+QString Backend::suggestedName() const {
+    // Without the extensions a scan's name carries: scan.nii.gz, IM0001.dcm.
+    QString base = m_fileName;
+    for (const char *ending : {".gz", ".nii", ".dcm", ".ima"})
+        if (base.endsWith(ending, Qt::CaseInsensitive))
+            base.chop(qstrlen(ending));
+    static const char *planes[] = {"axial", "coronal", "sagittal"};
+    return QString("%1-%2-%3.png").arg(base, planes[m_plane]).arg(slice() + 1, 3, 10, QChar('0'));
+}
+
+void Backend::exportSlice() {
+    if (!m_volume || !m_picker)
+        return;
+    const QString pictures = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    const QString folder = QDir(pictures).exists() ? pictures : QDir::homePath();
+    m_picker->saveImage(QUrl::fromLocalFile(folder + "/" + suggestedName()));
+}
+
+bool Backend::saveSlice(const QString &path) {
+    if (!m_volume)
+        return false;
+    const bool written = scan::savePng(scan::squarePixels(*m_volume, m_plane, m_image), path);
+    m_error = written ? QString() : "save";
+    m_errorDetail = written ? QString() : QFileInfo(path).fileName();
+    emit statusChanged();
+    if (written)
+        emit saved(QFileInfo(path).fileName());
+    return written;
 }
 
 QString Backend::edge(int side) const {
@@ -159,23 +240,5 @@ void Backend::resetWindow() {
 }
 
 void Backend::render() {
-    const Volume &v = *m_volume;
-    const int at = m_slice[m_plane];
-    const int w = m_plane == 2 ? v.ny : v.nx;
-    const int h = m_plane == 0 ? v.ny : v.nz;
-    QImage image(w, h, QImage::Format_Grayscale8);
-    const double low = m_level - m_width / 2;
-    const double scale = 255.0 / m_width;
-    for (int row = 0; row < h; ++row) {
-        uchar *line = image.scanLine(row);
-        for (int column = 0; column < w; ++column) {
-            // The head is at the top of a coronal or sagittal slice, so those
-            // read the volume from its last z down.
-            const float value = m_plane == 0   ? v.at(column, row, at)
-                                : m_plane == 1 ? v.at(column, at, v.nz - 1 - row)
-                                               : v.at(at, column, v.nz - 1 - row);
-            line[column] = uchar(std::clamp((value - low) * scale, 0.0, 255.0));
-        }
-    }
-    m_image = image;
+    m_image = scan::renderSlice(*m_volume, m_plane, m_slice[m_plane], m_time, m_level, m_width);
 }

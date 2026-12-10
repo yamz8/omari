@@ -17,6 +17,9 @@
 #include "filepicker.h"
 #include "sliceitem.h"
 #include "volume.h"
+#include <QJsonArray>
+#include <QProcess>
+#include <QSignalSpy>
 #include <QtEndian>
 #include <zlib.h>
 #include "theme.h"
@@ -253,7 +256,10 @@ QByteArray dicom(const DicomOptions &o) {
 class FakePicker : public FilePicker {
 public:
     void openScan() override { ++asked; }
+    void saveImage(const QUrl &url) override { offered = url; }
     int asked = 0;
+    // The name and folder the last save dialog would have opened on.
+    QUrl offered;
 };
 
 QJsonObject readCatalog(const QString &path) {
@@ -678,6 +684,154 @@ private slots:
         QVERIFY(qGray(backend.image().pixel(0, 0)) > qGray(backend.image().pixel(3, 2)));
     }
 
+    void backendStepsThroughVolumesAndSeries() {
+        QTemporaryDir dir;
+        QByteArray bytes = nifti(false);
+        put<qint16>(bytes, 40, 4);
+        put<qint16>(bytes, 48, 2);
+        for (qint16 i = 0; i < 24; ++i) {
+            bytes.append(2, '\0');
+            put<qint16>(bytes, bytes.size() - 2, qint16(100 + i));
+        }
+        QVERIFY(write(dir.path() + "/series.nii", bytes));
+        Backend backend;
+        backend.openPath(dir.path() + "/series.nii");
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(backend.volumeCount(), 2);
+        QCOMPARE(backend.series().size(), 0);
+        backend.setSlice(0);
+        QCOMPARE(backend.probe(1, 0).value("value").toDouble(), 1.0);
+        backend.setVolume(5);
+        QCOMPARE(backend.volume(), 1);
+        QCOMPARE(backend.probe(1, 0).value("value").toDouble(), 101.0);
+
+        // A study of two series: the other one opens by its place in the list.
+        QDir(dir.path()).mkdir("study");
+        DicomOptions o;
+        o.series = "1.1"; o.seriesNumber = 1; o.description = "T1"; o.value = 5;
+        QVERIFY(write(dir.path() + "/study/a.dcm", dicom(o)));
+        QVERIFY(write(dir.path() + "/study/b.dcm", [&] { o.position = "0\\0\\4"; return dicom(o); }()));
+        o.series = "2.2"; o.seriesNumber = 2; o.description = ""; o.value = 9;
+        QVERIFY(write(dir.path() + "/study/c.dcm", dicom(o)));
+        backend.openPath(dir.path() + "/study/");
+        QTRY_COMPARE(backend.fileName(), QString("study"));
+        QCOMPARE(backend.series().size(), 2);
+        QCOMPARE(backend.seriesIndex(), 0);
+        QCOMPARE(backend.depth(), 2);
+        QCOMPARE(backend.volume(), 0);
+        backend.chooseSeries(1);
+        QTRY_COMPARE(backend.seriesIndex(), 1);
+        QCOMPARE(backend.depth(), 1);
+        QCOMPARE(backend.fileName(), QString("study"));
+        QCOMPARE(backend.probe(0, 0).value("value").toDouble(), 28.0);
+    }
+
+    void backendProbesAndMeasures() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
+        Backend backend;
+        backend.openPath(dir.path() + "/scan.nii");
+        QTRY_VERIFY(backend.loaded());
+        backend.setSlice(0);
+
+        // A point of the slice names its voxel, whichever plane it is cut in.
+        QVariantMap at = backend.probe(3.5, 2.5);
+        QCOMPARE(QList<int>({at["x"].toInt(), at["y"].toInt(), at["z"].toInt()}), QList<int>({3, 2, 0}));
+        QCOMPARE(at["value"].toDouble(), 0.0);
+        QVERIFY(backend.probe(4, 0).isEmpty());
+        QVERIFY(backend.probe(-0.5, 0).isEmpty());
+        backend.setPlane(2);
+        backend.setSlice(3);
+        // Sagittal: across is y, and the top row is the highest z.
+        at = backend.probe(2, 0);
+        QCOMPARE(QList<int>({at["x"].toInt(), at["y"].toInt(), at["z"].toInt()}), QList<int>({3, 2, 1}));
+        QCOMPARE(at["value"].toDouble(), 12.0);
+
+        // Voxels are 1 by 2 by 3 mm: distances are in the patient, not pixels.
+        backend.setPlane(0);
+        QCOMPARE(backend.distance(0, 0, 3, 0), 3.0);
+        QCOMPARE(backend.distance(0, 0, 0, 2), 4.0);
+        QCOMPARE(backend.distance(0, 0, 3, 2), 5.0);
+        backend.setPlane(1);
+        QCOMPARE(backend.distance(0, 0, 0, 1), 3.0);
+    }
+
+    void aSliceIsSavedWithSquarePixels() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/scan.nii.gz", gzip(nifti(true))));
+        FakePicker picker;
+        Backend backend(&picker);
+        backend.openPath(dir.path() + "/scan.nii.gz");
+        QTRY_VERIFY(backend.loaded());
+
+        // The dialog opens on a name that says what the picture is.
+        backend.exportSlice();
+        QCOMPARE(picker.offered.fileName(), QString("scan-axial-002.png"));
+
+        QSignalSpy saved(&backend, &Backend::saved);
+        emit picker.saveSelected(QUrl::fromLocalFile(dir.path() + "/slice.png"));
+        QCOMPARE(saved.size(), 1);
+        QCOMPARE(saved[0][0].toString(), QString("slice.png"));
+        // 4 by 3 voxels of 1 by 2 mm: twice as tall once the pixels are square.
+        const QImage image(dir.path() + "/slice.png");
+        QCOMPARE(image.size(), QSize(4, 6));
+        QCOMPARE(qGray(image.pixel(0, 0)), qGray(backend.image().pixel(0, 0)));
+
+        // A place that can't be written says so, and writes nothing.
+        emit picker.saveSelected(QUrl::fromLocalFile(dir.path() + "/no/such/folder/slice.png"));
+        QCOMPARE(saved.size(), 1);
+        QCOMPARE(backend.error(), QString("save"));
+        QCOMPARE(backend.errorDetail(), QString("slice.png"));
+    }
+
+    void commandsNeedNoDisplay() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
+        const QString omari = QCoreApplication::applicationDirPath() + "/omari";
+        // No display at all, as on a server or in an agent's shell.
+        QProcessEnvironment bare = QProcessEnvironment::systemEnvironment();
+        for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"})
+            bare.remove(name);
+        auto run = [&](const QStringList &arguments, QByteArray *out, QByteArray *errors = nullptr) {
+            QProcess process;
+            process.setProcessEnvironment(bare);
+            process.start(omari, arguments);
+            if (!process.waitForFinished(30000))
+                return -1;
+            *out = process.readAllStandardOutput();
+            if (errors)
+                *errors = process.readAllStandardError();
+            return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+        };
+
+        QByteArray out, errors;
+        QCOMPARE(run({"info", dir.path() + "/scan.nii", "--json"}, &out), 0);
+        const QJsonObject info = QJsonDocument::fromJson(out).object();
+        QCOMPARE(info["size"].toArray(), QJsonArray({4, 3, 2}));
+        QCOMPARE(info["voxel_mm"].toArray(), QJsonArray({1.0, 2.0, 3.0}));
+        QCOMPARE(info["slices"].toObject()["sagittal"].toInt(), 4);
+        QCOMPARE(info["description"].toString(), QString("T1 phantom"));
+        QCOMPARE(info["max"].toDouble(), 23.0);
+
+        QCOMPARE(run({"export", dir.path() + "/scan.nii", dir.path() + "/out.png", "--plane", "coronal", "--slice", "1", "--json"}, &out), 0);
+        const QJsonObject exported = QJsonDocument::fromJson(out).object();
+        QCOMPARE(exported["slices"].toInt(), 3);
+        // 4 voxels of 1 mm across, 2 of 3 mm up.
+        QCOMPARE(QImage(dir.path() + "/out.png").size(), QSize(4, 6));
+
+        // What can't be done exits 1 and says why, and writes nothing.
+        QCOMPARE(run({"export", dir.path() + "/scan.nii", dir.path() + "/no.png", "--slice", "9"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("--slice is 1 to 2"), errors.constData());
+        QVERIFY(!QFile::exists(dir.path() + "/no.png"));
+        QCOMPARE(run({"info", dir.path() + "/missing.nii"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("Can't read"), errors.constData());
+
+        QCOMPARE(run({"--version"}, &out), 0);
+        QVERIFY(out.startsWith("omari "));
+        QCOMPARE(run({"skill"}, &out), 0);
+        QVERIFY(out.contains("omari export"));
+    }
+
     void aFailedOpenKeepsTheScanOnScreen() {
         QTemporaryDir dir;
         QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
@@ -973,6 +1127,100 @@ private slots:
         QTest::keyClick(window, Qt::Key_Space);
         QVERIFY(!window->property("playing").toBool());
         QCOMPARE(picker.asked, 2);
+
+        // Zooming in says so; 0 fits the slice again, and so does a new plane.
+        auto *view = item(window->contentItem(), "view");
+        auto *zoom = item(window->contentItem(), "zoom");
+        QVERIFY(view && zoom && !zoom->isVisible());
+        QTest::keyClick(window, Qt::Key_Plus);
+        QCOMPARE(view->property("zoom").toDouble(), 1.25);
+        QVERIFY(zoom->isVisible());
+        QCOMPARE(zoom->property("text").toString(), QString("Zoom 125%"));
+        QTest::keyClick(window, Qt::Key_0);
+        QCOMPARE(view->property("zoom").toDouble(), 1.0);
+        QTest::keyClick(window, Qt::Key_Plus);
+        QTest::keyClick(window, Qt::Key_2);
+        QCOMPARE(view->property("zoom").toDouble(), 1.0);
+        QTest::keyClick(window, Qt::Key_1);
+
+        // The pointer reads the voxel under it.
+        auto *probe = item(window->contentItem(), "probe");
+        QVERIFY(probe && !probe->isVisible());
+        auto place = [&](double column, double row) {
+            QPointF at;
+            QMetaObject::invokeMethod(view, "fromImage", Q_RETURN_ARG(QPointF, at), Q_ARG(double, column), Q_ARG(double, row));
+            return view->mapToScene(at).toPoint();
+        };
+        backend.setSlice(0);
+        QTest::mouseMove(window, place(0.5, 0.5));
+        QTRY_VERIFY(probe->isVisible());
+        QCOMPARE(probe->property("text").toString(), QString("Voxel 1, 1, 1 · Value 11"));
+
+        // A drag changes brightness and contrast; while measuring it draws a
+        // ruler instead, which Escape puts away.
+        QTest::mousePress(window, Qt::LeftButton, {}, place(0.5, 0.5));
+        QTest::mouseMove(window, place(0.5, 0.5) + QPoint(40, 0));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, place(0.5, 0.5) + QPoint(40, 0));
+        QVERIFY(backend.windowWidth() < width);
+        QVERIFY(!view->property("rulerVisible").toBool());
+        QTest::keyClick(window, Qt::Key_R);
+
+        QTest::keyClick(window, Qt::Key_M);
+        QVERIFY(item(window->contentItem(), "measuring")->isVisible());
+        QTest::mousePress(window, Qt::LeftButton, {}, place(0.5, 0.5));
+        QTest::mouseMove(window, place(2, 1));
+        QTest::mouseMove(window, place(3.5, 2.5));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, place(3.5, 2.5));
+        QVERIFY(view->property("rulerVisible").toBool());
+        QCOMPARE(backend.windowWidth(), width);
+        // Three voxels of 1 mm across and two of 2 mm down, give or take the
+        // pixel the pointer lands on.
+        const double length = view->property("rulerLabel").toString().chopped(3).toDouble();
+        QVERIFY2(std::abs(length - 5.0) < 0.2, qPrintable(view->property("rulerLabel").toString()));
+        // The ruler belongs to its slice.
+        QTest::keyClick(window, Qt::Key_Up);
+        QVERIFY(!view->property("rulerVisible").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QVERIFY(view->property("rulerVisible").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!view->property("rulerVisible").toBool());
+        QVERIFY(window->property("measuring").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!window->property("measuring").toBool());
+
+        // E asks where to save the slice, and the window says when it is saved.
+        QTest::keyClick(window, Qt::Key_E);
+        QCOMPARE(picker.offered.fileName(), QString("scan-axial-001.png"));
+        emit picker.saveSelected(QUrl::fromLocalFile(dir.path() + "/saved.png"));
+        QCOMPARE(error->property("text").toString(), QString("Saved saved.png"));
+        QVERIFY(QFile::exists(dir.path() + "/saved.png"));
+
+        // A study with two series: S lists them, and the keys that walk the
+        // scan walk the list until one is chosen.
+        QDir(dir.path()).mkdir("study");
+        DicomOptions o;
+        o.series = "1.1"; o.seriesNumber = 1; o.description = "T1"; o.value = 5;
+        QVERIFY(write(dir.path() + "/study/a.dcm", dicom(o)));
+        QVERIFY(write(dir.path() + "/study/b.dcm", [&] { o.position = "0\\0\\4"; return dicom(o); }()));
+        o.series = "2.2"; o.seriesNumber = 2; o.description = "FLAIR"; o.value = 9;
+        QVERIFY(write(dir.path() + "/study/c.dcm", dicom(o)));
+        auto *seriesLine = item(window->contentItem(), "seriesLine");
+        QVERIFY(seriesLine && !seriesLine->isVisible());
+        emit picker.openSelected(QUrl::fromLocalFile(dir.path() + "/study"));
+        QTRY_COMPARE(backend.fileName(), QString("study"));
+        QVERIFY(seriesLine->isVisible());
+        QCOMPARE(seriesLine->property("text").toString(), QString("Series 1 of 2 · S to choose"));
+        auto *seriesList = window->findChild<QObject *>("seriesList");
+        QVERIFY(seriesList);
+        QTest::keyClick(window, Qt::Key_S);
+        QTRY_VERIFY(seriesList->property("opened").toBool());
+        const int sliceBefore = backend.slice();
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(backend.slice(), sliceBefore);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.seriesIndex(), 1);
+        QTRY_VERIFY(!seriesList->property("visible").toBool());
+        QCOMPARE(item(window->contentItem(), "name")->property("text").toString(), QString("FLAIR"));
 
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, '?');

@@ -4,6 +4,8 @@
 #include <QImage>
 #include <QObject>
 #include <QUrl>
+#include <QVariantList>
+#include <QVariantMap>
 
 #include "volume.h"
 
@@ -22,6 +24,12 @@ class Backend : public QObject {
     Q_PROPERTY(double spacingX READ spacingX NOTIFY scanChanged)
     Q_PROPERTY(double spacingY READ spacingY NOTIFY scanChanged)
     Q_PROPERTY(double spacingZ READ spacingZ NOTIFY scanChanged)
+    // The series found beside the open one, each a map of id, number,
+    // description, modality, images, columns and rows; and which is open.
+    Q_PROPERTY(QVariantList series READ series NOTIFY scanChanged)
+    Q_PROPERTY(int seriesIndex READ seriesIndex NOTIFY scanChanged)
+    // How many volumes a time series holds.
+    Q_PROPERTY(int volumeCount READ volumeCount NOTIFY scanChanged)
 
     Q_PROPERTY(bool loading READ loading NOTIFY statusChanged)
     // Why the last open failed, as a code Main.qml turns into a sentence, so
@@ -33,6 +41,7 @@ class Backend : public QObject {
     Q_PROPERTY(int plane READ plane WRITE setPlane NOTIFY viewChanged)
     Q_PROPERTY(int slice READ slice WRITE setSlice NOTIFY viewChanged)
     Q_PROPERTY(int sliceCount READ sliceCount NOTIFY viewChanged)
+    Q_PROPERTY(int volume READ volume WRITE setVolume NOTIFY viewChanged)
     Q_PROPERTY(QImage image READ image NOTIFY viewChanged)
     Q_PROPERTY(double aspect READ aspect NOTIFY viewChanged)
     Q_PROPERTY(double windowWidth READ windowWidth NOTIFY viewChanged)
@@ -58,6 +67,10 @@ public:
     double spacingY() const { return m_volume ? m_volume->sy : 0; }
     double spacingZ() const { return m_volume ? m_volume->sz : 0; }
 
+    QVariantList series() const;
+    int seriesIndex() const;
+    int volumeCount() const { return m_volume ? m_volume->nt : 0; }
+
     bool loading() const { return m_loading; }
     QString error() const { return m_error; }
     QString errorDetail() const { return m_errorDetail; }
@@ -67,6 +80,8 @@ public:
     int slice() const { return m_slice[m_plane]; }
     void setSlice(int slice);
     int sliceCount() const;
+    int volume() const { return m_time; }
+    void setVolume(int volume);
     QImage image() const { return m_image; }
     double aspect() const;
     double windowWidth() const { return m_width; }
@@ -81,7 +96,9 @@ public:
     // Reads a file or folder on a worker thread; the scan on screen stays
     // until the new one is ready, and stays for good if it can't be read.
     Q_INVOKABLE void open(const QUrl &url);
-    void openPath(const QString &path);
+    void openPath(const QString &path, const QString &seriesId = {});
+    // Opens another series of the study that is open, by its place in `series`.
+    Q_INVOKABLE void chooseSeries(int index);
 
     // Moves through the slices of the plane, stopping at the first and last.
     Q_INVOKABLE void step(int slices);
@@ -93,10 +110,24 @@ public:
     Q_INVOKABLE void sharpen(double factor);
     Q_INVOKABLE void resetWindow();
 
+    // What is under a point of the slice, given in its pixels: the voxel's
+    // place in the scan as x, y and z, and its value. Empty outside the slice.
+    Q_INVOKABLE QVariantMap probe(double column, double row) const;
+    // The distance in millimeters between two points of the slice, in its pixels.
+    Q_INVOKABLE double distance(double column1, double row1, double column2, double row2) const;
+
+    // Asks where to save a picture of the slice as it shows, then saves it.
+    Q_INVOKABLE void exportSlice();
+    // The slice as a PNG with square pixels. Says `saved` or sets the error.
+    bool saveSlice(const QString &path);
+    // The name offered for the picture: the scan, the plane and the slice.
+    QString suggestedName() const;
+
 signals:
     void scanChanged();
     void statusChanged();
     void viewChanged();
+    void saved(const QString &fileName);
 
 private:
     void finishLoading();
@@ -106,6 +137,11 @@ private:
     FilePicker *m_picker;
     std::shared_ptr<const Volume> m_volume;
     QString m_fileName;
+    // What was opened, to open another of its series from.
+    QString m_path;
+    QList<SeriesInfo> m_series;
+    QString m_seriesId;
+    int m_time = 0;
     bool m_loading = false;
     QString m_error;
     QString m_errorDetail;
@@ -116,5 +152,5 @@ private:
     QImage m_image;
     // The newest open wins: an older one still reading is ignored when done.
     QFutureWatcher<LoadResult> *m_watcher = nullptr;
-    QString m_loadingName;
+    QString m_loadingPath;
 };
