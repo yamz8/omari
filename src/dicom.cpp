@@ -4,6 +4,8 @@
 
 #include "volume.h"
 
+#include "losslessjpeg.h"
+
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -28,7 +30,7 @@ struct Slice {
     QString modality;
     QByteArray transferSyntax;
     int rows = 0, columns = 0;
-    int bits = 0, stored = 0, samples = 1, frames = 1, instance = 0, seriesNumber = 0;
+    int bits = 0, stored = 0, samples = 1, frames = 1, instance = 0, seriesNumber = 0, acquisition = 0;
     bool isSigned = false;
     bool inverted = false;
     double slope = 1, intercept = 0;
@@ -103,7 +105,10 @@ private:
             if (group != 0x0002 && !m_settled) {
                 m_settled = true;
                 const QByteArray &syntax = s->transferSyntax;
-                m_explicit = syntax != "1.2.840.10008.1.2";
+                // A file that doesn't name its encoding shows it: explicit
+                // elements carry two capital letters after the tag.
+                m_explicit = syntax.isEmpty() ? isUpper(d[position + 4]) && isUpper(d[position + 5])
+                                              : syntax != "1.2.840.10008.1.2";
                 // Compressed pixels still sit behind a header that reads like
                 // any other. A deflated or big-endian file doesn't, so it
                 // stops here and the caller reports its encoding by name.
@@ -194,6 +199,7 @@ private:
         case 0x0008103E: s->description = QString::fromUtf8(text(at, length)); break;
         case 0x0020000E: s->series = QString::fromLatin1(text(at, length)); break;
         case 0x00200011: s->seriesNumber = text(at, length).toInt(); break;
+        case 0x00200012: s->acquisition = text(at, length).toInt(); break;
         case 0x00200013: s->instance = text(at, length).toInt(); break;
         case 0x00280002: if (length >= 2) s->samples = u16(at); break;
         case 0x00280004: s->inverted = text(at, length) == "MONOCHROME1"; break;
@@ -280,10 +286,10 @@ QString encodingName(const QByteArray &syntax) {
         return "MPEG";
     if (syntax.startsWith("1.2.840.10008.1.2.4."))
         return "JPEG";
-    if (syntax == "1.2.840.10008.1.2.1.99")
+    if (syntax == "1.2.840.10008.1.2.1.99" || syntax.startsWith("1.2.840.10008.1.2.8."))
         return "Deflate";
     if (syntax == "1.2.840.10008.1.2.2")
-        return "Big Endian";
+        return "big-endian";
     return QString::fromLatin1(syntax);
 }
 
@@ -401,8 +407,44 @@ QByteArray unpackRle(const QByteArray &frame, qint64 pixels, int width) {
     return out;
 }
 
-// One compressed image through ffmpeg, as it decodes it: one byte a sample,
-// or two with the values as stored rather than stretched to 16 bits.
+// What a compressed image says about its own samples, which is what counts
+// once it is decoded: the DICOM header beside it is sometimes wrong.
+struct StreamInfo {
+    int precision = 0;
+    bool isSigned = false;
+    bool jpeg2000 = false;
+    bool losslessJpeg = false;
+};
+
+StreamInfo streamInfo(const QByteArray &frame) {
+    StreamInfo info;
+    const auto *b = reinterpret_cast<const uchar *>(frame.constData());
+    const qsizetype n = frame.size();
+    // JPEG 2000: the size marker follows the start marker, and gives the
+    // depth of the first component with its sign in the top bit.
+    const qsizetype siz = frame.indexOf(QByteArray::fromHex("ff4fff51"));
+    if (siz >= 0 && siz + 43 <= n) {
+        info.jpeg2000 = true;
+        info.precision = (b[siz + 42] & 0x7f) + 1;
+        info.isSigned = b[siz + 42] & 0x80;
+        return info;
+    }
+    // JPEG and JPEG-LS: walk the markers to the start of frame.
+    for (qsizetype at = 2; at + 9 < n && b[at] == 0xff;) {
+        const int marker = b[at + 1];
+        const bool frameStart = (marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc)
+            || marker == 0xf7;
+        if (frameStart) {
+            info.precision = b[at + 4];
+            info.losslessJpeg = marker == 0xc3;
+            return info;
+        }
+        at += 2 + ((b[at + 2] << 8) | b[at + 3]);
+    }
+    return info;
+}
+
+// One compressed image through ffmpeg: one byte a sample, or two.
 QByteArray decodeWithFfmpeg(const QString &ffmpeg, const QString &format, const QByteArray &frame) {
     QProcess process;
     process.start(ffmpeg, {"-v", "error", "-f", format, "-i", "pipe:0", "-frames:v", "1", "-f", "rawvideo", "pipe:1"});
@@ -431,9 +473,15 @@ Problem readPixels(const Slice &slice, Volume *volume, int z, const QString &ffm
     const qint64 count = perFrame * slice.frames;
     int width = slice.bits / 8;
 
-    // The samples of every frame, little endian, `width` bytes each.
+    // The samples of every frame, little endian, `width` bytes each; then
+    // how far ffmpeg stretched them, how many bits carry the value, and
+    // what to take off for a signed JPEG 2000 image.
     QByteArray decoded;
     const uchar *from = nullptr;
+    int stretched = 0;
+    int stored = slice.stored > 0 && slice.stored <= slice.bits ? slice.stored : slice.bits;
+    bool isSigned = slice.isSigned;
+    int offset = 0;
     if (plainEncoding(slice.transferSyntax)) {
         if (slice.pixelLength == undefinedLength || slice.pixelOffset + count * width > file.size())
             return damaged;
@@ -444,8 +492,21 @@ Problem readPixels(const Slice &slice, Volume *volume, int z, const QString &ffm
             return damaged;
         const QString format = ffmpegFormat(slice.transferSyntax);
         for (const QByteArray &frame : packed) {
-            const QByteArray samples = format.isEmpty() ? unpackRle(frame, perFrame, width)
-                                                        : decodeWithFfmpeg(ffmpeg, format, frame);
+            // Lossless JPEG is decoded here: ffmpeg gets its 16-bit images
+            // wrong. Everything else JPEG goes through ffmpeg.
+            int lossless = 0;
+            QByteArray samples = format == "jpeg_pipe" ? decodeLosslessJpeg(frame, perFrame, &lossless) : QByteArray();
+            if (lossless > 0) {
+                width = lossless <= 8 ? 1 : 2;
+                stored = lossless;
+                decoded += samples;
+                continue;
+            }
+            // A lossless JPEG that can't be decoded here is damaged: handing
+            // it to ffmpeg would show a wrong picture rather than none.
+            if (format == "jpeg_pipe" && streamInfo(frame).losslessJpeg)
+                return damaged;
+            samples = format.isEmpty() ? unpackRle(frame, perFrame, width) : decodeWithFfmpeg(ffmpeg, format, frame);
             if (!format.isEmpty()) {
                 // ffmpeg decides the sample size from the image itself.
                 if (samples.size() == perFrame * 3 || samples.size() == perFrame * 3 / 2)
@@ -453,6 +514,18 @@ Problem readPixels(const Slice &slice, Volume *volume, int z, const QString &ffm
                 if (samples.size() != perFrame && samples.size() != perFrame * 2)
                     return damaged;
                 width = samples.size() / perFrame;
+                // ffmpeg hands gray samples over in 8 or 16 bits, moved up
+                // to fill them. A signed JPEG 2000 image comes shifted to
+                // start at zero instead.
+                const StreamInfo info = streamInfo(frame);
+                if (info.precision > 0 && info.precision <= width * 8) {
+                    stored = info.precision;
+                    stretched = width * 8 - info.precision;
+                    if (info.jpeg2000) {
+                        offset = info.isSigned ? 1 << (info.precision - 1) : 0;
+                        isSigned = false;
+                    }
+                }
             } else if (samples.isEmpty()) {
                 return damaged;
             }
@@ -465,12 +538,11 @@ Problem readPixels(const Slice &slice, Volume *volume, int z, const QString &ffm
 
     // Signed samples narrower than their container carry their sign in the
     // highest stored bit.
-    const int stored = slice.stored > 0 && slice.stored <= width * 8 ? slice.stored : width * 8;
     const int shift = 32 - stored;
     float *to = volume->voxels.data() + qsizetype(z) * slice.rows * slice.columns;
     for (qint64 i = 0; i < count; ++i) {
-        const quint32 raw = width == 1 ? from[i] : qFromLittleEndian<quint16>(from + i * 2);
-        const double v = slice.isSigned ? double(qint32(raw << shift) >> shift) : double(raw);
+        const quint32 raw = (width == 1 ? from[i] : qFromLittleEndian<quint16>(from + i * 2)) >> stretched;
+        const double v = isSigned ? double(qint32(raw << shift) >> shift) : double(raw) - offset;
         to[i] = float(v * slice.slope + slice.intercept);
     }
     return {};
@@ -549,8 +621,11 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
     if (!isFolder && opened.series == wanted)
         chosen = opened;
 
-    if (!readable(chosen.transferSyntax))
-        return fail("compressed", encodingName(chosen.transferSyntax));
+    if (!readable(chosen.transferSyntax)) {
+        const QString name = encodingName(chosen.transferSyntax);
+        // Big-endian files aren't compressed, only written the other way round.
+        return name == "big-endian" ? fail("unsupported", "big-endian DICOM") : fail("compressed", name);
+    }
     if (chosen.samples != 1)
         return fail("color");
     if (chosen.bits != 8 && chosen.bits != 16)
@@ -587,30 +662,59 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
                                    + slice.position[2] * normal[2]
                              : slice.instance;
     }
-    std::stable_sort(slices.begin(), slices.end(), [](const Slice &a, const Slice &b) { return a.along < b.along; });
+    // Within one position, images are in the order they were taken.
+    std::stable_sort(slices.begin(), slices.end(), [](const Slice &a, const Slice &b) {
+        return a.acquisition != b.acquisition ? a.acquisition < b.acquisition : a.instance < b.instance;
+    });
+    auto place = [](const Slice &slice) { return qRound64(slice.along * 1000); };
+    std::stable_sort(slices.begin(), slices.end(), [&](const Slice &a, const Slice &b) { return place(a) < place(b); });
+
+    // A time series or a diffusion set has several images at every position:
+    // as many volumes as there are images at each, when that number is the
+    // same throughout.
+    int positions = slices.size();
+    int volumes = 1;
+    if (placed && chosen.frames == 1 && slices.size() > 1) {
+        QList<int> runs;
+        for (int i = 0; i < slices.size(); ++i) {
+            if (i > 0 && place(slices[i]) == place(slices[i - 1]))
+                ++runs.last();
+            else
+                runs << 1;
+        }
+        if (runs.first() > 1 && std::all_of(runs.begin(), runs.end(), [&](int run) { return run == runs.first(); })) {
+            volumes = runs.first();
+            positions = runs.size();
+        }
+    }
 
     Volume volume;
     volume.nx = chosen.columns;
     volume.ny = chosen.rows;
-    volume.nz = chosen.frames > 1 ? chosen.frames : int(slices.size());
+    volume.nz = chosen.frames > 1 ? chosen.frames : positions;
+    volume.nt = volumes;
     volume.sx = chosen.columnSpacing > 0 ? chosen.columnSpacing : 1;
     volume.sy = chosen.rowSpacing > 0 ? chosen.rowSpacing : 1;
     volume.sz = chosen.between > 0 ? chosen.between : chosen.thickness > 0 ? chosen.thickness : 1;
-    if (placed && slices.size() > 1) {
-        const double span = std::abs(slices.last().along - slices.first().along) / (slices.size() - 1);
+    if (placed && positions > 1) {
+        const double span = std::abs(slices.last().along - slices.first().along) / (positions - 1);
         if (span > 1e-6)
             volume.sz = span;
     }
     volume.description = chosen.description;
     volume.modality = chosen.modality;
-    volume.voxels.resize(qsizetype(volume.nx) * volume.ny * volume.nz);
+    volume.voxels.resize(qsizetype(volume.nx) * volume.ny * volume.nz * volume.nt);
 
     // Each file fills its own slice, so they are read side by side: a
     // compressed series is one ffmpeg run per image.
     QList<int> order(slices.size());
     std::iota(order.begin(), order.end(), 0);
     QList<Problem> problems(slices.size());
-    QtConcurrent::blockingMap(order, [&](int i) { problems[i] = readPixels(slices[i], &volume, i, ffmpeg); });
+    QtConcurrent::blockingMap(order, [&](int i) {
+        // Sorted by position and then time; stored a volume at a time.
+        const int z = volumes > 1 ? (i % volumes) * positions + i / volumes : i;
+        problems[i] = readPixels(slices[i], &volume, z, ffmpeg);
+    });
     for (const Problem &problem : problems) {
         if (!problem.error.isEmpty())
             return fail(problem.error, problem.detail);

@@ -92,18 +92,23 @@ bool looksLikeNifti(const QByteArray &start) {
         // the whole file is unpacked.
         return true;
     }
-    return headerLooksLikeNifti(start);
+    return headerLooksLikeNifti(start) || start.mid(4, 3) == "n+2";
 }
 
 LoadResult loadNifti(const QByteArray &file) {
     QByteArray bytes = file;
     if (gzipped(file)) {
-        if (!headerLooksLikeNifti(gunzip(file, 348)))
+        const QByteArray start = gunzip(file, 348);
+        if (start.mid(4, 3) == "n+2")
+            return failure("unsupported", "NIfTI-2");
+        if (!headerLooksLikeNifti(start))
             return failure("unknown");
         bytes = gunzip(file);
         if (bytes.isEmpty())
             return failure("truncated");
     }
+    if (bytes.size() >= 8 && bytes.mid(4, 3) == "n+2")
+        return failure("unsupported", "NIfTI-2");
     if (!headerLooksLikeNifti(bytes))
         return failure("unknown");
     if (bytes.mid(344, 3) == "ni1")
