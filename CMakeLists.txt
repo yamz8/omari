@@ -34,6 +34,10 @@ target_link_libraries(omari_tests PRIVATE omari_core Qt6::Test)
 add_test(NAME omari_tests COMMAND omari_tests)
 set_tests_properties(omari_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
+# Draws the pictures in docs/: `make -C build omari_demo`, then see tools/demo.cpp.
+add_executable(omari_demo EXCLUDE_FROM_ALL tools/demo.cpp src/resources.qrc)
+target_link_libraries(omari_demo PRIVATE omari_core Qt6::Test)
+
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.
 include(GNUInstallDirs)

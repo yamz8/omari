@@ -33,7 +33,7 @@ To look through a scan, export a few slices across a plane and read the PNGs.
 
 ## Limits
 
-Omari is for looking, not diagnosis. It doesn't read NIfTI-2, color images, or MPEG and HTJ2K DICOM. Compressed DICOM (JPEG, JPEG 2000, JPEG-LS) needs `ffmpeg`.
+Omari is for looking, not diagnosis. It doesn't read NIfTI-2, color images, or big-endian, deflated, MPEG and HTJ2K DICOM. Lossy JPEG, JPEG 2000 and JPEG-LS DICOM need `ffmpeg`.
 
 ## The window
 
