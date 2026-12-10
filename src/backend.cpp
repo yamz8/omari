@@ -49,7 +49,7 @@ void Backend::openPath(const QString &path) {
     m_error.clear();
     m_errorDetail.clear();
     emit statusChanged();
-    m_watcher->setFuture(QtConcurrent::run(loadScan, path));
+    m_watcher->setFuture(QtConcurrent::run(loadScan, path, QString()));
 }
 
 void Backend::finishLoading() {

@@ -53,6 +53,7 @@ std::shared_ptr<const Volume> finish(Volume in, const double directions[3][3], b
     out->sx = spacing[source[0]];
     out->sy = spacing[source[1]];
     out->sz = spacing[source[2]];
+    out->nt = in.nt;
     out->oriented = oriented;
     out->description = in.description;
     out->modality = in.modality;
@@ -69,13 +70,15 @@ std::shared_ptr<const Volume> finish(Volume in, const double directions[3][3], b
             if (flip[a])
                 base += (size[source[a]] - 1) * stride[source[a]];
         }
-        const float *from = in.voxels.constData();
         float *to = out->voxels.data();
-        for (int z = 0; z < out->nz; ++z) {
-            for (int y = 0; y < out->ny; ++y) {
-                const float *p = from + base + z * step[2] + y * step[1];
-                for (int x = 0; x < out->nx; ++x, p += step[0])
-                    *to++ = *p;
+        for (int t = 0; t < in.nt; ++t) {
+            const float *from = in.voxels.constData() + t * stride[2] * in.nz;
+            for (int z = 0; z < out->nz; ++z) {
+                for (int y = 0; y < out->ny; ++y) {
+                    const float *p = from + base + z * step[2] + y * step[1];
+                    for (int x = 0; x < out->nx; ++x, p += step[0])
+                        *to++ = *p;
+                }
             }
         }
     }
@@ -131,12 +134,12 @@ std::shared_ptr<const Volume> finish(Volume in, const double directions[3][3], b
 
 }
 
-LoadResult loadScan(const QString &path) {
+LoadResult loadScan(const QString &path, const QString &seriesId) {
     const QFileInfo info(path);
     if (!info.exists() || !info.isReadable())
         return scan::failure("missing", info.fileName());
     if (info.isDir())
-        return scan::loadDicom(path, true);
+        return scan::loadDicom(path, true, seriesId);
 
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
@@ -145,5 +148,5 @@ LoadResult loadScan(const QString &path) {
     if (scan::looksLikeNifti(start))
         return scan::loadNifti(file.readAll());
     file.close();
-    return scan::loadDicom(path, false);
+    return scan::loadDicom(path, false, seriesId);
 }

@@ -142,9 +142,13 @@ LoadResult loadNifti(const QByteArray &file) {
     default: return failure("unsupported", QString("NIfTI datatype %1").arg(type));
     }
 
-    // A time series or a diffusion set holds several volumes; the first one
-    // is shown.
-    const qsizetype count = qsizetype(volume.nx) * volume.ny * volume.nz;
+    // A time series or a diffusion set holds several volumes. All of them
+    // are kept, up to about two gigabytes of voxels, so stepping between
+    // them is instant.
+    const qsizetype perVolume = qsizetype(volume.nx) * volume.ny * volume.nz;
+    if (dimensions >= 4)
+        volume.nt = std::clamp<qsizetype>(r.get<qint16>(48), 1, std::max<qsizetype>(1, 500000000 / perVolume));
+    const qsizetype count = perVolume * volume.nt;
     const qsizetype offset = qsizetype(r.real(108));
     if (offset < 348 || count > (bytes.size() - offset) / width)
         return failure("truncated");

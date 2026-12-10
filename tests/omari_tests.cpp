@@ -144,7 +144,57 @@ struct DicomOptions {
     int rows = 3;
     // Every pixel of the slice stores this.
     quint16 value = 0;
+    QByteArray description = "T2 phantom";
+    int seriesNumber = 1;
+    // The pixels as one compressed frame, in place of the flat slice.
+    QByteArray packed;
 };
+
+// A 16 by 16 slice whose pixels climb from 1000, as 16-bit samples.
+QByteArray ramp() {
+    QByteArray bytes(16 * 16 * 2, '\0');
+    for (int i = 0; i < 256; ++i)
+        put<quint16>(bytes, i * 2, 1000 + i * 7);
+    return bytes;
+}
+
+// The ramp as ffmpeg encodes it with these arguments.
+QByteArray encoded(const QStringList &codec) {
+    QProcess ffmpeg;
+    ffmpeg.start("ffmpeg", QStringList{"-v", "error", "-f", "rawvideo", "-pix_fmt", "gray16le", "-s", "16x16", "-i", "pipe:0"}
+                               + codec + QStringList{"-f", "image2pipe", "pipe:1"});
+    if (!ffmpeg.waitForStarted())
+        return {};
+    ffmpeg.write(ramp());
+    ffmpeg.closeWriteChannel();
+    ffmpeg.waitForFinished();
+    return ffmpeg.readAllStandardOutput();
+}
+
+// The ramp in DICOM's run-length encoding: the high bytes, which repeat, as
+// runs, and the low bytes as they are.
+QByteArray rle() {
+    const QByteArray samples = ramp();
+    QByteArray high, low;
+    for (int i = 0; i < 256;) {
+        int run = 1;
+        while (i + run < 256 && run < 128 && samples[(i + run) * 2 + 1] == samples[i * 2 + 1])
+            ++run;
+        high += char(-(run - 1));
+        high += samples[i * 2 + 1];
+        i += run;
+    }
+    for (int i = 0; i < 256; i += 128) {
+        low += char(127);
+        for (int j = i; j < i + 128; ++j)
+            low += samples[j * 2];
+    }
+    QByteArray bytes(64, '\0');
+    put<quint32>(bytes, 0, 2);
+    put<quint32>(bytes, 4, 64);
+    put<quint32>(bytes, 8, 64 + high.size());
+    return bytes + high + low;
+}
 
 // A DICOM image of one flat slice, 16 bits, with a rescale of 2x + 10.
 QByteArray dicom(const DicomOptions &o) {
@@ -153,7 +203,7 @@ QByteArray dicom(const DicomOptions &o) {
     bytes += "DICM";
     bytes += element(0x0002, 0x0010, "UI", o.syntax);
     bytes += element(0x0008, 0x0060, "CS", "MR", e);
-    bytes += element(0x0008, 0x103E, "LO", "T2 phantom", e);
+    bytes += element(0x0008, 0x103E, "LO", o.description, e);
     // A sequence of undefined length, holding an item of undefined length:
     // the reader has to walk through it to reach what follows.
     QByteArray sequence(8, '\0');
@@ -172,6 +222,7 @@ QByteArray dicom(const DicomOptions &o) {
     bytes += sequence;
     bytes += element(0x0018, 0x0050, "DS", "4", e);
     bytes += element(0x0020, 0x000E, "UI", o.series, e);
+    bytes += element(0x0020, 0x0011, "IS", QByteArray::number(o.seriesNumber), e);
     bytes += element(0x0020, 0x0032, "DS", o.position, e);
     bytes += element(0x0020, 0x0037, "DS", o.orientation, e);
     bytes += element(0x0028, 0x0002, "US", word(1), e);
@@ -186,8 +237,16 @@ QByteArray dicom(const DicomOptions &o) {
     QByteArray pixels;
     for (int i = 0; i < o.rows * o.columns; ++i)
         pixels += word(o.value);
-    bytes += element(0x7FE0, 0x0010, "OW", pixels, e);
-    return bytes;
+    if (o.packed.isEmpty())
+        return bytes + element(0x7FE0, 0x0010, "OW", pixels, e);
+    // Compressed pixels: an empty offset table, the frame, and the end.
+    QByteArray frame = o.packed;
+    if (frame.size() % 2)
+        frame.append('\0');
+    QByteArray item = QByteArray::fromHex("feff00e000000000");
+    put<quint32>(item, 4, frame.size());
+    return bytes + QByteArray::fromHex("e07f10004f420000ffffffff") + QByteArray::fromHex("feff00e000000000") + item
+        + frame + QByteArray::fromHex("feffdde000000000");
 }
 
 // Stands in for the portal: counts how often the dialog was asked for.
@@ -434,18 +493,122 @@ private slots:
         QDir(dir.path()).mkdir("empty");
         QCOMPARE(loadScan(dir.path() + "/empty").error, QString("empty-folder"));
 
+        // An encoding nothing here decodes is named.
         DicomOptions o;
-        o.syntax = "1.2.840.10008.1.2.4.90";
-        QVERIFY(write(dir.path() + "/packed.dcm", dicom(o)));
-        const LoadResult packed = loadScan(dir.path() + "/packed.dcm");
+        o.syntax = "1.2.840.10008.1.2.4.100";
+        QDir(dir.path()).mkdir("video");
+        QVERIFY(write(dir.path() + "/video/packed.dcm", dicom(o)));
+        const LoadResult packed = loadScan(dir.path() + "/video/packed.dcm");
         QCOMPARE(packed.error, QString("compressed"));
-        QCOMPARE(packed.detail, QString("JPEG 2000"));
+        QCOMPARE(packed.detail, QString("MPEG"));
 
         QByteArray cut = dicom(DicomOptions());
         cut.chop(10);
         QDir(dir.path()).mkdir("cut");
         QVERIFY(write(dir.path() + "/cut/cut.dcm", cut));
         QCOMPARE(loadScan(dir.path() + "/cut/cut.dcm").error, QString("truncated"));
+    }
+
+    void compressedDicomIsDecoded_data() {
+        QTest::addColumn<QByteArray>("syntax");
+        QTest::addColumn<QByteArray>("packed");
+        QTest::addColumn<int>("tolerance");
+        QTest::newRow("JPEG 2000") << QByteArray("1.2.840.10008.1.2.4.90")
+                                   << encoded({"-c:v", "jpeg2000", "-format", "j2k", "-pred", "1"}) << 0;
+        QTest::newRow("JPEG-LS") << QByteArray("1.2.840.10008.1.2.4.80") << encoded({"-c:v", "jpegls"}) << 0;
+        QTest::newRow("RLE") << QByteArray("1.2.840.10008.1.2.5") << rle() << 0;
+    }
+
+    void compressedDicomIsDecoded() {
+        QFETCH(QByteArray, syntax);
+        QFETCH(QByteArray, packed);
+        QFETCH(int, tolerance);
+        // Without ffmpeg there is nothing to compare, and that is a failure.
+        QVERIFY(!packed.isEmpty());
+        QTemporaryDir dir;
+        DicomOptions o;
+        o.syntax = syntax;
+        o.columns = o.rows = 16;
+        o.packed = packed;
+        QVERIFY(write(dir.path() + "/packed.dcm", dicom(o)));
+        const LoadResult result = loadScan(dir.path() + "/packed.dcm");
+        QVERIFY2(result.volume, qPrintable(result.error + " " + result.detail));
+        const Volume &v = *result.volume;
+        QCOMPARE(QList<int>({v.nx, v.ny, v.nz}), QList<int>({16, 16, 1}));
+        // Stored 1000 + 7i, shown through the rescale of 2x + 10.
+        for (int i : {0, 17, 255}) {
+            const double expected = (1000 + i * 7) * 2 + 10;
+            QVERIFY2(std::abs(v.at(i % 16, i / 16, 0) - expected) <= tolerance,
+                     qPrintable(QString("pixel %1 is %2, not %3").arg(i).arg(v.at(i % 16, i / 16, 0)).arg(expected)));
+        }
+    }
+
+    void aDamagedCompressedImageIsReported() {
+        QTemporaryDir dir;
+        DicomOptions o;
+        o.syntax = "1.2.840.10008.1.2.4.90";
+        o.columns = o.rows = 16;
+        o.packed = QByteArray(200, 'x');
+        QVERIFY(write(dir.path() + "/bad.dcm", dicom(o)));
+        const LoadResult result = loadScan(dir.path() + "/bad.dcm");
+        QVERIFY(!result.volume);
+        QCOMPARE(result.error, QString("truncated"));
+        QCOMPARE(result.detail, QString("bad.dcm"));
+    }
+
+    void everySeriesIsListedAndCanBeChosen() {
+        QTemporaryDir dir;
+        DicomOptions o;
+        o.series = "1.1"; o.seriesNumber = 3; o.description = "FLAIR"; o.value = 5;
+        QVERIFY(write(dir.path() + "/f1.dcm", dicom(o)));
+        o.series = "2.2"; o.seriesNumber = 2; o.description = "T1"; o.value = 7;
+        for (int i = 0; i < 3; ++i) {
+            o.position = "0\\0\\" + QByteArray::number(i);
+            QVERIFY(write(dir.path() + QString("/t%1.dcm").arg(i), dicom(o)));
+        }
+
+        // A folder opens on its largest series, and lists them by number.
+        LoadResult result = loadScan(dir.path());
+        QVERIFY(result.volume);
+        QCOMPARE(result.seriesId, QString("2.2"));
+        QCOMPARE(result.series.size(), 2);
+        QCOMPARE(result.series[0].description, QString("T1"));
+        QCOMPARE(result.series[0].images, 3);
+        QCOMPARE(result.series[1].description, QString("FLAIR"));
+        QCOMPARE(result.series[1].images, 1);
+        QCOMPARE(QList<int>({result.series[1].columns, result.series[1].rows}), QList<int>({4, 3}));
+
+        // A file opens its own series; an id picks another.
+        result = loadScan(dir.path() + "/f1.dcm");
+        QCOMPARE(result.seriesId, QString("1.1"));
+        QCOMPARE(result.volume->nz, 1);
+        result = loadScan(dir.path() + "/f1.dcm", "2.2");
+        QCOMPARE(result.seriesId, QString("2.2"));
+        QCOMPARE(result.volume->nz, 3);
+        QCOMPARE(result.volume->at(0, 0, 0), 24.0f);
+    }
+
+    void niftiKeepsEveryVolumeOfATimeSeries() {
+        QTemporaryDir dir;
+        // The same 24 voxels twice over, the second time 100 higher.
+        QByteArray bytes = nifti(false);
+        put<qint16>(bytes, 40, 4);
+        put<qint16>(bytes, 48, 2);
+        for (qint16 i = 0; i < 24; ++i) {
+            bytes.append(2, '\0');
+            put<qint16>(bytes, bytes.size() - 2, qint16(100 + i));
+        }
+        QVERIFY(write(dir.path() + "/series.nii", bytes));
+        const LoadResult result = loadScan(dir.path() + "/series.nii");
+        QVERIFY2(result.volume, qPrintable(result.error));
+        QCOMPARE(result.volume->nt, 2);
+        QCOMPARE(result.volume->at(1, 0, 0, 0), 1.0f);
+        QCOMPARE(result.volume->at(1, 0, 0, 1), 101.0f);
+
+        // One that promises more volumes than it holds is reported.
+        put<qint16>(bytes, 48, 3);
+        QVERIFY(write(dir.path() + "/short.nii", bytes));
+        QCOMPARE(loadScan(dir.path() + "/short.nii").error, QString("truncated"));
     }
 
     void backendWalksTheScan() {

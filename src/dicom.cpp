@@ -9,11 +9,15 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QtConcurrent>
 #include <QtEndian>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <numeric>
 
 namespace {
 
@@ -24,7 +28,7 @@ struct Slice {
     QString modality;
     QByteArray transferSyntax;
     int rows = 0, columns = 0;
-    int bits = 0, samples = 1, frames = 1, instance = 0;
+    int bits = 0, stored = 0, samples = 1, frames = 1, instance = 0, seriesNumber = 0;
     bool isSigned = false;
     bool inverted = false;
     double slope = 1, intercept = 0;
@@ -189,6 +193,7 @@ private:
         case 0x00080060: s->modality = QString::fromLatin1(text(at, length)); break;
         case 0x0008103E: s->description = QString::fromUtf8(text(at, length)); break;
         case 0x0020000E: s->series = QString::fromLatin1(text(at, length)); break;
+        case 0x00200011: s->seriesNumber = text(at, length).toInt(); break;
         case 0x00200013: s->instance = text(at, length).toInt(); break;
         case 0x00280002: if (length >= 2) s->samples = u16(at); break;
         case 0x00280004: s->inverted = text(at, length) == "MONOCHROME1"; break;
@@ -196,6 +201,7 @@ private:
         case 0x00280010: if (length >= 2) s->rows = u16(at); break;
         case 0x00280011: if (length >= 2) s->columns = u16(at); break;
         case 0x00280100: if (length >= 2) s->bits = u16(at); break;
+        case 0x00280101: if (length >= 2) s->stored = u16(at); break;
         case 0x00280103: if (length >= 2) s->isSigned = u16(at) == 1; break;
         case 0x00281052: s->intercept = text(at, length).toDouble(); break;
         case 0x00281053: {
@@ -256,13 +262,11 @@ bool readHeader(const QString &path, Slice *slice, bool needsPreamble) {
     return Parser(data, file.size(), slice).parse();
 }
 
-bool plainEncoding(const Slice &slice) {
-    return slice.transferSyntax.isEmpty() || slice.transferSyntax == "1.2.840.10008.1.2"
-        || slice.transferSyntax == "1.2.840.10008.1.2.1";
+bool plainEncoding(const QByteArray &syntax) {
+    return syntax.isEmpty() || syntax == "1.2.840.10008.1.2" || syntax == "1.2.840.10008.1.2.1";
 }
 
-// What a compressed file is compressed with, for the message that says the
-// viewer can't open it.
+// What a compressed file is compressed with, for the messages that name it.
 QString encodingName(const QByteArray &syntax) {
     if (syntax == "1.2.840.10008.1.2.5")
         return "RLE";
@@ -272,6 +276,8 @@ QString encodingName(const QByteArray &syntax) {
         return "JPEG 2000";
     if (syntax.startsWith("1.2.840.10008.1.2.4.20"))
         return "HTJ2K";
+    if (syntax.startsWith("1.2.840.10008.1.2.4.10"))
+        return "MPEG";
     if (syntax.startsWith("1.2.840.10008.1.2.4."))
         return "JPEG";
     if (syntax == "1.2.840.10008.1.2.1.99")
@@ -281,38 +287,202 @@ QString encodingName(const QByteArray &syntax) {
     return QString::fromLatin1(syntax);
 }
 
-// Copies one file's frames into the volume, starting at slice `z`.
-bool readPixels(const Slice &slice, Volume *volume, int z) {
-    QFile file(slice.path);
-    if (!file.open(QIODevice::ReadOnly))
-        return false;
-    const uchar *data = file.map(0, file.size());
-    const int width = slice.bits / 8;
-    const qint64 count = qint64(slice.rows) * slice.columns * slice.frames;
-    if (!data || slice.pixelOffset < 0 || slice.pixelOffset + count * width > file.size())
-        return false;
-    const uchar *from = data + slice.pixelOffset;
-    float *to = volume->voxels.data() + qsizetype(z) * slice.rows * slice.columns;
-    for (qint64 i = 0; i < count; ++i) {
-        double v;
-        if (width == 1)
-            v = slice.isSigned ? double(qint8(from[i])) : double(from[i]);
-        else if (slice.isSigned)
-            v = qFromLittleEndian<qint16>(from + i * 2);
+// The ffmpeg demuxer that reads one image of this encoding from a pipe, or
+// nothing when ffmpeg isn't the way to read it.
+QString ffmpegFormat(const QByteArray &syntax) {
+    const QString name = encodingName(syntax);
+    return name == "JPEG" ? "jpeg_pipe" : name == "JPEG-LS" ? "jpegls_pipe" : name == "JPEG 2000" ? "j2k_pipe" : QString();
+}
+
+bool readable(const QByteArray &syntax) {
+    return plainEncoding(syntax) || syntax == "1.2.840.10008.1.2.5" || !ffmpegFormat(syntax).isEmpty();
+}
+
+// Why a slice's pixels couldn't be read: an error code and its detail.
+struct Problem {
+    QString error;
+    QString detail;
+};
+
+// The compressed bytes of each frame. Compressed pixel data is a run of
+// items: a table of offsets, which may be empty, then the fragments.
+bool frames(const uchar *data, qint64 size, const Slice &slice, QList<QByteArray> *out) {
+    QList<QByteArray> fragments;
+    QByteArray table;
+    qint64 at = slice.pixelOffset;
+    for (bool first = true; at + 8 <= size; first = false) {
+        const quint16 element = qFromLittleEndian<quint16>(data + at + 2);
+        const quint32 length = qFromLittleEndian<quint32>(data + at + 4);
+        if (qFromLittleEndian<quint16>(data + at) != 0xFFFE)
+            return false;
+        at += 8;
+        if (element == 0xE0DD)
+            break;
+        if (at + length > size)
+            return false;
+        const QByteArray bytes(reinterpret_cast<const char *>(data + at), length);
+        if (first)
+            table = bytes;
         else
-            v = qFromLittleEndian<quint16>(from + i * 2);
-        to[i] = float(v * slice.slope + slice.intercept);
+            fragments << bytes;
+        at += length;
+    }
+    if (fragments.isEmpty())
+        return false;
+    if (slice.frames == 1) {
+        out->append(fragments.join());
+    } else if (fragments.size() == slice.frames) {
+        *out = fragments;
+    } else if (table.size() >= slice.frames * 4) {
+        // Frames split over several fragments: the table says where each
+        // starts, counted from the first fragment's item header.
+        QByteArray all;
+        QList<qint64> starts;
+        for (const QByteArray &fragment : fragments) {
+            starts << all.size();
+            all += fragment;
+        }
+        for (int frame = 0; frame < slice.frames; ++frame) {
+            auto begin = [&](int index) -> qint64 {
+                if (index >= slice.frames)
+                    return all.size();
+                const qint64 offset = qFromLittleEndian<quint32>(table.constData() + index * 4);
+                // Offsets count the 8-byte item headers that `all` leaves out.
+                qint64 skipped = 0;
+                qint64 raw = 0;
+                for (int i = 0; i < fragments.size() && raw < offset; ++i) {
+                    raw += 8 + fragments[i].size();
+                    skipped += 8;
+                }
+                return offset - skipped;
+            };
+            const qint64 from = begin(frame), to = begin(frame + 1);
+            if (from < 0 || to > all.size() || from >= to)
+                return false;
+            out->append(all.mid(from, to - from));
+        }
+    } else {
+        return false;
     }
     return true;
+}
+
+// DICOM's run-length encoding: up to 15 byte planes, each packed on its own,
+// the most significant byte of a sample first. Returns little-endian samples.
+QByteArray unpackRle(const QByteArray &frame, qint64 pixels, int width) {
+    if (frame.size() < 64)
+        return {};
+    const auto *header = reinterpret_cast<const uchar *>(frame.constData());
+    const quint32 segments = qFromLittleEndian<quint32>(header);
+    if (segments != quint32(width))
+        return {};
+    QByteArray out(pixels * width, '\0');
+    for (quint32 segment = 0; segment < segments; ++segment) {
+        qint64 at = qFromLittleEndian<quint32>(header + 4 + segment * 4);
+        const qint64 end = segment + 1 < segments ? qFromLittleEndian<quint32>(header + 8 + segment * 4) : frame.size();
+        if (at < 64 || end > frame.size() || at > end)
+            return {};
+        char *to = out.data() + (width - 1 - segment);
+        qint64 written = 0;
+        while (written < pixels && at < end) {
+            const int control = qint8(frame[at++]);
+            if (control >= 0) {
+                for (int i = 0; i <= control && written < pixels && at < end; ++i, ++written)
+                    to[written * width] = frame[at++];
+            } else if (control != -128 && at < end) {
+                const char value = frame[at++];
+                for (int i = 0; i <= -control && written < pixels; ++i, ++written)
+                    to[written * width] = value;
+            }
+        }
+        if (written < pixels)
+            return {};
+    }
+    return out;
+}
+
+// One compressed image through ffmpeg, as it decodes it: one byte a sample,
+// or two with the values as stored rather than stretched to 16 bits.
+QByteArray decodeWithFfmpeg(const QString &ffmpeg, const QString &format, const QByteArray &frame) {
+    QProcess process;
+    process.start(ffmpeg, {"-v", "error", "-f", format, "-i", "pipe:0", "-frames:v", "1", "-f", "rawvideo", "pipe:1"});
+    if (!process.waitForStarted())
+        return {};
+    process.write(frame);
+    process.closeWriteChannel();
+    if (!process.waitForFinished(60000)) {
+        process.kill();
+        process.waitForFinished();
+        return {};
+    }
+    return process.readAllStandardOutput();
+}
+
+// Copies one file's frames into the volume, starting at slice `z`.
+Problem readPixels(const Slice &slice, Volume *volume, int z, const QString &ffmpeg) {
+    const Problem damaged{"truncated", QFileInfo(slice.path).fileName()};
+    QFile file(slice.path);
+    if (!file.open(QIODevice::ReadOnly))
+        return damaged;
+    const uchar *data = file.map(0, file.size());
+    if (!data || slice.pixelOffset < 0)
+        return damaged;
+    const qint64 perFrame = qint64(slice.rows) * slice.columns;
+    const qint64 count = perFrame * slice.frames;
+    int width = slice.bits / 8;
+
+    // The samples of every frame, little endian, `width` bytes each.
+    QByteArray decoded;
+    const uchar *from = nullptr;
+    if (plainEncoding(slice.transferSyntax)) {
+        if (slice.pixelLength == undefinedLength || slice.pixelOffset + count * width > file.size())
+            return damaged;
+        from = data + slice.pixelOffset;
+    } else {
+        QList<QByteArray> packed;
+        if (slice.pixelLength != undefinedLength || !frames(data, file.size(), slice, &packed))
+            return damaged;
+        const QString format = ffmpegFormat(slice.transferSyntax);
+        for (const QByteArray &frame : packed) {
+            const QByteArray samples = format.isEmpty() ? unpackRle(frame, perFrame, width)
+                                                        : decodeWithFfmpeg(ffmpeg, format, frame);
+            if (!format.isEmpty()) {
+                // ffmpeg decides the sample size from the image itself.
+                if (samples.size() == perFrame * 3 || samples.size() == perFrame * 3 / 2)
+                    return {"color", {}};
+                if (samples.size() != perFrame && samples.size() != perFrame * 2)
+                    return damaged;
+                width = samples.size() / perFrame;
+            } else if (samples.isEmpty()) {
+                return damaged;
+            }
+            decoded += samples;
+        }
+        if (decoded.size() != count * width)
+            return damaged;
+        from = reinterpret_cast<const uchar *>(decoded.constData());
+    }
+
+    // Signed samples narrower than their container carry their sign in the
+    // highest stored bit.
+    const int stored = slice.stored > 0 && slice.stored <= width * 8 ? slice.stored : width * 8;
+    const int shift = 32 - stored;
+    float *to = volume->voxels.data() + qsizetype(z) * slice.rows * slice.columns;
+    for (qint64 i = 0; i < count; ++i) {
+        const quint32 raw = width == 1 ? from[i] : qFromLittleEndian<quint16>(from + i * 2);
+        const double v = slice.isSigned ? double(qint32(raw << shift) >> shift) : double(raw);
+        to[i] = float(v * slice.slope + slice.intercept);
+    }
+    return {};
 }
 
 }
 
 namespace scan {
 
-LoadResult loadDicom(const QString &path, bool isFolder) {
+LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId) {
     QList<Slice> found;
-    Slice chosen;
+    Slice opened;
 
     if (isFolder) {
         // A folder exported from a scanner or a disc nests its series a few
@@ -325,45 +495,81 @@ LoadResult loadDicom(const QString &path, bool isFolder) {
         }
         if (found.isEmpty())
             return failure("empty-folder", QFileInfo(path).fileName());
-        // The series with the most images is the one worth opening first.
-        QHash<QString, int> sizes;
-        for (const Slice &slice : found)
-            sizes[slice.series] += slice.frames;
-        chosen = *std::max_element(found.begin(), found.end(), [&](const Slice &a, const Slice &b) {
-            return sizes[a.series] < sizes[b.series];
-        });
     } else {
-        if (!readHeader(path, &chosen, false))
+        if (!readHeader(path, &opened, false))
             return failure("unknown", QFileInfo(path).fileName());
-        if (chosen.frames > 1) {
-            found << chosen;
-        } else {
-            for (const QFileInfo &info : QDir(QFileInfo(path).absolutePath()).entryInfoList(QDir::Files | QDir::Readable)) {
-                Slice slice;
-                if (readHeader(info.absoluteFilePath(), &slice, true))
-                    found << slice;
-            }
-            // A file without the preamble isn't picked up by the scan above.
-            if (found.isEmpty())
-                found << chosen;
+        for (const QFileInfo &info : QDir(QFileInfo(path).absolutePath()).entryInfoList(QDir::Files | QDir::Readable)) {
+            Slice slice;
+            if (readHeader(info.absoluteFilePath(), &slice, true))
+                found << slice;
         }
+        // A file without the preamble isn't picked up by the scan above.
+        if (std::none_of(found.begin(), found.end(), [&](const Slice &slice) { return slice.path == opened.path; }))
+            found << opened;
     }
 
-    if (!plainEncoding(chosen))
-        return failure("compressed", encodingName(chosen.transferSyntax));
-    if (chosen.samples != 1)
-        return failure("color");
-    if (chosen.bits != 8 && chosen.bits != 16)
-        return failure("unsupported", QString("DICOM %1-bit").arg(chosen.bits));
-    if (chosen.pixelOffset < 0 || chosen.pixelLength == undefinedLength)
-        return failure("truncated");
+    // Every series that is here, for choosing between them.
+    LoadResult result;
+    QHash<QString, int> index;
+    for (const Slice &slice : found) {
+        if (!index.contains(slice.series)) {
+            index.insert(slice.series, result.series.size());
+            SeriesInfo info;
+            info.id = slice.series;
+            info.description = slice.description;
+            info.modality = slice.modality;
+            info.number = slice.seriesNumber;
+            info.columns = slice.columns;
+            info.rows = slice.rows;
+            result.series << info;
+        }
+        result.series[index.value(slice.series)].images += slice.frames;
+    }
+    std::stable_sort(result.series.begin(), result.series.end(), [](const SeriesInfo &a, const SeriesInfo &b) {
+        return a.number < b.number;
+    });
 
-    // The rest of the series: the same series, cut the same way.
+    // The series that was asked for; else the one the opened file belongs
+    // to; else, for a folder, the one with the most images.
+    QString wanted = seriesId;
+    if (wanted.isNull() || !index.contains(wanted)) {
+        wanted = isFolder ? std::max_element(result.series.begin(), result.series.end(),
+                                             [](const SeriesInfo &a, const SeriesInfo &b) { return a.images < b.images; })
+                                ->id
+                          : opened.series;
+    }
+    result.seriesId = wanted;
+    auto fail = [&](const QString &error, const QString &detail = {}) {
+        result.error = error;
+        result.detail = detail;
+        return result;
+    };
+
+    Slice chosen = *std::find_if(found.begin(), found.end(), [&](const Slice &slice) { return slice.series == wanted; });
+    if (!isFolder && opened.series == wanted)
+        chosen = opened;
+
+    if (!readable(chosen.transferSyntax))
+        return fail("compressed", encodingName(chosen.transferSyntax));
+    if (chosen.samples != 1)
+        return fail("color");
+    if (chosen.bits != 8 && chosen.bits != 16)
+        return fail("unsupported", QString("DICOM %1-bit").arg(chosen.bits));
+    if (chosen.pixelOffset < 0)
+        return fail("truncated", QFileInfo(chosen.path).fileName());
+    QString ffmpeg;
+    if (!ffmpegFormat(chosen.transferSyntax).isEmpty()) {
+        ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        if (ffmpeg.isEmpty())
+            return fail("ffmpeg", encodingName(chosen.transferSyntax));
+    }
+
+    // The rest of the series: the same series, cut and stored the same way.
     QList<Slice> slices;
     for (const Slice &slice : found) {
         if (slice.series == chosen.series && slice.rows == chosen.rows && slice.columns == chosen.columns
             && slice.bits == chosen.bits && slice.samples == 1 && slice.frames == chosen.frames
-            && plainEncoding(slice) && slice.pixelOffset >= 0)
+            && slice.transferSyntax == chosen.transferSyntax && slice.pixelOffset >= 0)
             slices << slice;
     }
     if (chosen.frames > 1)
@@ -398,9 +604,16 @@ LoadResult loadDicom(const QString &path, bool isFolder) {
     volume.description = chosen.description;
     volume.modality = chosen.modality;
     volume.voxels.resize(qsizetype(volume.nx) * volume.ny * volume.nz);
-    for (int i = 0; i < slices.size(); ++i) {
-        if (!readPixels(slices[i], &volume, i))
-            return failure("truncated", QFileInfo(slices[i].path).fileName());
+
+    // Each file fills its own slice, so they are read side by side: a
+    // compressed series is one ffmpeg run per image.
+    QList<int> order(slices.size());
+    std::iota(order.begin(), order.end(), 0);
+    QList<Problem> problems(slices.size());
+    QtConcurrent::blockingMap(order, [&](int i) { problems[i] = readPixels(slices[i], &volume, i, ffmpeg); });
+    for (const Problem &problem : problems) {
+        if (!problem.error.isEmpty())
+            return fail(problem.error, problem.detail);
     }
     if (chosen.inverted) {
         // MONOCHROME1 stores white as the lowest value.
@@ -413,7 +626,6 @@ LoadResult loadDicom(const QString &path, bool isFolder) {
     // DICOM's patient axes already point left, posterior, superior.
     const double directions[3][3] = {
         {o[0], o[3], normal[0]}, {o[1], o[4], normal[1]}, {o[2], o[5], normal[2]}};
-    LoadResult result;
     result.volume = finish(std::move(volume), directions, chosen.hasOrientation && (placed || chosen.frames > 1));
     return result;
 }
