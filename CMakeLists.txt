@@ -1,0 +1,43 @@
+cmake_minimum_required(VERSION 3.21)
+project(omari LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+find_package(Qt6 REQUIRED COMPONENTS Core Concurrent Gui Network Qml Quick QuickControls2 DBus Test)
+# NIfTI volumes usually arrive gzipped.
+find_package(ZLIB REQUIRED)
+
+# Everything but main.cpp, shared by the app and the tests, so each source
+# compiles once and a new file in src/ needs no line here.
+file(GLOB omari_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
+list(REMOVE_ITEM omari_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
+add_library(omari_core STATIC ${omari_sources})
+target_include_directories(omari_core PUBLIC src)
+target_link_libraries(omari_core PUBLIC
+  Qt6::Core Qt6::Concurrent Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus
+  ZLIB::ZLIB)
+target_compile_options(omari_core PUBLIC -Wall -Wextra)
+
+add_executable(omari src/main.cpp src/resources.qrc)
+target_link_libraries(omari PRIVATE omari_core)
+
+# The tests load the real Main.qml, so they carry the resources too.
+enable_testing()
+add_executable(omari_tests tests/omari_tests.cpp src/resources.qrc)
+target_link_libraries(omari_tests PRIVATE omari_core Qt6::Test)
+add_test(NAME omari_tests COMMAND omari_tests)
+set_tests_properties(omari_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+
+# `cmake --install build --prefix ~/.local` puts the app in the launcher
+# before it is packaged; a package installs the same files under /usr.
+include(GNUInstallDirs)
+install(TARGETS omari RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES share/omari.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES share/omari.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/omari)

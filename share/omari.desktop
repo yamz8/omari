@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Omari
+Comment=View MRI scans
+Name[da]=Omari
+Comment[da]=Se MR-skanninger
+Exec=omari %f
+Icon=omari
+Terminal=false
+Categories=Graphics;Viewer;MedicalSoftware;
+MimeType=application/dicom;
+StartupWMClass=omari
