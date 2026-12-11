@@ -36,6 +36,10 @@ ApplicationWindow {
     // The pane the keys act on: the single one, or the active plane's in the
     // grid.
     readonly property PlanePane activePane: backend.layout === 1 && panes.count === 3 ? panes.itemAt(backend.plane) as PlanePane : single
+    // Which scan the picture shows, and so whose numbers a region's label
+    // gives: the second when it shows alone, otherwise the first (beside it,
+    // the second's own pane gives the second's).
+    readonly property int shownScan: backend.secondLoaded && backend.compareMode === 2 ? 1 : 0
     // The measurements on the slices that show, briefly, and the selected
     // one in full, for the lines beside the picture.
     readonly property string measuredLine: {
@@ -45,7 +49,7 @@ ApplicationWindow {
         const others = elsewhere > 0 ? qsTr("%Ln on other slices", "", elsewhere) : ""
         if (here.length === 0)
             return others
-        const listed = qsTr("Measured here: %1").arg(here.map(m => win.plate(m).brief).join(" · "))
+        const listed = qsTr("Measured here: %1").arg(here.map(m => win.plate(m, win.shownScan).brief).join(" · "))
         return others !== "" ? listed + " · " + others : listed
     }
     readonly property var selectionLines: {
@@ -54,11 +58,24 @@ ApplicationWindow {
             return []
         const where = win.showing(m) ? "" : " · " + qsTr("%1, slice %2").arg(win.planes[m.plane]).arg(win.number(m.slice + 1, 0))
         if (m.kind === "ruler")
-            return [qsTr("Ruler %1").arg(win.plate(m).brief) + where]
+            return [qsTr("Ruler %1").arg(win.plate(m, 0).brief) + where]
         if (m.kind === "angle")
-            return [qsTr("Angle %1").arg(win.plate(m).brief) + where]
-        return [qsTr("Region · Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd)) + where,
-                qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + win.area(m.area) + " · " + qsTr("%Ln voxels", "", m.count)]
+            return [qsTr("Angle %1").arg(win.plate(m, 0).brief) + where]
+        if (m.second === undefined)
+            return [qsTr("Region · Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd)) + where,
+                    qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + win.area(m.area) + " · " + qsTr("%Ln voxels", "", m.count)]
+        // With a second scan the outline is over the same place in both, so
+        // each scan's numbers get a line, named as the window lines name them.
+        return [qsTr("Region · %1").arg(win.area(m.area)) + where,
+                win.regionLine(qsTr("First scan: mean %1 · SD %2"), m),
+                m.second.count > 0 ? win.regionLine(qsTr("Second scan: mean %1 · SD %2"), m.second)
+                                   : qsTr("Second scan: doesn't reach the region")]
+    }
+    // One scan's numbers for a region, in the pattern that names the scan.
+    function regionLine(pattern, stats) {
+        return pattern.arg(win.value(stats.mean)).arg(win.value(stats.sd))
+               + " · " + qsTr("Range %1–%2").arg(win.value(stats.min)).arg(win.value(stats.max))
+               + " · " + qsTr("%Ln voxels", "", stats.count)
     }
 
     // Picks the tool a drag draws with, or none. An angle still waiting for
@@ -90,8 +107,10 @@ ApplicationWindow {
         return mm2 >= 100 ? qsTr("%1 cm²").arg(win.number(mm2 / 100, 1)) : qsTr("%1 mm²").arg(win.number(mm2, mm2 < 10 ? 1 : 0))
     }
     // What a measurement's label on the slice says: its lines, and a brief
-    // one for when there isn't room for them.
-    function plate(m) {
+    // one for when there isn't room for them. A region's numbers are those of
+    // `scan`, 0 the first and 1 the second; a ruler or an angle is only
+    // geometry, the same over either.
+    function plate(m, scan) {
         if (m.kind === "ruler") {
             const length = qsTr("%1 mm").arg(win.number(m.length, 1))
             return { label: [length], brief: length }
@@ -100,18 +119,20 @@ ApplicationWindow {
             const degrees = qsTr("%1°").arg(win.number(m.degrees, 1))
             return { label: [degrees], brief: degrees }
         }
-        const size = win.area(m.area) + " · " + qsTr("%Ln voxels", "", m.count)
-        if (m.count === 0)
+        const stats = scan === 1 && m.second !== undefined ? m.second : m
+        const size = win.area(m.area) + " · " + qsTr("%Ln voxels", "", stats.count)
+        if (stats.count === 0)
             return { label: [size], brief: win.area(m.area) }
         return {
-            label: [qsTr("Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd)), size],
-            brief: qsTr("Mean %1").arg(win.value(m.mean))
+            label: [qsTr("Mean %1 · SD %2").arg(win.value(stats.mean)).arg(win.value(stats.sd)), size],
+            brief: qsTr("Mean %1").arg(win.value(stats.mean))
         }
     }
-    // The measurements a pane draws on the slice it shows, with their labels.
-    function annotationsOn(plane, slice) {
+    // The measurements a pane draws on the slice it shows, with their labels
+    // in the numbers of the scan it shows.
+    function annotationsOn(plane, slice, scan) {
         return backend.measurements.items.filter(m => m.plane === plane && m.slice === slice)
-                                         .map(m => Object.assign(win.plate(m), m))
+                                         .map(m => Object.assign(win.plate(m, scan), m))
     }
 
     // Says something for a few seconds, in the place a save is announced.
@@ -160,8 +181,12 @@ ApplicationWindow {
                 (panes.itemAt(i) as PlanePane).resetZoom()
         }
         function onSaved(fileName) {
-            win.notice = qsTr("Saved %1").arg(fileName)
-            noticeTimer.restart()
+            win.tell(qsTr("Saved %1").arg(fileName))
+        }
+        // What the pointer last read gave the second scan's value, or should
+        // have; it reads again once the pointer moves.
+        function onSecondChanged() {
+            win.probed = ({})
         }
     }
 
@@ -250,10 +275,8 @@ ApplicationWindow {
         enabled: win.viewing && backend.measurements.count > 0
         onActivated: {
             const copied = backend.measurements.copy()
-            if (copied > 0) {
-                win.notice = qsTr("Copied %Ln measurements", "", copied)
-                noticeTimer.restart()
-            }
+            if (copied > 0)
+                win.tell(qsTr("Copied %Ln measurements", "", copied))
         }
     }
     Shortcut { sequence: "E"; enabled: win.viewing; onActivated: backend.exportSlice() }
@@ -339,7 +362,7 @@ ApplicationWindow {
                             planeView: backend.planes[backend.plane]
                             title: win.planes[backend.plane]
                             tool: win.tool
-                            annotations: win.annotationsOn(single.plane, backend.slice)
+                            annotations: win.annotationsOn(single.plane, backend.slice, win.shownScan)
                             markerShown: page.sideBySide && backend.hoveredScan === 1 && win.probed.column !== undefined
                             marker: win.probed.column !== undefined ? Qt.point(win.probed.column, win.probed.row) : Qt.point(0, 0)
                             onProbed: voxel => page.probe(voxel, 0)
@@ -362,6 +385,11 @@ ApplicationWindow {
                             showsSecond: true
                             captioned: true
                             title: backend.secondName
+                            // Measurements are geometry, so they are drawn,
+                            // and can be drawn, in either pane; a region's
+                            // label here gives the second's numbers.
+                            tool: win.tool
+                            annotations: win.annotationsOn(second.plane, backend.slice, 1)
                             markerShown: page.sideBySide && backend.hoveredScan === 0 && win.probed.column !== undefined
                             marker: win.probed.column !== undefined ? Qt.point(win.probed.column, win.probed.row) : Qt.point(0, 0)
                             onProbed: voxel => page.probe(voxel, 1)
@@ -462,7 +490,7 @@ ApplicationWindow {
                                 active: backend.plane === index
                                 crosshairShown: win.crosshair
                                 tool: win.tool
-                                annotations: win.annotationsOn(index, planeView.slice)
+                                annotations: win.annotationsOn(index, planeView.slice, win.shownScan)
                                 onProbed: voxel => win.probed = voxel
                             }
                         }
@@ -479,35 +507,51 @@ ApplicationWindow {
                             LayoutMirroring.enabled: win.rightToLeft
                             LayoutMirroring.childrenInherit: true
 
-                            ColumnLayout {
+                            // With a second scan and a region chosen in a
+                            // small window the lines can outgrow the cell, so
+                            // the panel scrolls rather than cut them off.
+                            Flickable {
+                                id: panelView
                                 anchors.fill: parent
-                                anchors.margins: 24
-                                spacing: 14
+                                contentWidth: width
+                                contentHeight: Math.max(height, panelLines.implicitHeight + 48)
+                                interactive: contentHeight > height
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: QuietScrollBar {}
 
-                                ScanLines {
-                                    Layout.fillWidth: true
-                                    prefix: "panel."
-                                    alignment: Text.AlignLeft
-                                }
-                                ViewLines {
-                                    Layout.fillWidth: true
-                                    prefix: "panel."
-                                    alignment: Text.AlignLeft
-                                    zoom: win.activePane.zoom
-                                    probed: win.probed
-                                    tool: win.tool
-                                    unfinished: backend.measurements.unfinished >= 0
-                                    measured: win.measuredLine
-                                    selection: win.selectionLines
-                                }
-                                Item { Layout.fillHeight: true }
-                                Label {
-                                    objectName: "panel.hint"
-                                    Layout.fillWidth: true
-                                    text: qsTr("Click to move the crosshair, Shift and drag for brightness and contrast")
-                                    color: "#808080"
-                                    horizontalAlignment: Text.AlignLeft
-                                    wrapMode: Text.Wrap
+                                ColumnLayout {
+                                    id: panelLines
+                                    x: 24
+                                    y: 24
+                                    width: panelView.width - 48
+                                    height: panelView.contentHeight - 48
+                                    spacing: 14
+
+                                    ScanLines {
+                                        Layout.fillWidth: true
+                                        prefix: "panel."
+                                        alignment: Text.AlignLeft
+                                    }
+                                    ViewLines {
+                                        Layout.fillWidth: true
+                                        prefix: "panel."
+                                        alignment: Text.AlignLeft
+                                        zoom: win.activePane.zoom
+                                        probed: win.probed
+                                        tool: win.tool
+                                        unfinished: backend.measurements.unfinished >= 0
+                                        measured: win.measuredLine
+                                        selection: win.selectionLines
+                                    }
+                                    Item { Layout.fillHeight: true }
+                                    Label {
+                                        objectName: "panel.hint"
+                                        Layout.fillWidth: true
+                                        text: qsTr("Click to move the crosshair, Shift and drag for brightness and contrast")
+                                        color: "#808080"
+                                        horizontalAlignment: Text.AlignLeft
+                                        wrapMode: Text.Wrap
+                                    }
                                 }
                             }
                         }
@@ -651,78 +695,7 @@ ApplicationWindow {
         }
     }
 
-    Popup {
-        id: help
-        objectName: "help"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
-        padding: 24
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-
-        ColumnLayout {
-            spacing: 5
-            // A popup is not an Item and doesn't inherit the window's
-            // mirroring, so its content opts in.
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-
-            Shortcut { sequence: "?"; enabled: help.opened; onActivated: help.close() }
-
-            Repeater {
-                model: [
-                    { keys: "O", action: qsTr("Open a scan") },
-                    { keys: "S", action: qsTr("Choose another series") },
-                    { keys: "I", action: qsTr("Details of the scan: patient, study, acquisition") },
-                    { keys: "1  2  3", action: qsTr("Axial, coronal, sagittal") },
-                    { keys: "Tab", action: qsTr("Next plane") },
-                    { keys: "V", action: qsTr("One plane, or all three linked by a crosshair") },
-                    { keys: "X", action: qsTr("Hide or show the crosshair") },
-                    { keys: "Shift+O", action: qsTr("Open a second scan to compare") },
-                    { keys: "Shift+S", action: qsTr("Compare with another series of the study") },
-                    { keys: "D", action: qsTr("Side by side, overlaid, or either scan alone") },
-                    { keys: ",  .", action: qsTr("Fainter or stronger overlay") },
-                    { keys: "Shift+H", action: qsTr("Overlay in color or in gray") },
-                    { keys: "Alt+B/C/R", action: qsTr("Brightness and contrast of the second scan") },
-                    { keys: "Shift+D", action: qsTr("Close the second scan") },
-                    { keys: "↑  ↓", action: qsTr("Next or previous slice (also K, J, and the wheel)") },
-                    { keys: "PgUp  PgDn", action: qsTr("Ten slices at a time") },
-                    { keys: "Home  End", action: qsTr("First or last slice") },
-                    { keys: "[  ]", action: qsTr("Previous or next volume of a time series") },
-                    { keys: "Space", action: qsTr("Play through the slices, or pause") },
-                    { keys: "B  Shift+B", action: qsTr("Brighter or darker (or drag up and down)") },
-                    { keys: "C  Shift+C", action: qsTr("More or less contrast (or drag sideways)") },
-                    { keys: "R", action: qsTr("Reset brightness and contrast") },
-                    { keys: "+  −  0", action: qsTr("Zoom in, zoom out, fit (or Ctrl and the wheel)") },
-                    { keys: "Shift+←↑↓→", action: qsTr("Move a zoomed slice (or drag with the right button)") },
-                    { keys: "M", action: qsTr("Measure a distance with a ruler (Esc to stop)") },
-                    { keys: "A", action: qsTr("Measure an angle: drag one arm, then click the other") },
-                    { keys: "G", action: qsTr("Measure the values in an ellipse (Shift for a circle)") },
-                    { keys: "Del  Shift+Del", action: qsTr("Remove the selected measurement, or all of them") },
-                    { keys: "Ctrl+C", action: qsTr("Copy the measurements as a table") },
-                    { keys: "E", action: qsTr("Save the slice as a picture") },
-                    { keys: "?", action: qsTr("Show or hide the shortcuts") },
-                    { keys: "Q", action: qsTr("Quit") }
-                ]
-                delegate: RowLayout {
-                    required property var modelData
-                    spacing: 24
-
-                    Label {
-                        Layout.preferredWidth: 110
-                        text: modelData.keys
-                        color: theme.accent
-                        font.bold: true
-                    }
-                    Label { text: modelData.action }
-                }
-            }
-        }
-    }
+    ShortcutsHelp { id: help }
 
     // The series of the study, to open another, or to compare one with the
     // open one. Its keys are shortcuts of its own, which work while it is

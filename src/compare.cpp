@@ -41,9 +41,10 @@ QImage overlay(const QImage &base, const Volume &top, int plane, int slice, doub
                                 : plane == 1 ? top.at(column, slice, top.nz - 1 - row)
                                              : top.at(slice, column, top.nz - 1 - row);
             const int g = under[column];
-            // Written so that a value that isn't a number fails it too, and
-            // lets the first scan show through.
-            if (colored && !(value > low)) {
+            // Where the second has no value (outside what it covers) the
+            // first shows as it is, in either way of showing; in colour, so
+            // does the second's low end.
+            if (std::isnan(value) || (colored && !(value > low))) {
                 line[column] = qRgb(g, g, g);
                 continue;
             }
@@ -52,7 +53,7 @@ QImage overlay(const QImage &base, const Volume &top, int plane, int slice, doub
                 line[column] = qRgb(mix(g, qRed(c), strength), mix(g, qGreen(c), strength), mix(g, qBlue(c), strength));
             } else {
                 // The same gray renderSlice would give the second alone.
-                const int second = std::isfinite(value) ? int(std::clamp((value - low) * scale, 0.0, 255.0)) : 0;
+                const int second = int(std::clamp((value - low) * scale, 0.0, 255.0));
                 const int v = mix(g, second, strength);
                 line[column] = qRgb(v, v, v);
             }

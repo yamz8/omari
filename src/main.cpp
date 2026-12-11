@@ -77,6 +77,20 @@ int main(int argc, char *argv[]) {
     if (engine.rootObjects().isEmpty())
         return 1;
 
+    // Without a graphics context (no GPU driver, or none reachable, as when
+    // `omarchy agent look app` tries the GPU renderer first offscreen), Qt
+    // Quick aborts and dumps core unless someone handles the error. Say why
+    // and quit with an error instead: nothing can be drawn, and a core dump
+    // would be reported as a crash.
+    if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+        QObject::connect(window, &QQuickWindow::sceneGraphError, &app,
+                         [](QQuickWindow::SceneGraphError, const QString &message) {
+                             fprintf(stderr, "omari: can't draw the window: %s\n", qPrintable(message));
+                             QCoreApplication::exit(1);
+                         },
+                         Qt::QueuedConnection);
+    }
+
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
     // press the keys in OMARCHY_LOOK_KEYS through the window's Shortcuts,

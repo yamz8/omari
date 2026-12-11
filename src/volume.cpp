@@ -186,7 +186,10 @@ QImage renderSlice(const Volume &v, int plane, int at, int time, double level, d
             const float value = plane == 0   ? v.at(column, row, at, time)
                                 : plane == 1 ? v.at(column, at, v.nz - 1 - row, time)
                                              : v.at(at, column, v.nz - 1 - row, time);
-            line[column] = uchar(std::clamp((value - low) * scale, 0.0, 255.0));
+            // A voxel with no value, such as where a resampled scan doesn't
+            // reach, is black.
+            const double gray = (value - low) * scale;
+            line[column] = std::isnan(gray) ? 0 : uchar(std::clamp(gray, 0.0, 255.0));
         }
     }
     return image;

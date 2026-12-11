@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 
 namespace {
@@ -221,7 +222,10 @@ std::shared_ptr<const Volume> resample(const Volume &moving, const Volume &fixed
     const int t = std::clamp(time, 0, moving.nt - 1);
     const qsizetype row = moving.nx, plane = qsizetype(moving.nx) * moving.ny;
     const float *from = moving.voxels.constData() + t * plane * moving.nz;
-    const float outside = moving.min;
+    // Where the moving scan doesn't reach there is no value at all, rather
+    // than a made-up one such as its lowest, which would darken a gray
+    // overlay there and read as a real voxel.
+    const float outside = std::numeric_limits<float>::quiet_NaN();
     float *to = out->voxels.data();
 
     // Each slice of the new grid is filled on its own, side by side, and

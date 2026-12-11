@@ -338,8 +338,15 @@ QVariantMap Backend::probe(int plane, double column, double row) const {
     const auto [x, y, z] = view->voxelAt(column, row);
     QVariantMap voxel{{"x", x}, {"y", y}, {"z", z}, {"value", m_volume->at(x, y, z, m_time)},
                       {"column", column}, {"row", row}};
-    if (m_second)
-        voxel.insert("second", m_second->at(x, y, z));
+    // The second has no value where it doesn't reach, which is said rather
+    // than shown as a number.
+    if (m_second) {
+        const float second = m_second->at(x, y, z);
+        if (std::isnan(second))
+            voxel.insert("outsideSecond", true);
+        else
+            voxel.insert("second", second);
+    }
     return voxel;
 }
 

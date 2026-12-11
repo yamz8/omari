@@ -229,8 +229,9 @@ public:
 
     // What is under a point of a plane's slice, given in its pixels: the
     // voxel's place in the scan as x, y and z, its value, the second scan's
-    // value there as `second` when one is open, and the point itself as
-    // column and row. Empty outside the slice. Without a plane, the active one.
+    // value there as `second` when one is open, or `outsideSecond` true where
+    // the second doesn't reach, and the point itself as column and row.
+    // Empty outside the slice. Without a plane, the active one.
     Q_INVOKABLE QVariantMap probe(int plane, double column, double row) const;
     Q_INVOKABLE QVariantMap probe(double column, double row) const { return probe(m_plane, column, row); }
 

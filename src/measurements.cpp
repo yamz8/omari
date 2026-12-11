@@ -53,19 +53,41 @@ Measurements::Measurements(Backend *backend) : QObject(backend), m_backend(backe
     connect(backend, &Backend::scanChanged, this, &Measurements::clear);
     // A region shows what the volume on screen holds, so it follows [ and ].
     connect(backend, &Backend::viewChanged, this, [this] {
+        dropStrayAngle();
         if (m_backend->volume() == m_time)
             return;
         m_time = m_backend->volume();
-        bool regions = false;
-        for (Measurement &m : m_list) {
-            if (m.kind == Kind::Region) {
-                compute(m);
-                regions = true;
-            }
-        }
-        if (regions)
-            emit changed();
+        recomputeRegions();
     });
+    // A second scan opened, replaced or closed changes what a region holds
+    // in it.
+    connect(backend, &Backend::secondChanged, this, &Measurements::recomputeRegions);
+    connect(backend, &Backend::pointChanged, this, &Measurements::dropStrayAngle);
+    // The panes the angle was being placed in are gone.
+    connect(backend, &Backend::layoutChanged, this, [this] {
+        if (m_unfinished >= 0)
+            cancel();
+    });
+}
+
+void Measurements::recomputeRegions() {
+    bool regions = false;
+    for (Measurement &m : m_list) {
+        if (m.kind == Kind::Region) {
+            compute(m);
+            regions = true;
+        }
+    }
+    if (regions)
+        emit changed();
+}
+
+void Measurements::dropStrayAngle() {
+    if (m_unfinished < 0)
+        return;
+    const Measurement &m = m_list[m_unfinished];
+    if (!m_backend->shows(m.plane) || m_backend->m_slice[m.plane] != m.slice)
+        cancel();
 }
 
 QSizeF Measurements::pixelSize(int plane) const {
@@ -74,7 +96,7 @@ QSizeF Measurements::pixelSize(int plane) const {
 
 void Measurements::compute(Measurement &m) const {
     m.length = m.degrees = 0;
-    m.stats = {};
+    m.stats = m.second = {};
     if (!m_backend->m_volume)
         return;
     const Volume &v = *m_backend->m_volume;
@@ -88,8 +110,12 @@ void Measurements::compute(Measurement &m) const {
         break;
     case Kind::Region: {
         const QPointF center = (p[0] + p[1]) / 2;
-        m.stats = scan::ellipseStats(v, m.plane, m.slice, m_time, center.x(), center.y(),
-                                     std::abs(p[1].x() - p[0].x()) / 2, std::abs(p[1].y() - p[0].y()) / 2);
+        const double across = std::abs(p[1].x() - p[0].x()) / 2, down = std::abs(p[1].y() - p[0].y()) / 2;
+        m.stats = scan::ellipseStats(v, m.plane, m.slice, m_time, center.x(), center.y(), across, down);
+        // The second is on the first's grid, so the same pixels are the same
+        // place in it; it has one volume.
+        if (const Volume *second = m_backend->second())
+            m.second = scan::ellipseStats(*second, m.plane, m.slice, 0, center.x(), center.y(), across, down);
         break;
     }
     }
@@ -121,6 +147,9 @@ QVariantMap Measurements::map(int index) const {
         out["max"] = m.stats.max;
         out["count"] = m.stats.count;
         out["area"] = m.stats.areaMm2;
+        if (m_backend->second())
+            out["second"] = QVariantMap{{"mean", m.second.mean}, {"sd", m.second.sd}, {"min", m.second.min},
+                                        {"max", m.second.max}, {"count", m.second.count}};
         break;
     }
     return out;
@@ -248,7 +277,11 @@ void Measurements::clear() {
 }
 
 QString Measurements::table() const {
-    QStringList rows{"Kind\tPlane\tSlice\tVolume\tLength (mm)\tAngle (°)\tMean\tSD\tMin\tMax\tArea (mm²)\tVoxels"};
+    const bool compared = m_backend->second();
+    QString header = "Kind\tPlane\tSlice\tVolume\tLength (mm)\tAngle (°)\tMean\tSD\tMin\tMax\tArea (mm²)\tVoxels";
+    if (compared)
+        header += "\tSecond scan mean\tSecond scan SD\tSecond scan min\tSecond scan max\tSecond scan voxels";
+    QStringList rows{header};
     for (int i = 0; i < m_list.size(); ++i) {
         if (i == m_unfinished)
             continue;
@@ -266,6 +299,15 @@ QString Measurements::table() const {
             row << QString() << QString() << QString() << QString();
         row << (region ? QString::number(m.stats.areaMm2, 'f', 2) : QString());
         row << (region ? QString::number(m.stats.count) : QString());
+        if (compared) {
+            // Only the voxels the second reaches count, so a region partly
+            // outside it may have fewer there, and one wholly outside none.
+            if (region && m.second.count > 0)
+                row << cell(m.second.mean) << cell(m.second.sd) << cell(m.second.min) << cell(m.second.max);
+            else
+                row << QString() << QString() << QString() << QString();
+            row << (region ? QString::number(m.second.count) : QString());
+        }
         rows << row.join('\t');
     }
     return rows.join('\n') + '\n';

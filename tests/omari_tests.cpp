@@ -1113,15 +1113,18 @@ private slots:
         QCOMPARE(same->max, 234.0f);
 
         // Moved 2 voxels to the left and one slice down: fixed voxel (x, y, z)
-        // shows the moving one at (x - 2, y, z + 1), and the lowest value
+        // shows the moving one at (x - 2, y, z + 1), and no value at all
         // where there is none.
         moving.origin[0] = fixed.origin[0] + 2;
         moving.origin[2] = fixed.origin[2] - 3;
         auto shifted = scan::resample(moving, fixed);
         QCOMPARE(shifted->at(2, 1, 0), moving.at(0, 1, 1));
         QCOMPARE(shifted->at(4, 3, 1), moving.at(2, 3, 2));
-        QCOMPARE(shifted->at(1, 1, 0), moving.min);
-        QCOMPARE(shifted->at(2, 1, 2), moving.min);
+        QVERIFY(std::isnan(shifted->at(1, 1, 0)));
+        QVERIFY(std::isnan(shifted->at(2, 1, 2)));
+        // The range is of what it covers.
+        QCOMPARE(shifted->min, moving.at(0, 0, 1));
+        QCOMPARE(shifted->max, moving.at(2, 3, 2));
 
         // Voxels twice as wide: every other fixed voxel falls between two.
         Volume wide = grid(3, 4, 3, 2, 2, 3);
@@ -1136,8 +1139,8 @@ private slots:
         auto centred = scan::resample(small, fixed);
         QCOMPARE(centred->at(1, 1, 1), small.at(0, 0, 0));
         QCOMPARE(centred->at(3, 2, 1), small.at(2, 1, 0));
-        QCOMPARE(centred->at(0, 1, 1), small.min);
-        QCOMPARE(centred->at(1, 1, 0), small.min);
+        QVERIFY(std::isnan(centred->at(0, 1, 1)));
+        QVERIFY(std::isnan(centred->at(1, 1, 0)));
     }
 
     void commandsGiveOriginDetailsAndStats() {
@@ -3438,6 +3441,475 @@ private slots:
         QCOMPARE(runOmari({"export", t1, dir.path() + "/x.png", "--overlay", dir.path() + "/far.nii"}, &out, &errors), 1);
         QVERIFY2(errors.contains("don't overlap"), errors.constData());
         QVERIFY(!QFile::exists(dir.path() + "/x.png"));
+    }
+
+    void uncoveredVoxelsHaveNoValue() {
+        QTemporaryDir dir;
+        const QString t1 = dir.path() + "/t1.nii", flair = dir.path() + "/flair.nii";
+        QVERIFY(write(t1, placedNifti(1, 2, 3, {0, 0, 0}, "T1")));
+        // One voxel further left, so it doesn't reach the first's column
+        // x = 0, and its voxel x is the first's x + 1 elsewhere.
+        QVERIFY(write(flair, placedNifti(1, 2, 3, {1, 0, 0}, "FLAIR")));
+        Backend backend;
+        backend.openPath(t1);
+        QTRY_VERIFY(backend.loaded());
+        backend.openSecondPath(flair);
+        QTRY_VERIFY(backend.secondLoaded());
+        const Volume &second = *backend.second();
+        for (int z = 0; z < 2; ++z) {
+            for (int y = 0; y < 3; ++y) {
+                QVERIFY(std::isnan(second.at(0, y, z)));
+                QCOMPARE(second.at(1, y, z), float(4 * y + 12 * z));
+            }
+        }
+        // Its range is that of what it covers.
+        QCOMPARE(second.min, 0.0f);
+        QCOMPARE(second.max, 22.0f);
+
+        // The pointer says the second has nothing there, rather than a number.
+        backend.setSlice(1);
+        const QVariantMap outside = backend.probe(0.5, 0.5);
+        QCOMPARE(outside.value("value").toFloat(), 12.0f);
+        QVERIFY(outside.value("outsideSecond").toBool());
+        QVERIFY(!outside.contains("second"));
+        const QVariantMap inside = backend.probe(1.5, 0.5);
+        QCOMPARE(inside.value("second").toFloat(), 12.0f);
+        QVERIFY(!inside.contains("outsideSecond"));
+
+        // Alone, it is black there.
+        backend.setCompareMode(Backend::SecondAlone);
+        for (int row = 0; row < 3; ++row)
+            QCOMPARE(qGray(backend.image().pixel(0, row)), 0);
+
+        // Overlaid, the first shows there as it is, in gray as in colour and
+        // however strong the overlay; elsewhere they mix.
+        const LoadResult read = loadScan(t1);
+        const QImage first = scan::renderSlice(*read.volume, 0, 1, 0, backend.windowLevel(), backend.windowWidth());
+        const QImage alone = scan::renderSlice(second, 0, 1, 0, backend.secondWindowLevel(), backend.secondWindowWidth());
+        backend.setCompareMode(Backend::Overlay);
+        backend.setOverlayOpacity(100);
+        for (bool colored : {false, true}) {
+            backend.setOverlayColored(colored);
+            for (int row = 0; row < 3; ++row) {
+                const int g = qGray(first.pixel(0, row));
+                QCOMPARE(backend.image().pixel(0, row), qRgb(g, g, g));
+            }
+        }
+        backend.setOverlayColored(false);
+        for (int row = 0; row < 3; ++row) {
+            const int a = qGray(alone.pixel(1, row));
+            QCOMPARE(backend.image().pixel(1, row), qRgb(a, a, a));
+        }
+
+        // A region across the edge counts in the second only the voxels it
+        // reaches: columns 0 and 1 of the first, column 1 of the second.
+        Measurements &m = *backend.measurements();
+        m.add("region", 0, 1, {QPointF(0, 0), QPointF(2, 3)});
+        QCOMPARE(m.current()["count"].toInt(), 6);
+        QCOMPARE(m.current()["mean"].toDouble(), 16.5);
+        const QVariantMap there = m.current()["second"].toMap();
+        QCOMPARE(there["count"].toInt(), 3);
+        QCOMPARE(there["mean"].toDouble(), 16.0);
+        QCOMPARE(there["min"].toDouble(), 12.0);
+        QCOMPARE(there["max"].toDouble(), 20.0);
+    }
+
+    void regionsGiveTheNumbersOfBothScans() {
+        QTemporaryDir dir;
+        const QString t1 = dir.path() + "/t1.nii";
+        QVERIFY(write(t1, placedNifti(1, 2, 3, {0, 0, 0}, "T1")));
+        // One voxel and two voxels further left: voxel x of the first is x - 1
+        // of the one, x - 2 of the other, which doesn't reach x = 1.
+        QVERIFY(write(dir.path() + "/flair.nii", placedNifti(1, 2, 3, {1, 0, 0}, "FLAIR")));
+        QVERIFY(write(dir.path() + "/far.nii", placedNifti(1, 2, 3, {2, 0, 0}, "Further")));
+        Backend backend;
+        backend.openPath(t1);
+        QTRY_VERIFY(backend.loaded());
+        Measurements &m = *backend.measurements();
+        m.add("ruler", 0, 1, {QPointF(0, 0), QPointF(3, 2)});
+        // Columns 1 and 2 of axial slice 1, all three rows.
+        const int region = m.add("region", 0, 1, {QPointF(1, 0), QPointF(3, 3)});
+        QCOMPARE(m.current()["count"].toInt(), 6);
+        QCOMPARE(m.current()["mean"].toDouble(), 17.5);
+        QVERIFY(!m.current().contains("second"));
+        const QString alone = m.table();
+        QVERIFY(!alone.contains("Second"));
+
+        // Opened, the second's numbers join the first's, for the same voxels.
+        QSignalSpy changed(&m, &Measurements::changed);
+        backend.openSecondPath(dir.path() + "/flair.nii");
+        QTRY_VERIFY(backend.secondLoaded());
+        QCOMPARE(changed.size(), 1);
+        QVariantMap second = m.current()["second"].toMap();
+        QCOMPARE(second["count"].toInt(), 6);
+        QCOMPARE(second["mean"].toDouble(), 16.5);
+        QCOMPARE(second["min"].toDouble(), 12.0);
+        QCOMPARE(second["max"].toDouble(), 21.0);
+        QCOMPARE(m.current()["mean"].toDouble(), 17.5);
+        // A ruler is the same over either.
+        QVERIFY(!m.items().value(0).toMap().contains("second"));
+
+        // The table gains the second's columns: empty for the ruler, the
+        // region's numbers in C-locale form.
+        const QStringList rows = m.table().split('\n');
+        QCOMPARE(rows.value(0), alone.split('\n').value(0)
+                                    + "\tSecond scan mean\tSecond scan SD\tSecond scan min\tSecond scan max\tSecond scan voxels");
+        QVERIFY2(rows.value(1).endsWith("\t\t\t\t\t"), qPrintable(rows.value(1)));
+        QVERIFY2(rows.value(2).endsWith(QString("\t6\t16.5\t%1\t12\t21\t6").arg(QString::number(second["sd"].toDouble(), 'g', 10))),
+                 qPrintable(rows.value(2)));
+
+        // Replaced, they follow the new one: half the region lies outside it.
+        backend.openSecondPath(dir.path() + "/far.nii");
+        QTRY_COMPARE(backend.secondName(), QString("Further"));
+        QCOMPARE(changed.size(), 2);
+        QCOMPARE(m.selected(), region);
+        second = m.current()["second"].toMap();
+        QCOMPARE(second["count"].toInt(), 3);
+        QCOMPARE(second["mean"].toDouble(), 16.0);
+        QCOMPARE(m.current()["count"].toInt(), 6);
+        // A region wholly outside it, over columns 0 and 1, has no numbers
+        // there.
+        m.add("region", 0, 1, {QPointF(0.2, 0), QPointF(1.8, 3)});
+        QCOMPARE(m.current()["count"].toInt(), 6);
+        QCOMPARE(m.current()["second"].toMap()["count"].toInt(), 0);
+        QVERIFY2(m.table().split('\n').value(3).endsWith("\t6\t\t\t\t\t0"), qPrintable(m.table().split('\n').value(3)));
+
+        // Closed, only the first's are left.
+        changed.clear();
+        backend.closeSecond();
+        QCOMPARE(changed.size(), 1);
+        QVERIFY(!m.current().contains("second"));
+        QVERIFY(!m.table().contains("Second"));
+    }
+
+    void anUnfinishedAngleIsDroppedWhenItsSliceGoes() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/grid.nii", niftiOf(grid(8, 6, 4, 1, 2, 3))));
+        Backend backend;
+        backend.openPath(dir.path() + "/grid.nii");
+        QTRY_VERIFY(backend.loaded());
+        Measurements &m = *backend.measurements();
+        m.add("ruler", 0, 2, {QPointF(0, 0), QPointF(3, 2)});
+        auto waiting = [&](int plane) {
+            const int angle = m.add("angle", plane, backend.planeView(plane)->slice(), {QPointF(4, 0), QPointF(2, 0)});
+            m.setUnfinished(angle);
+            return angle;
+        };
+
+        // Brightness and contrast leave it waiting; another slice drops it,
+        // and only it.
+        QCOMPARE(waiting(0), 1);
+        backend.brighten(0.1);
+        QCOMPARE(m.unfinished(), 1);
+        backend.step(1);
+        QCOMPARE(m.unfinished(), -1);
+        QCOMPARE(m.count(), 1);
+        // So does another plane, alone.
+        waiting(0);
+        backend.setPlane(1);
+        QCOMPARE(m.unfinished(), -1);
+        QCOMPARE(m.count(), 1);
+
+        // In the grid every plane shows, so another active pane leaves it,
+        // and so does a point that keeps its slice; one that moves it drops it.
+        backend.setPlane(0);
+        backend.setLayout(1);
+        waiting(0);
+        backend.setPlane(2);
+        QCOMPARE(m.unfinished(), 1);
+        const int z = backend.pointZ();
+        backend.pointAt(1, 1.5, 4 - 1 - z + 0.5);
+        QCOMPARE(backend.pointZ(), z);
+        QCOMPARE(m.unfinished(), 1);
+        backend.pointAt(1, 1.5, 4 - 1 - (z - 1) + 0.5);
+        QCOMPARE(m.unfinished(), -1);
+        QCOMPARE(m.count(), 1);
+        // The layout changing drops it too.
+        waiting(0);
+        backend.setLayout(0);
+        QCOMPARE(m.unfinished(), -1);
+        QCOMPARE(m.count(), 1);
+    }
+
+    void windowMeasuresOnBothScans() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QVERIFY(write(dir.path() + "/t1.nii", placedNifti(1, 2, 3, {0, 0, 0}, "T1")));
+        // One voxel further left: the first's voxel x is its x - 1, and it
+        // doesn't reach the first's column x = 0.
+        QVERIFY(write(dir.path() + "/flair.nii", placedNifti(1, 2, 3, {1, 0, 0}, "FLAIR")));
+        FakePicker picker;
+        Backend backend(&picker);
+        backend.openPath(dir.path() + "/t1.nii");
+        QTRY_VERIFY(backend.loaded());
+        backend.openSecondPath(dir.path() + "/flair.nii");
+        QTRY_VERIFY(backend.secondLoaded());
+        backend.setSlice(1);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QQuickItem *root = window->contentItem();
+        Measurements &m = *backend.measurements();
+        auto *first = item(root, "view");
+        auto *second = item(root, "second.view");
+        QTRY_VERIFY(first && second && second->isVisible());
+
+        auto place = [&](QQuickItem *view, double column, double row) {
+            QPointF at;
+            QMetaObject::invokeMethod(view, "fromImage", Q_RETURN_ARG(QPointF, at), Q_ARG(double, column), Q_ARG(double, row));
+            return view->mapToScene(at).toPoint();
+        };
+        auto drag = [&](QPoint from, QPoint to) {
+            QTest::mouseMove(window, from);
+            QTest::mousePress(window, Qt::LeftButton, {}, from);
+            QTest::mouseMove(window, (from + to) / 2);
+            QTest::mouseMove(window, to);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, to);
+        };
+        // The first line of the label of each measurement a pane draws.
+        auto labels = [&](QQuickItem *view) {
+            QStringList list;
+            for (const QVariant &drawn : view->property("annotations").toList())
+                list << drawn.toMap().value("label").toStringList().value(0);
+            return list;
+        };
+        auto text = [&](const QString &name) {
+            QQuickItem *line = item(root, name);
+            return line && line->isVisible() ? line->property("text").toString() : QString();
+        };
+
+        // A region drawn in the second's pane is drawn in both, over columns
+        // 1 and 2 of the slice, and each pane's label gives its own scan's
+        // numbers.
+        QTest::keyClick(window, Qt::Key_G);
+        drag(place(second, 1, 0), place(second, 3, 3));
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.current()["plane"].toInt(), 0);
+        QCOMPARE(m.current()["slice"].toInt(), 1);
+        QCOMPARE(labels(first), QStringList({"Mean 17.5 · SD 3.62"}));
+        QCOMPARE(labels(second), QStringList({"Mean 16.5 · SD 3.62"}));
+        // The lines beside them give both, naming each.
+        QVERIFY2(text("selection0").startsWith("Region · "), qPrintable(text("selection0")));
+        QCOMPARE(text("selection1"), QString("First scan: mean 17.5 · SD 3.62 · Range 13–22 · 6 voxels"));
+        QCOMPARE(text("selection2"), QString("Second scan: mean 16.5 · SD 3.62 · Range 12–21 · 6 voxels"));
+
+        // Its corner is dragged in the first's pane, and both follow: only
+        // column 1 is left.
+        // Just inside the slice's bottom edge, which is the pane's.
+        drag(place(first, 3, 2.98), place(first, 2, 2.98));
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(labels(first), QStringList({"Mean 17 · SD 4"}));
+        QCOMPARE(labels(second), QStringList({"Mean 16 · SD 4"}));
+
+        // Overlaid or the first alone, the picture's label is the first's;
+        // the second alone, the second's.
+        QTest::keyClick(window, Qt::Key_D);
+        QCOMPARE(backend.compareMode(), int(Backend::Overlay));
+        QCOMPARE(labels(first), QStringList({"Mean 17 · SD 4"}));
+        QTest::keyClick(window, Qt::Key_D);
+        QCOMPARE(backend.compareMode(), int(Backend::SecondAlone));
+        QCOMPARE(labels(first), QStringList({"Mean 16 · SD 4"}));
+        QVERIFY(text("measured").startsWith("Measured here: Mean 16"));
+        // A region over column 0 alone, which the second doesn't reach,
+        // says so, and has no numbers there.
+        m.add("region", 0, 1, {QPointF(0, 0), QPointF(1, 3)});
+        QCOMPARE(m.current()["count"].toInt(), 3);
+        QCOMPARE(text("selection2"), QString("Second scan: doesn't reach the region"));
+        QCOMPARE(labels(first), QStringList({"Mean 16 · SD 4", "4.7 mm² · 0 voxels"}));
+        QTest::keyClick(window, Qt::Key_D);
+        QTest::keyClick(window, Qt::Key_D);
+        QCOMPARE(backend.compareMode(), int(Backend::SideBySide));
+
+        // The pointer says where the second has no value.
+        QTest::mouseMove(window, place(first, 0.5, 0.5));
+        QTRY_COMPARE(text("probe"), QString("Voxel 1, 1, 2 · Value 12, outside the second scan"));
+        QTest::mouseMove(window, place(second, 1.5, 0.5));
+        QTRY_COMPARE(text("probe"), QString("Voxel 2, 1, 2 · Value 13, second scan 12"));
+
+        // An angle's first arm drawn in the second's pane; its second arm
+        // follows the pointer there, and is dropped when the slice changes.
+        QTest::keyClick(window, Qt::Key_A);
+        drag(place(second, 3.5, 0.5), place(second, 1.5, 0.5));
+        QCOMPARE(m.count(), 3);
+        QCOMPARE(m.unfinished(), 2);
+        QTest::mouseMove(window, place(second, 1.5, 2.5));
+        QVERIFY(m.current()["points"].toList().value(2).toPointF().y() > 2);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(m.unfinished(), -1);
+        QCOMPARE(m.count(), 2);
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(backend.slice(), 1);
+
+        // Copied, the table has the second's columns.
+        QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier);
+        QCOMPARE(text("error"), QString("Copied 2 measurements"));
+        QVERIFY(QGuiApplication::clipboard()->text().startsWith(m.table().split('\n').value(0)));
+        QVERIFY(QGuiApplication::clipboard()->text().contains("Second scan mean"));
+
+        // Closed, the lines are the first's alone again.
+        m.select(0);
+        QTest::keyClick(window, Qt::Key_D, Qt::ShiftModifier);
+        QCOMPARE(text("selection0"), QString("Region · Mean 17 · SD 4"));
+        QVERIFY(!item(root, "second")->isVisible());
+        QCOMPARE(labels(first).value(0), QString("Mean 17 · SD 4"));
+        // What the pointer read is read again, of the first alone.
+        QVERIFY2(!text("probe").contains("second"), qPrintable(text("probe")));
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void shortcutsFitTheSmallestWindow() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "en\n"));
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
+        FakePicker picker;
+        Backend backend(&picker);
+        backend.openPath(dir.path() + "/scan.nii");
+        QTRY_VERIFY(backend.loaded());
+
+        QQmlApplicationEngine engine;
+        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(720, 600);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_COMPARE(window->size(), QSize(720, 600));
+
+        auto *help = window->findChild<QObject *>("help");
+        QVERIFY(help);
+        auto *content = help->property("contentItem").value<QQuickItem *>();
+        auto *view = item(content, "helpView");
+        QVERIFY(view);
+        auto open = [&] {
+            QTest::keyClick(window, '?');
+            QTRY_VERIFY(help->property("opened").toBool());
+        };
+        auto close = [&] {
+            QTest::keyClick(window, '?');
+            QTRY_VERIFY(!help->property("visible").toBool());
+        };
+        // The whole popup is inside the window, and nothing in it scrolls.
+        auto fits = [&] {
+            const QRectF popup(help->property("x").toDouble(), help->property("y").toDouble(),
+                               help->property("width").toDouble(), help->property("height").toDouble());
+            return QRectF(0, 0, 720, 600).contains(popup) && help->property("twoColumns").toBool()
+                   && view->property("contentHeight").toDouble() <= view->height() + 0.5;
+        };
+        // An item in the popup showing this text.
+        std::function<QQuickItem *(QQuickItem *, const QString &)> showing = [&](QQuickItem *from, const QString &text) -> QQuickItem * {
+            for (auto *child : from->childItems()) {
+                if (child->isVisible() && child->property("text").toString() == text)
+                    return child;
+                if (auto *found = showing(child, text))
+                    return found;
+            }
+            return nullptr;
+        };
+        auto section = [&](int index) { return item(content, QString("helpSection%1").arg(index)); };
+
+        // Two columns, the sections in order down the first and on down the
+        // second, and every row true of the layout that shows: a plain drag
+        // changes brightness and contrast in one plane, and X is only there
+        // with three.
+        open();
+        QTRY_VERIFY(fits());
+        QVERIFY(section(0)->x() < section(5)->x());
+        QVERIFY(showing(content, "Drag"));
+        QVERIFY(!showing(content, "Hide or show the crosshair"));
+        QVERIFY(showing(content, "Side by side, overlaid, or either scan alone"));
+        close();
+        QTest::keyClick(window, Qt::Key_V);
+        open();
+        QTRY_VERIFY(fits());
+        QVERIFY(showing(content, "Shift+drag"));
+        QVERIFY(!showing(content, "Drag"));
+        QVERIFY(showing(content, "Hide or show the crosshair"));
+        QVERIFY(showing(content, "Overlaid, or either scan alone"));
+        // Escape closes it as well as ?.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        // In Danish, whose words are longer, and in Arabic, mirrored.
+        QVERIFY(write(dir.path() + "/language", "da\n"));
+        QTRY_COMPARE(translator.language(), QString("da"));
+        open();
+        QTRY_VERIFY(fits());
+        QVERIFY(showing(content, "Næste plan"));
+        close();
+        QVERIFY(write(dir.path() + "/language", "ar\n"));
+        QTRY_COMPARE(translator.language(), QString("ar"));
+        open();
+        QTRY_VERIFY(fits());
+        QVERIFY(section(0)->x() > section(5)->x());
+        close();
+        QVERIFY(write(dir.path() + "/language", "en\n"));
+        QTRY_COMPARE(translator.language(), QString("en"));
+
+        // With text too large for two columns, one column scrolls, and the
+        // keys that walk the scan walk it instead.
+        QFont large = window->property("font").value<QFont>();
+        large.setPixelSize(24);
+        window->setProperty("font", large);
+        const int slice = backend.slice();
+        open();
+        QTRY_VERIFY(!help->property("twoColumns").toBool());
+        QVERIFY(view->property("contentHeight").toDouble() > view->height());
+        QCOMPARE(section(0)->x(), section(5)->x());
+        QCOMPARE(view->property("contentY").toDouble(), 0.0);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(view->property("contentY").toDouble(), 40.0);
+        QTest::keyClick(window, Qt::Key_PageDown);
+        QVERIFY(view->property("contentY").toDouble() > 40);
+        QTest::keyClick(window, Qt::Key_End);
+        QCOMPARE(view->property("contentY").toDouble(), view->property("contentHeight").toDouble() - view->height());
+        QTest::keyClick(window, Qt::Key_Up);
+        QTest::keyClick(window, Qt::Key_PageUp);
+        QTest::keyClick(window, Qt::Key_Home);
+        QCOMPARE(view->property("contentY").toDouble(), 0.0);
+        QCOMPARE(backend.slice(), slice);
+        close();
+        // Opened again, it starts at the top.
+        open();
+        QTest::keyClick(window, Qt::Key_End);
+        close();
+        open();
+        QCOMPARE(view->property("contentY").toDouble(), 0.0);
+        close();
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
     }
 };
 

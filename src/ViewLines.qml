@@ -95,10 +95,15 @@ ColumnLayout {
         text: !visible ? ""
               : lines.probed.second !== undefined
               ? qsTr("Voxel %1, %2, %3 · Value %4, second scan %5").arg(lines.number(lines.probed.x + 1, 0)).arg(lines.number(lines.probed.y + 1, 0)).arg(lines.number(lines.probed.z + 1, 0)).arg(lines.value(lines.probed.value)).arg(lines.value(lines.probed.second))
+              // Where the second scan doesn't reach it has no value to give.
+              : lines.probed.outsideSecond
+              ? qsTr("Voxel %1, %2, %3 · Value %4, outside the second scan").arg(lines.number(lines.probed.x + 1, 0)).arg(lines.number(lines.probed.y + 1, 0)).arg(lines.number(lines.probed.z + 1, 0)).arg(lines.value(lines.probed.value))
               : qsTr("Voxel %1, %2, %3 · Value %4").arg(lines.number(lines.probed.x + 1, 0)).arg(lines.number(lines.probed.y + 1, 0)).arg(lines.number(lines.probed.z + 1, 0)).arg(lines.value(lines.probed.value))
         color: "#e0e0e0"
         horizontalAlignment: lines.alignment
-        elide: lines.elision
+        // Numbers cut short would read as other numbers, so a narrow plate
+        // (side by side, in a small window) wraps them instead.
+        wrapMode: Text.Wrap
     }
     Label {
         objectName: lines.prefix + "measured"
@@ -120,7 +125,8 @@ ColumnLayout {
             text: modelData
             color: "#e0e0e0"
             horizontalAlignment: lines.alignment
-            elide: lines.elision
+            // Numbers, wrapped rather than cut short, like the probe's.
+            wrapMode: Text.Wrap
         }
     }
     Label {

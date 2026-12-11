@@ -169,15 +169,20 @@ double angle(const Volume &volume, int plane, QPointF a, QPointF vertex, QPointF
 // One volume of `moving` (its volume `time`) sampled onto the grid of `fixed`,
 // through where each lies in the patient, turned as each truly is, so the two
 // can be shown together. Two scans that don't both say where they lie are
-// lined up by their centres. `covered`, when given, is set to how many voxels
-// of `fixed` fall inside `moving`: none when the two lie apart.
+// lined up by their centres. A voxel of `fixed` that `moving` doesn't reach
+// is NaN, which every reader takes as no value: drawn black alone, showing the
+// scan underneath in an overlay, left out of a region's numbers and of the
+// display range, and reported as outside by the probe. `covered`, when given,
+// is set to how many voxels of `fixed` fall inside `moving`: none when the
+// two lie apart.
 std::shared_ptr<const Volume> resample(const Volume &moving, const Volume &fixed, int time = 0,
                                        qsizetype *covered = nullptr);
 // A slice of `base` as renderSlice draws it, with the same slice of `top`
 // (on the same grid, its first volume) drawn over it, `opacity` from 0 to 1
 // strong, through top's own window. In colour, top runs from black through
 // red and yellow to white, and is see-through wherever its value is at or
-// below its window's low end; in gray the two are mixed everywhere.
+// below its window's low end; in gray the two are mixed. Wherever top has no
+// value (NaN, outside what it covers), base shows alone.
 QImage overlay(const QImage &base, const Volume &top, int plane, int slice, double level, double width, double opacity,
                bool colored);
 

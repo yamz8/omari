@@ -329,9 +329,7 @@ Popup {
             contentHeight: body.implicitHeight + 8
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {
-                policy: flick.contentHeight > flick.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-            }
+            ScrollBar.vertical: QuietScrollBar {}
 
             ColumnLayout {
                 id: body

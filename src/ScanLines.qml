@@ -37,7 +37,9 @@ ColumnLayout {
         text: qsTr("%1 × %2 × %3 voxels").arg(lines.number(backend.columns, 0)).arg(lines.number(backend.rows, 0)).arg(lines.number(backend.depth, 0))
         color: "#a0a0a0"
         horizontalAlignment: lines.alignment
-        elide: lines.elision
+        // Numbers cut short would read as other numbers, so a narrow plate
+        // (side by side, in a small window) wraps them instead.
+        wrapMode: Text.Wrap
     }
     Label {
         objectName: lines.prefix + "spacing"
@@ -45,7 +47,7 @@ ColumnLayout {
         text: qsTr("%1 × %2 × %3 mm").arg(lines.number(backend.spacingX, 2)).arg(lines.number(backend.spacingY, 2)).arg(lines.number(backend.spacingZ, 2))
         color: "#a0a0a0"
         horizontalAlignment: lines.alignment
-        elide: lines.elision
+        wrapMode: Text.Wrap
     }
     Label {
         objectName: lines.prefix + "seriesLine"
@@ -63,7 +65,9 @@ ColumnLayout {
         text: qsTr("Compared with %1 · Shift+D to close").arg(backend.secondName)
         color: "#e0e0e0"
         horizontalAlignment: lines.alignment
-        elide: lines.elision
+        // The name is what matters here, and is often one long word, so it
+        // wraps anywhere rather than losing its end.
+        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
     }
     // Scans that don't say where they lie may not be lined up at all, which
     // is worth knowing before reading anything into the pair.

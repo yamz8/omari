@@ -13,10 +13,12 @@ class Backend;
 
 // What has been measured on the open scan: rulers, angles and elliptical
 // regions, each on the slice of the plane it was drawn on, with its points
-// in that slice's pixels as renderSlice lays it out. They stay until they
-// are removed or another scan opens, and are never saved. A region's
-// numbers are those of the volume of a time series that is showing, so
-// they follow it.
+// in that slice's pixels as renderSlice lays it out. They are geometry, so
+// with a second scan open (which lies on the first's grid) the same outline
+// is over the same place in both. They stay until they are removed or
+// another scan opens, and are never saved. A region's numbers are those of
+// the volume of a time series that is showing, so they follow it, and with a
+// second scan open, the second's too.
 class Measurements : public QObject {
     Q_OBJECT
     // Every measurement, oldest first, as a map of:
@@ -30,6 +32,9 @@ class Measurements : public QObject {
     //   length       a ruler's, in millimeters
     //   degrees      an angle's
     //   mean, sd, min, max, count   the voxels inside a region
+    //   second       with a second scan open, a region's numbers in it: a map
+    //                of mean, sd, min, max and count, where count leaves out
+    //                the voxels the second doesn't reach
     //   area         a region's, in square millimeters
     //   selected     whether it is the selected one
     Q_PROPERTY(QVariantList items READ items NOTIFY changed)
@@ -39,7 +44,9 @@ class Measurements : public QObject {
     // The selected measurement as in items, or empty.
     Q_PROPERTY(QVariantMap current READ current NOTIFY changed)
     // An angle whose second arm is still being placed, or -1. It is always
-    // the selected one, and it is left out of what is copied.
+    // the selected one, and it is left out of what is copied. It is dropped
+    // once its slice no longer shows, or the layout changes, since the
+    // pointer can no longer be placing it.
     Q_PROPERTY(int unfinished READ unfinished WRITE setUnfinished NOTIFY changed)
 
 public:
@@ -52,6 +59,8 @@ public:
         double length = 0;
         double degrees = 0;
         scan::RegionStats stats;
+        // The same region in the second scan, when one is open.
+        scan::RegionStats second;
     };
 
     explicit Measurements(Backend *backend);
@@ -89,6 +98,8 @@ public:
     Q_INVOKABLE QVariantList on(int plane, int slice) const;
     // Every finished measurement as tab-separated text with a header row,
     // in C-locale numbers so that a spreadsheet reads them wherever it is.
+    // With a second scan open, a region's numbers in it follow as columns
+    // of their own.
     Q_INVOKABLE QString table() const;
     // Puts the table on the clipboard, and says how many measurements it holds.
     Q_INVOKABLE int copy() const;
@@ -99,6 +110,11 @@ signals:
 private:
     // Works out a measurement's numbers from its points.
     void compute(Measurement &m) const;
+    // Works out every region's numbers again, as when what they are of has
+    // changed, and says so if there are any.
+    void recomputeRegions();
+    // Drops the unfinished angle if the pointer can't be placing it.
+    void dropStrayAngle();
     QVariantMap map(int index) const;
     QSizeF pixelSize(int plane) const;
 
