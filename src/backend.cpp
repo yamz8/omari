@@ -16,6 +16,7 @@ Backend::Backend(FilePicker *picker, QObject *parent) : QObject(parent), m_picke
     if (!m_picker)
         return;
     connect(m_picker, &FilePicker::openSelected, this, &Backend::open);
+    connect(m_picker, &FilePicker::secondSelected, this, &Backend::openSecond);
     connect(m_picker, &FilePicker::saveSelected, this, [this](const QUrl &url) { saveSlice(url.toLocalFile()); });
     connect(m_picker, &FilePicker::failed, this, [this](const QString &message) {
         m_error = "picker";
@@ -29,6 +30,8 @@ Backend::~Backend() {
     // wait for it so that it never outlives the process's statics.
     if (m_watcher)
         m_watcher->waitForFinished();
+    if (m_secondWatcher)
+        m_secondWatcher->waitForFinished();
 }
 
 void Backend::chooseScan() {
@@ -86,6 +89,10 @@ void Backend::finishLoading() {
     m_error = result.error;
     m_errorDetail = result.detail;
     if (result.volume) {
+        // The second was lined up with the scan that is going.
+        const bool compared = bool(m_second);
+        const QString queued = m_queuedSecond, queuedSeries = m_queuedSecondSeries;
+        dropSecond();
         m_volume = result.volume;
         m_path = m_loadingPath;
         m_fileName = QFileInfo(m_path).fileName();
@@ -106,8 +113,210 @@ void Backend::finishLoading() {
         emit scanChanged();
         emit pointChanged();
         emit viewChanged();
+        if (compared) {
+            emit secondChanged();
+            emit compareChanged();
+        }
+        if (!queued.isNull())
+            startSecond(queued, queuedSeries);
+    } else if (!m_queuedSecond.isNull()) {
+        // The new scan couldn't be read, so the second waiting for it is
+        // compared with the one that stays.
+        const QString queued = m_queuedSecond, queuedSeries = m_queuedSecondSeries;
+        m_queuedSecond = QString();
+        m_queuedSecondSeries.clear();
+        if (m_volume)
+            startSecond(queued, queuedSeries);
     }
     emit statusChanged();
+}
+
+int Backend::secondSeriesIndex() const {
+    if (!m_second || m_secondSeriesId.isEmpty())
+        return -1;
+    for (int i = 0; i < m_series.size(); ++i)
+        if (m_series[i].id == m_secondSeriesId)
+            return i;
+    return -1;
+}
+
+void Backend::chooseSecondScan() {
+    if (m_picker && (m_volume || m_loading))
+        m_picker->openSecondScan();
+}
+
+void Backend::openSecond(const QUrl &url) {
+    openSecondPath(url.isLocalFile() ? url.toLocalFile() : url.toString());
+}
+
+void Backend::chooseSecondSeries(int index) {
+    if (index >= 0 && index < m_series.size() && m_volume)
+        openSecondPath(m_path, m_series[index].id);
+}
+
+void Backend::openSecondPath(const QString &path, const QString &seriesId) {
+    if (m_loading) {
+        // Compared with the scan on its way, once it is there. A null path
+        // means none is waiting, so an empty one is kept as empty.
+        m_queuedSecond = path.isNull() ? QString("") : path;
+        m_queuedSecondSeries = seriesId;
+        emit statusChanged();
+        return;
+    }
+    if (m_volume)
+        startSecond(path, seriesId);
+}
+
+void Backend::startSecond(const QString &path, const QString &seriesId) {
+    if (m_secondWatcher) {
+        m_secondWatcher->disconnect(this);
+        connect(m_secondWatcher, &QFutureWatcherBase::finished, m_secondWatcher, &QObject::deleteLater);
+    }
+    m_queuedSecond = QString();
+    m_queuedSecondSeries.clear();
+    m_secondWatcher = new QFutureWatcher<SecondLoad>(this);
+    connect(m_secondWatcher, &QFutureWatcherBase::finished, this, &Backend::finishSecond);
+    m_secondLoadingPath = QDir::cleanPath(path);
+    m_error.clear();
+    m_errorDetail.clear();
+    emit statusChanged();
+    // The worker holds the first as it was asked against, so that it stays
+    // whole even if another replaces it meanwhile.
+    m_secondWatcher->setFuture(QtConcurrent::run([path, seriesId, fixed = m_volume] {
+        SecondLoad load;
+        load.read = loadScan(path, seriesId);
+        if (!load.read.volume)
+            return load;
+        const Volume &moving = *load.read.volume;
+        qsizetype covered = 0;
+        load.resampled = scan::resample(moving, *fixed, 0, &covered);
+        load.centred = !moving.located || !fixed->located;
+        // Two scans of different parts of the body would show the second as
+        // nothing at all, which says less than saying so.
+        if (covered == 0) {
+            load.read = scan::failure("apart");
+            load.resampled.reset();
+        }
+        return load;
+    }));
+}
+
+void Backend::finishSecond() {
+    const SecondLoad load = m_secondWatcher->result();
+    m_secondWatcher->deleteLater();
+    m_secondWatcher = nullptr;
+    m_error = load.read.error;
+    m_errorDetail = load.read.detail;
+    if (load.resampled) {
+        const bool fresh = !m_second;
+        const Volume &read = *load.read.volume;
+        m_second = load.resampled;
+        m_secondName = read.description.isEmpty() ? QFileInfo(m_secondLoadingPath).fileName() : read.description;
+        // Only a series of the first's own study is one of `series`.
+        m_secondSeriesId = m_secondLoadingPath == m_path ? load.read.seriesId : QString();
+        m_secondCentred = load.centred;
+        // Its own window to start, from the scan as it was read: the part
+        // resampling filled in where it doesn't reach would skew it.
+        m_secondFirstWidth = m_secondWidth = read.high - read.low;
+        m_secondFirstLevel = m_secondLevel = (read.high + read.low) / 2.0;
+        if (fresh) {
+            m_compare = m_layout == 0 ? SideBySide : Overlay;
+            m_hovered = 0;
+        }
+        invalidateAll();
+        emit secondChanged();
+        emit compareChanged();
+        emit viewChanged();
+    }
+    emit statusChanged();
+}
+
+void Backend::closeSecond() {
+    const bool had = bool(m_second);
+    const bool waiting = secondLoading();
+    dropSecond();
+    if (had) {
+        invalidateAll();
+        emit secondChanged();
+        emit compareChanged();
+        emit viewChanged();
+    }
+    if (had || waiting)
+        emit statusChanged();
+}
+
+void Backend::dropSecond() {
+    if (m_secondWatcher) {
+        m_secondWatcher->disconnect(this);
+        connect(m_secondWatcher, &QFutureWatcherBase::finished, m_secondWatcher, &QObject::deleteLater);
+        m_secondWatcher = nullptr;
+    }
+    m_queuedSecond = QString();
+    m_queuedSecondSeries.clear();
+    m_second.reset();
+    m_secondName.clear();
+    m_secondSeriesId.clear();
+    m_secondCentred = false;
+}
+
+void Backend::setCompareMode(int mode) {
+    mode = std::clamp(mode, 0, 3);
+    // The grid has no room for a second pane beside each plane.
+    if (m_layout == 1 && mode == SideBySide)
+        mode = Overlay;
+    if (mode == m_compare)
+        return;
+    m_compare = mode;
+    invalidateAll();
+    emit compareChanged();
+    emit viewChanged();
+}
+
+void Backend::cycleCompare() {
+    if (!m_second)
+        return;
+    int next = (m_compare + 1) % 4;
+    if (m_layout == 1 && next == SideBySide)
+        next = Overlay;
+    setCompareMode(next);
+}
+
+void Backend::setOverlayOpacity(int percent) {
+    percent = std::clamp(percent, 0, 100);
+    if (percent == m_opacity)
+        return;
+    m_opacity = percent;
+    // Only the overlay mixes the two; the other ways of showing don't change.
+    if (m_second && m_compare == Overlay)
+        invalidateAll();
+    emit compareChanged();
+}
+
+void Backend::setOverlayColored(bool colored) {
+    if (colored == m_colored)
+        return;
+    m_colored = colored;
+    if (m_second && m_compare == Overlay)
+        invalidateAll();
+    emit compareChanged();
+}
+
+void Backend::setHoveredScan(int scan) {
+    scan = std::clamp(scan, 0, 1);
+    if (scan == m_hovered)
+        return;
+    m_hovered = scan;
+    emit compareChanged();
+}
+
+int Backend::windowScan() const {
+    if (!m_second)
+        return 0;
+    if (m_compare == SecondAlone)
+        return 1;
+    if (m_compare == SideBySide && m_layout == 0)
+        return m_hovered;
+    return 0;
 }
 
 void Backend::setVolume(int volume) {
@@ -126,7 +335,11 @@ QVariantMap Backend::probe(int plane, double column, double row) const {
     if (!m_volume || !view->contains(column, row))
         return {};
     const auto [x, y, z] = view->voxelAt(column, row);
-    return {{"x", x}, {"y", y}, {"z", z}, {"value", m_volume->at(x, y, z, m_time)}};
+    QVariantMap voxel{{"x", x}, {"y", y}, {"z", z}, {"value", m_volume->at(x, y, z, m_time)},
+                      {"column", column}, {"row", row}};
+    if (m_second)
+        voxel.insert("second", m_second->at(x, y, z));
+    return voxel;
 }
 
 double Backend::distance(int plane, double column1, double row1, double column2, double row2) const {
@@ -186,7 +399,10 @@ void Backend::exportSlice() {
 bool Backend::saveSlice(const QString &path) {
     if (!m_volume)
         return false;
-    const bool written = scan::savePng(scan::squarePixels(*m_volume, m_plane, image()), path);
+    // Side by side, the pane the keys act on is the one under the pointer.
+    const bool secondPane = showsSecond(m_plane) && m_hovered == 1;
+    const QImage shown = secondPane ? active()->secondImage() : image();
+    const bool written = scan::savePng(scan::squarePixels(*m_volume, m_plane, shown), path);
     m_error = written ? QString() : "save";
     m_errorDetail = written ? QString() : QFileInfo(path).fileName();
     emit statusChanged();
@@ -200,9 +416,17 @@ void Backend::setLayout(int layout) {
     if (layout == m_layout)
         return;
     m_layout = layout;
+    // The grid has no room for a second pane beside each plane, so the pair
+    // shows one over the other there.
+    if (m_layout == 1 && m_compare == SideBySide) {
+        m_compare = Overlay;
+        if (m_second)
+            invalidateAll();
+    }
     for (PlaneView *view : m_views)
         view->refresh();
     emit layoutChanged();
+    emit compareChanged();
 }
 
 void Backend::setPlane(int plane) {
@@ -231,30 +455,44 @@ void Backend::advance() {
         setSlice((slice() + 1) % sliceCount());
 }
 
-void Backend::brighten(double fraction) {
+bool Backend::actsOnSecond(int scan) const {
+    return m_second && (scan < 0 ? windowScan() : scan) == 1;
+}
+
+void Backend::brighten(double fraction, int scan) {
     if (!m_volume)
         return;
-    m_level -= fraction * m_width;
+    const bool second = actsOnSecond(scan);
+    double &level = second ? m_secondLevel : m_level;
+    level -= fraction * (second ? m_secondWidth : m_width);
     invalidateAll();
     emit viewChanged();
 }
 
-void Backend::sharpen(double factor) {
+void Backend::sharpen(double factor, int scan) {
     if (!m_volume || factor <= 0)
         return;
+    const bool second = actsOnSecond(scan);
     // Kept within what the data can show: never narrower than a thousandth
     // of its range, never wider than four times it.
-    const double range = double(m_volume->max) - m_volume->min;
-    m_width = std::clamp(m_width / factor, range / 1000, range * 4);
+    const Volume &v = second ? *m_second : *m_volume;
+    const double range = double(v.max) - v.min;
+    double &width = second ? m_secondWidth : m_width;
+    width = std::clamp(width / factor, range / 1000, range * 4);
     invalidateAll();
     emit viewChanged();
 }
 
-void Backend::resetWindow() {
+void Backend::resetWindow(int scan) {
     if (!m_volume)
         return;
-    m_width = m_volume->high - m_volume->low;
-    m_level = (m_volume->high + m_volume->low) / 2.0;
+    if (actsOnSecond(scan)) {
+        m_secondWidth = m_secondFirstWidth;
+        m_secondLevel = m_secondFirstLevel;
+    } else {
+        m_width = m_volume->high - m_volume->low;
+        m_level = (m_volume->high + m_volume->low) / 2.0;
+    }
     invalidateAll();
     emit viewChanged();
 }

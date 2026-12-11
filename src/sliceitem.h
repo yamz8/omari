@@ -16,6 +16,8 @@ class SliceItem : public QQuickPaintedItem {
     Q_PROPERTY(double aspect READ aspect WRITE setAspect NOTIFY aspectChanged)
     // 1 fits the slice to the item.
     Q_PROPERTY(double zoom READ zoom NOTIFY zoomChanged)
+    // How far the slice's centre is from the item's, in the item's pixels.
+    Q_PROPERTY(QPointF offset READ offset NOTIFY offsetChanged)
     // The ruler's ends in the slice's pixels, what it says, and its color.
     Q_PROPERTY(bool rulerVisible MEMBER m_rulerVisible NOTIFY rulerChanged)
     Q_PROPERTY(QPointF rulerStart MEMBER m_rulerStart NOTIFY rulerChanged)
@@ -35,6 +37,7 @@ public:
     double aspect() const { return m_aspect; }
     void setAspect(double aspect);
     double zoom() const { return m_zoom; }
+    QPointF offset() const { return m_offset; }
 
     // A point of the item in the slice's pixels, and back.
     Q_INVOKABLE QPointF toImage(double x, double y) const;
@@ -44,6 +47,9 @@ public:
     // Moves the slice by this many pixels of the item.
     Q_INVOKABLE void panBy(double dx, double dy);
     Q_INVOKABLE void resetZoom();
+    // Takes another item's zoom and offset, so that two items of one size
+    // showing slices of one shape show the same part of them.
+    Q_INVOKABLE void setView(double zoom, QPointF offset);
 
     void paint(QPainter *painter) override;
 
@@ -51,6 +57,7 @@ signals:
     void imageChanged();
     void aspectChanged();
     void zoomChanged();
+    void offsetChanged();
     void rulerChanged();
     void crosshairChanged();
 

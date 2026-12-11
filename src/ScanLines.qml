@@ -57,6 +57,26 @@ ColumnLayout {
         elide: lines.elision
     }
     Label {
+        objectName: lines.prefix + "secondName"
+        Layout.fillWidth: true
+        visible: backend.secondLoaded
+        text: qsTr("Compared with %1 · Shift+D to close").arg(backend.secondName)
+        color: "#e0e0e0"
+        horizontalAlignment: lines.alignment
+        elide: lines.elision
+    }
+    // Scans that don't say where they lie may not be lined up at all, which
+    // is worth knowing before reading anything into the pair.
+    Label {
+        objectName: lines.prefix + "linedUp"
+        Layout.fillWidth: true
+        visible: backend.linedUpByCenters
+        text: qsTr("Lined up by their centers: these scans don't say where they lie")
+        color: "#a0a0a0"
+        horizontalAlignment: lines.alignment
+        wrapMode: Text.Wrap
+    }
+    Label {
         objectName: lines.prefix + "volumeLine"
         Layout.fillWidth: true
         visible: backend.volumeCount > 1

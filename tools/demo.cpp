@@ -27,6 +27,7 @@ namespace {
 class NoPicker : public FilePicker {
 public:
     void openScan() override {}
+    void openSecondScan() override {}
     void saveImage(const QUrl &) override {}
 };
 

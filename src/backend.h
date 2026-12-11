@@ -70,7 +70,40 @@ class Backend : public QObject {
     Q_PROPERTY(QString topEdge READ topEdge NOTIFY viewChanged)
     Q_PROPERTY(QString bottomEdge READ bottomEdge NOTIFY viewChanged)
 
+    // A second scan to compare with the first, already resampled onto the
+    // first's grid, so that a slice and a voxel mean the same place in the
+    // patient in both. It is dropped when the first is replaced.
+    Q_PROPERTY(bool secondLoaded READ secondLoaded NOTIFY secondChanged)
+    Q_PROPERTY(bool secondLoading READ secondLoading NOTIFY statusChanged)
+    // Its description, or its file's name when it has none.
+    Q_PROPERTY(QString secondName READ secondName NOTIFY secondChanged)
+    // Which of `series` it is, when it was chosen from the first's study; -1
+    // otherwise.
+    Q_PROPERTY(int secondSeriesIndex READ secondSeriesIndex NOTIFY secondChanged)
+    // The two scans don't both say where they lie in the patient, so they
+    // were lined up by their centres, which may not be the same place.
+    Q_PROPERTY(bool linedUpByCenters READ linedUpByCenters NOTIFY secondChanged)
+    // How the pair shows: 0 side by side (in the single layout only), 1 the
+    // second over the first, 2 the second alone, 3 the first alone.
+    Q_PROPERTY(int compareMode READ compareMode WRITE setCompareMode NOTIFY compareChanged)
+    // How strongly the second shows over the first, in percent.
+    Q_PROPERTY(int overlayOpacity READ overlayOpacity WRITE setOverlayOpacity NOTIFY compareChanged)
+    // Whether the overlay is in a warm colour map rather than in gray.
+    Q_PROPERTY(bool overlayColored READ overlayColored WRITE setOverlayColored NOTIFY compareChanged)
+    // The second scan's own window.
+    Q_PROPERTY(double secondWindowWidth READ secondWindowWidth NOTIFY viewChanged)
+    Q_PROPERTY(double secondWindowLevel READ secondWindowLevel NOTIFY viewChanged)
+    // Side by side, which pane the pointer was last over: 0 the first's, 1
+    // the second's.
+    Q_PROPERTY(int hoveredScan READ hoveredScan WRITE setHoveredScan NOTIFY compareChanged)
+    // Which scan's window brightness and contrast change when not told: the
+    // one under the pointer side by side, the second when it shows alone,
+    // otherwise the first.
+    Q_PROPERTY(int windowScan READ windowScan NOTIFY compareChanged)
+
 public:
+    enum Compare { SideBySide, Overlay, SecondAlone, FirstAlone };
+
     explicit Backend(FilePicker *picker = nullptr, QObject *parent = nullptr);
     ~Backend() override;
 
@@ -116,6 +149,25 @@ public:
     QString topEdge() const { return active()->topEdge(); }
     QString bottomEdge() const { return active()->bottomEdge(); }
 
+    bool secondLoaded() const { return bool(m_second); }
+    bool secondLoading() const { return m_secondWatcher != nullptr || !m_queuedSecond.isNull(); }
+    QString secondName() const { return m_secondName; }
+    int secondSeriesIndex() const;
+    bool linedUpByCenters() const { return m_second && m_secondCentred; }
+    int compareMode() const { return m_compare; }
+    void setCompareMode(int mode);
+    int overlayOpacity() const { return m_opacity; }
+    void setOverlayOpacity(int percent);
+    bool overlayColored() const { return m_colored; }
+    void setOverlayColored(bool colored);
+    double secondWindowWidth() const { return m_secondWidth; }
+    double secondWindowLevel() const { return m_secondLevel; }
+    int hoveredScan() const { return m_hovered; }
+    void setHoveredScan(int scan);
+    int windowScan() const;
+    // The second scan on the first's grid, or null.
+    const Volume *second() const { return m_second.get(); }
+
     // Shows the open dialog, and opens what is picked.
     Q_INVOKABLE void chooseScan();
     // Reads a file or folder on a worker thread; the scan on screen stays
@@ -130,10 +182,25 @@ public:
     // The next slice, starting over after the last, for playing through.
     Q_INVOKABLE void advance();
     // Brightens (positive) or darkens by a fraction of the range on screen.
-    Q_INVOKABLE void brighten(double fraction);
+    // These three act on one scan's window, 0 the first's and 1 the
+    // second's, or when not told, on windowScan's.
+    Q_INVOKABLE void brighten(double fraction, int scan = -1);
     // Narrows the range on screen by a factor above 1, widens it below 1.
-    Q_INVOKABLE void sharpen(double factor);
-    Q_INVOKABLE void resetWindow();
+    Q_INVOKABLE void sharpen(double factor, int scan = -1);
+    Q_INVOKABLE void resetWindow(int scan = -1);
+
+    // Shows the open dialog for a second scan, and opens what is picked.
+    Q_INVOKABLE void chooseSecondScan();
+    // Reads a second scan and puts it on the first's grid on a worker
+    // thread, while the first stays in use. Asked for while the first is
+    // still being read, it waits for it and is compared with that.
+    Q_INVOKABLE void openSecond(const QUrl &url);
+    void openSecondPath(const QString &path, const QString &seriesId = {});
+    // Opens another series of the first's study as the second scan.
+    Q_INVOKABLE void chooseSecondSeries(int index);
+    Q_INVOKABLE void closeSecond();
+    // The next way of showing the pair; side by side is skipped in the grid.
+    Q_INVOKABLE void cycleCompare();
 
     // Moves the shared point to the voxel under a point of a plane's slice,
     // given in its pixels, so that the other two planes cut through it. A
@@ -141,8 +208,9 @@ public:
     Q_INVOKABLE void pointAt(int plane, double column, double row);
 
     // What is under a point of a plane's slice, given in its pixels: the
-    // voxel's place in the scan as x, y and z, and its value. Empty outside
-    // the slice. Without a plane, the active one.
+    // voxel's place in the scan as x, y and z, its value, the second scan's
+    // value there as `second` when one is open, and the point itself as
+    // column and row. Empty outside the slice. Without a plane, the active one.
     Q_INVOKABLE QVariantMap probe(int plane, double column, double row) const;
     Q_INVOKABLE QVariantMap probe(double column, double row) const { return probe(m_plane, column, row); }
     // The distance in millimeters between two points of a plane's slice, in
@@ -154,7 +222,8 @@ public:
 
     // Asks where to save a picture of the slice as it shows, then saves it.
     Q_INVOKABLE void exportSlice();
-    // The slice as a PNG with square pixels. Says `saved` or sets the error.
+    // The slice as a PNG with square pixels, as the pane the keys act on
+    // shows it, overlay and all. Says `saved` or sets the error.
     bool saveSlice(const QString &path);
     // The name offered for the picture: the scan, the plane and the slice.
     QString suggestedName() const;
@@ -166,6 +235,8 @@ signals:
     void layoutChanged();
     void pointChanged();
     void saved(const QString &fileName);
+    void secondChanged();
+    void compareChanged();
 
 private:
     friend class PlaneView;
@@ -174,6 +245,16 @@ private:
     // Whether a pane shows the plane: all three do in the grid, only the
     // active one alone.
     bool shows(int plane) const { return m_layout == 1 || plane == m_plane; }
+    // Whether the second scan's own pane shows the plane, beside the first's.
+    bool showsSecond(int plane) const { return m_second && m_compare == SideBySide && m_layout == 0 && plane == m_plane; }
+    // How a plane's own pane shows the pair; the first alone without one.
+    Compare showing() const { return m_second ? Compare(m_compare) : FirstAlone; }
+    // Whether brighten, sharpen or resetWindow, told `scan`, act on the second.
+    bool actsOnSecond(int scan) const;
+    void startSecond(const QString &path, const QString &seriesId);
+    void finishSecond();
+    // Forgets the second scan, and any still being read or waiting to be.
+    void dropSecond();
     // What every plane shows has changed (the window, the volume, the scan):
     // the shown ones are drawn again, the others once they are shown.
     void invalidateAll();
@@ -202,4 +283,33 @@ private:
     // The newest open wins: an older one still reading is ignored when done.
     QFutureWatcher<LoadResult> *m_watcher = nullptr;
     QString m_loadingPath;
+
+    // A second scan as the worker hands it over: as read and resampled, or
+    // why not.
+    struct SecondLoad {
+        LoadResult read;
+        std::shared_ptr<const Volume> resampled;
+        bool centred = false;
+    };
+    std::shared_ptr<const Volume> m_second;
+    QString m_secondName;
+    QString m_secondSeriesId;
+    bool m_secondCentred = false;
+    int m_compare = SideBySide;
+    int m_opacity = 50;
+    bool m_colored = true;
+    double m_secondWidth = 1;
+    double m_secondLevel = 0.5;
+    // Its window as it arrived, which resetWindow returns to: the scan as it
+    // was read, which it was worked out from, isn't kept.
+    double m_secondFirstWidth = 1;
+    double m_secondFirstLevel = 0.5;
+    int m_hovered = 0;
+    // As for the first: the newest second wins.
+    QFutureWatcher<SecondLoad> *m_secondWatcher = nullptr;
+    QString m_secondLoadingPath;
+    // A second asked for while the first was being read, with its series;
+    // null when none is waiting.
+    QString m_queuedSecond;
+    QString m_queuedSecondSeries;
 };

@@ -114,6 +114,15 @@ std::shared_ptr<const Volume> finish(Volume in, const double directions[3][3], b
     // so the corner is where it truly lies even in an oblique scan.
     out->located = in.located && oriented;
     std::copy_n(in.origin, 3, out->origin);
+    // Each turned axis keeps the way its file axis truly runs, flipped with it.
+    for (int a = 0; a < 3 && oriented; ++a) {
+        const int v = source[a];
+        const double length = std::hypot(directions[0][v], directions[1][v], directions[2][v]);
+        if (length <= 0)
+            continue;
+        for (int b = 0; b < 3; ++b)
+            out->axes[a][b] = directions[b][v] / length * (flip[a] ? -1 : 1);
+    }
     for (int a = 0; a < 3 && out->located; ++a) {
         if (!flip[a])
             continue;

@@ -31,8 +31,18 @@ Item {
     property string rulerLabel
     // Room around the slice for the letters at its edges.
     property int margin: 36
+    // Whether it shows the second scan alone, beside the first's pane,
+    // rather than what the plane shows by backend.compareMode.
+    property bool showsSecond: false
+    // Whether the corner says the title and the slice; linked panes do.
+    property bool captioned: linked
+    // A point to mark, in the slice's pixels: where the pointer is in the
+    // pane beside this one.
+    property bool markerShown: false
+    property point marker
 
     readonly property real zoom: view.zoom
+    readonly property point offset: view.offset
     readonly property int plane: planeView ? planeView.plane : 0
 
     // A ruler is being drawn from start to end, in the slice's pixels.
@@ -43,6 +53,8 @@ Item {
     function zoomBy(factor) { view.zoomBy(factor, view.width / 2, view.height / 2) }
     function panBy(dx, dy) { view.panBy(dx, dy) }
     function resetZoom() { view.resetZoom() }
+    // Shows the same part of the slice as another pane of the same size.
+    function follow(other) { view.setView(other.zoom, other.offset) }
 
     // A plane's slices are its own, so a pane that turns to another plane
     // starts fitted to it.
@@ -62,7 +74,7 @@ Item {
         objectName: pane.prefix + "view"
         anchors.fill: parent
         anchors.margins: pane.margin
-        image: pane.planeView ? pane.planeView.image : undefined
+        image: pane.planeView ? (pane.showsSecond ? pane.planeView.secondImage : pane.planeView.image) : undefined
         aspect: pane.planeView ? pane.planeView.aspect : 1
         crosshairVisible: pane.crosshairShown
         crosshair: pane.planeView ? pane.planeView.crosshair : Qt.point(0, 0)
@@ -79,9 +91,32 @@ Item {
     Label { anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter; anchors.margins: 6; text: pane.planeView ? pane.planeView.topEdge : ""; color: "#d0d0d0"; font.bold: true; padding: 4; visible: text !== ""; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
     Label { anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter; anchors.margins: 6; text: pane.planeView ? pane.planeView.bottomEdge : ""; color: "#d0d0d0"; font.bold: true; padding: 4; visible: text !== ""; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
 
+    // Where a point of the slice is in the pane. fromImage is a function,
+    // which no binding follows, so what moves the slice about is passed in
+    // too: a binding that calls this is worked out again when any changes.
+    function placed(point, zoom, offset, width, height, aspect) {
+        return view.fromImage(point.x, point.y)
+    }
+
+    // A small ring where the pointer is in the other pane, so the same place
+    // can be compared in both.
+    Rectangle {
+        objectName: pane.prefix + "marker"
+        readonly property point at: pane.placed(pane.marker, view.zoom, view.offset, view.width, view.height, view.aspect)
+        visible: pane.markerShown
+        x: view.x + at.x - width / 2
+        y: view.y + at.y - height / 2
+        width: 12
+        height: 12
+        radius: width / 2
+        color: "transparent"
+        border.width: 2
+        border.color: theme.accent
+    }
+
     // The plane and its slice, in the corner the edge letters leave free.
     Rectangle {
-        visible: pane.linked
+        visible: pane.captioned
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.margins: 6

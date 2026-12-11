@@ -79,6 +79,7 @@ void SliceItem::zoomBy(double factor, double x, double y) {
     m_zoom = zoom;
     keepInView();
     emit zoomChanged();
+    emit offsetChanged();
     update();
 }
 
@@ -87,6 +88,7 @@ void SliceItem::panBy(double dx, double dy) {
         return;
     m_offset += QPointF(dx, dy);
     keepInView();
+    emit offsetChanged();
     update();
 }
 
@@ -96,6 +98,21 @@ void SliceItem::resetZoom() {
     m_zoom = 1;
     m_offset = {};
     emit zoomChanged();
+    emit offsetChanged();
+    update();
+}
+
+void SliceItem::setView(double zoom, QPointF offset) {
+    zoom = std::clamp(zoom, 1.0, 32.0);
+    if (zoom == m_zoom && offset == m_offset)
+        return;
+    const bool zoomed = zoom != m_zoom;
+    m_zoom = zoom;
+    m_offset = offset;
+    keepInView();
+    if (zoomed)
+        emit zoomChanged();
+    emit offsetChanged();
     update();
 }
 
