@@ -1,0 +1,111 @@
+#pragma once
+
+#include <QList>
+#include <QObject>
+#include <QPointF>
+#include <QString>
+#include <QVariantList>
+#include <QVariantMap>
+
+#include "volume.h"
+
+class Backend;
+
+// What has been measured on the open scan: rulers, angles and elliptical
+// regions, each on the slice of the plane it was drawn on, with its points
+// in that slice's pixels as renderSlice lays it out. They stay until they
+// are removed or another scan opens, and are never saved. A region's
+// numbers are those of the volume of a time series that is showing, so
+// they follow it.
+class Measurements : public QObject {
+    Q_OBJECT
+    // Every measurement, oldest first, as a map of:
+    //   index        its place in this list
+    //   kind         "ruler", "angle" or "region"
+    //   plane, slice where it was drawn
+    //   volume       the volume a region's numbers are of
+    //   points       the ruler's two ends; the angle's first end, vertex and
+    //                second end; the two corners of the region's bounding box
+    //   handles      what can be dragged: the points, or a region's four corners
+    //   length       a ruler's, in millimeters
+    //   degrees      an angle's
+    //   mean, sd, min, max, count   the voxels inside a region
+    //   area         a region's, in square millimeters
+    //   selected     whether it is the selected one
+    Q_PROPERTY(QVariantList items READ items NOTIFY changed)
+    Q_PROPERTY(int count READ count NOTIFY changed)
+    // The selected measurement's index, or -1. The newest is selected.
+    Q_PROPERTY(int selected READ selected WRITE select NOTIFY changed)
+    // The selected measurement as in items, or empty.
+    Q_PROPERTY(QVariantMap current READ current NOTIFY changed)
+    // An angle whose second arm is still being placed, or -1. It is always
+    // the selected one, and it is left out of what is copied.
+    Q_PROPERTY(int unfinished READ unfinished WRITE setUnfinished NOTIFY changed)
+
+public:
+    enum class Kind { Ruler, Angle, Region };
+    struct Measurement {
+        Kind kind = Kind::Ruler;
+        int plane = 0;
+        int slice = 0;
+        QList<QPointF> points;
+        double length = 0;
+        double degrees = 0;
+        scan::RegionStats stats;
+    };
+
+    explicit Measurements(Backend *backend);
+
+    QVariantList items() const;
+    int count() const { return int(m_list.size()); }
+    int selected() const { return m_selected; }
+    QVariantMap current() const;
+    int unfinished() const { return m_unfinished; }
+    void setUnfinished(int index);
+    const QList<Measurement> &list() const { return m_list; }
+
+    // Adds a measurement of a kind on a plane's slice and selects it, and
+    // returns its index, or -1 for a kind it doesn't know. Points missing
+    // from the end repeat the last one given, so that one point starts a
+    // measurement that is then drawn out.
+    Q_INVOKABLE int add(const QString &kind, int plane, int slice, const QVariantList &points);
+    // Moves one handle of a measurement, as in its handles. A region's
+    // corner moves with the corner's two edges, and with `circle` it stops
+    // where the box is as wide as it is tall in millimeters, measured from
+    // the opposite corner, so that the ellipse is a circle in the patient
+    // even where the voxels aren't square.
+    Q_INVOKABLE void movePoint(int index, int handle, QPointF at, bool circle = false);
+    // Selects a measurement by index, or none with -1. Selecting another
+    // finishes an unfinished angle where it is.
+    Q_INVOKABLE void select(int index);
+    // Removes a measurement; when it was the selected one, the one before it
+    // is selected instead.
+    Q_INVOKABLE void remove(int index);
+    Q_INVOKABLE void removeSelected() { remove(m_selected); }
+    Q_INVOKABLE void clear();
+    // Drops the unfinished angle.
+    Q_INVOKABLE void cancel();
+    // The measurements on one slice of a plane, as in items.
+    Q_INVOKABLE QVariantList on(int plane, int slice) const;
+    // Every finished measurement as tab-separated text with a header row,
+    // in C-locale numbers so that a spreadsheet reads them wherever it is.
+    Q_INVOKABLE QString table() const;
+    // Puts the table on the clipboard, and says how many measurements it holds.
+    Q_INVOKABLE int copy() const;
+
+signals:
+    void changed();
+
+private:
+    // Works out a measurement's numbers from its points.
+    void compute(Measurement &m) const;
+    QVariantMap map(int index) const;
+    QSizeF pixelSize(int plane) const;
+
+    Backend *m_backend;
+    QList<Measurement> m_list;
+    int m_selected = -1;
+    int m_unfinished = -1;
+    // The volume the regions' numbers are of.
+    int m_time = 0;
+};

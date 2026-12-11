@@ -1,27 +1,31 @@
 #pragma once
 
 #include <QColor>
+#include <QFont>
 #include <QImage>
 #include <QPointF>
 #include <QQuickPaintedItem>
+#include <QRectF>
+#include <QVariantList>
 
 // Draws one slice as large as fits, keeping the shape the voxels have in the
 // patient rather than in the file: a slice of 1 by 3 mm voxels is drawn three
 // times as tall as its pixel count. It can be zoomed into and moved about,
-// draws a ruler between two points of the slice, and a crosshair through
-// one, so that both follow the zoom exactly.
+// draws the measurements made on the slice, and a crosshair through one of
+// its points, so that they follow the zoom exactly.
 class SliceItem : public QQuickPaintedItem {
     Q_OBJECT
     Q_PROPERTY(QImage image READ image WRITE setImage NOTIFY imageChanged)
     Q_PROPERTY(double aspect READ aspect WRITE setAspect NOTIFY aspectChanged)
     // 1 fits the slice to the item.
     Q_PROPERTY(double zoom READ zoom NOTIFY zoomChanged)
-    // The ruler's ends in the slice's pixels, what it says, and its color.
-    Q_PROPERTY(bool rulerVisible MEMBER m_rulerVisible NOTIFY rulerChanged)
-    Q_PROPERTY(QPointF rulerStart MEMBER m_rulerStart NOTIFY rulerChanged)
-    Q_PROPERTY(QPointF rulerEnd MEMBER m_rulerEnd NOTIFY rulerChanged)
-    Q_PROPERTY(QString rulerLabel MEMBER m_rulerLabel NOTIFY rulerChanged)
-    Q_PROPERTY(QColor rulerColor MEMBER m_rulerColor NOTIFY rulerChanged)
+    // The measurements to draw, each a map as Measurements::items gives it,
+    // in the slice's pixels, with what its label says: `label`, a list of
+    // lines, and `brief`, one short line for when there is no room for them.
+    Q_PROPERTY(QVariantList annotations MEMBER m_annotations NOTIFY annotationsChanged)
+    Q_PROPERTY(QColor annotationColor MEMBER m_annotationColor NOTIFY annotationsChanged)
+    // The rounding of the labels' corners.
+    Q_PROPERTY(double labelRadius MEMBER m_labelRadius NOTIFY annotationsChanged)
     // The crosshair's middle in the slice's pixels, and its color.
     Q_PROPERTY(bool crosshairVisible MEMBER m_crosshairVisible NOTIFY crosshairChanged)
     Q_PROPERTY(QPointF crosshair MEMBER m_crosshair NOTIFY crosshairChanged)
@@ -44,6 +48,10 @@ public:
     // Moves the slice by this many pixels of the item.
     Q_INVOKABLE void panBy(double dx, double dy);
     Q_INVOKABLE void resetZoom();
+    // The measurement under a point of the item: a map of its index and the
+    // handle there (-1 on its label), or empty. The selected measurement's
+    // handles come first, then the others' handles, then the labels.
+    Q_INVOKABLE QVariantMap hit(double x, double y) const;
 
     void paint(QPainter *painter) override;
 
@@ -51,14 +59,33 @@ signals:
     void imageChanged();
     void aspectChanged();
     void zoomChanged();
-    void rulerChanged();
+    void annotationsChanged();
     void crosshairChanged();
 
 private:
     QRectF imageRect() const;
     void keepInView();
     void paintCrosshair(QPainter *painter, const QRectF &rect);
-    void paintRuler(QPainter *painter);
+    // A measurement as it is drawn: its points and handles in the item's
+    // pixels, and where its label goes, if anywhere.
+    struct Shape {
+        int index = -1;
+        QString kind;
+        bool selected = false;
+        QList<QPointF> points;
+        QList<QPointF> handles;
+        QStringList label;
+        QString brief;
+        QRectF plate;
+    };
+    // The annotations in the item's pixels, the selected one first, with
+    // their labels laid out so that none covers another.
+    QList<Shape> shapes() const;
+    // Where a label of this size may go near its measurement, best first,
+    // as top-left corners.
+    QList<QPointF> labelSpots(const Shape &shape, QSizeF size) const;
+    void paintShape(QPainter *painter, const Shape &shape);
+    QFont labelFont() const;
 
     QImage m_image;
     // Width over height of the slice as it lies in the patient.
@@ -66,11 +93,9 @@ private:
     double m_zoom = 1;
     // How far the slice's center is from the item's, in the item's pixels.
     QPointF m_offset;
-    bool m_rulerVisible = false;
-    QPointF m_rulerStart;
-    QPointF m_rulerEnd;
-    QString m_rulerLabel;
-    QColor m_rulerColor = Qt::yellow;
+    QVariantList m_annotations;
+    QColor m_annotationColor = Qt::yellow;
+    double m_labelRadius = 0;
     bool m_crosshairVisible = false;
     QPointF m_crosshair;
     QColor m_crosshairColor = Qt::yellow;

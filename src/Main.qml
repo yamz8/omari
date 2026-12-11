@@ -23,15 +23,10 @@ ApplicationWindow {
     // Whether the slices are being played through, like a film.
     property bool playing: false
     readonly property var planes: [qsTr("Axial"), qsTr("Coronal"), qsTr("Sagittal")]
-    // Whether a drag draws a ruler rather than changing brightness and contrast.
-    property bool measuring: false
-    // The ruler, in the pixels of the slice it was drawn on. It shows only
-    // on that slice, and comes back when the view returns there.
-    property bool ruled: false
-    property point rulerStart
-    property point rulerEnd
-    property int rulerPlane: 0
-    property int rulerSlice: 0
+    // What a left drag draws, rather than changing brightness and contrast
+    // or pointing: "ruler", "angle", "region", or "" for nothing. What it
+    // draws is kept in backend.measurements.
+    property string tool: ""
     // What is under the pointer: a map from backend.probe, empty off the slice.
     property var probed: ({})
     // What was just saved, shown for a few seconds.
@@ -41,16 +36,82 @@ ApplicationWindow {
     // The pane the keys act on: the single one, or the active plane's in the
     // grid.
     readonly property PlanePane activePane: backend.layout === 1 && panes.count === 3 ? panes.itemAt(backend.plane) as PlanePane : single
-    // What the ruler says, in the patient's millimeters.
-    readonly property string rulerLabel: qsTr("%1 mm").arg(win.number(backend.distance(win.rulerPlane, win.rulerStart.x, win.rulerStart.y, win.rulerEnd.x, win.rulerEnd.y), 1))
+    // The measurements on the slices that show, briefly, and the selected
+    // one in full, for the lines beside the picture.
+    readonly property string measuredLine: {
+        const all = backend.measurements.items
+        const here = all.filter(m => win.showing(m))
+        const elsewhere = all.length - here.length
+        const others = elsewhere > 0 ? qsTr("%Ln on other slices", "", elsewhere) : ""
+        if (here.length === 0)
+            return others
+        const listed = qsTr("Measured here: %1").arg(here.map(m => win.plate(m).brief).join(" · "))
+        return others !== "" ? listed + " · " + others : listed
+    }
+    readonly property var selectionLines: {
+        const m = backend.measurements.current
+        if (m.kind === undefined)
+            return []
+        const where = win.showing(m) ? "" : " · " + qsTr("%1, slice %2").arg(win.planes[m.plane]).arg(win.number(m.slice + 1, 0))
+        if (m.kind === "ruler")
+            return [qsTr("Ruler %1").arg(win.plate(m).brief) + where]
+        if (m.kind === "angle")
+            return [qsTr("Angle %1").arg(win.plate(m).brief) + where]
+        return [qsTr("Region · Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd)) + where,
+                qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + win.area(m.area) + " · " + qsTr("%Ln voxels", "", m.count)]
+    }
 
-    // A ruler drawn in a pane belongs to that plane and its slice.
-    function rule(plane, start, end) {
-        win.rulerPlane = plane
-        win.rulerSlice = backend.planes[plane].slice
-        win.rulerStart = start
-        win.rulerEnd = end
-        win.ruled = true
+    // Picks the tool a drag draws with, or none. An angle still waiting for
+    // its second arm is dropped.
+    function chooseTool(name) {
+        if (backend.measurements.unfinished >= 0)
+            backend.measurements.cancel()
+        win.tool = name
+    }
+    function toggleTool(name) {
+        win.chooseTool(win.tool === name ? "" : name)
+    }
+
+    // Whether a measurement is on a slice that shows: any of the three in
+    // the grid, the active plane's alone.
+    function showing(m) {
+        return backend.layout === 1 ? m.slice === backend.planes[m.plane].slice
+                                    : m.plane === backend.plane && m.slice === backend.slice
+    }
+
+    // A value of the scan, with the decimals its size calls for: none for
+    // the hundreds of a typical MRI, more for a scan scaled from 0 to 1.
+    function value(v) {
+        const size = Math.abs(v)
+        return win.number(v, Number.isInteger(v) || size >= 100 ? 0 : size >= 10 ? 1 : 2)
+    }
+    // An area, in square centimeters once it is a square centimeter.
+    function area(mm2) {
+        return mm2 >= 100 ? qsTr("%1 cm²").arg(win.number(mm2 / 100, 1)) : qsTr("%1 mm²").arg(win.number(mm2, mm2 < 10 ? 1 : 0))
+    }
+    // What a measurement's label on the slice says: its lines, and a brief
+    // one for when there isn't room for them.
+    function plate(m) {
+        if (m.kind === "ruler") {
+            const length = qsTr("%1 mm").arg(win.number(m.length, 1))
+            return { label: [length], brief: length }
+        }
+        if (m.kind === "angle") {
+            const degrees = qsTr("%1°").arg(win.number(m.degrees, 1))
+            return { label: [degrees], brief: degrees }
+        }
+        const size = win.area(m.area) + " · " + qsTr("%Ln voxels", "", m.count)
+        if (m.count === 0)
+            return { label: [size], brief: win.area(m.area) }
+        return {
+            label: [qsTr("Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd)), size],
+            brief: qsTr("Mean %1").arg(win.value(m.mean))
+        }
+    }
+    // The measurements a pane draws on the slice it shows, with their labels.
+    function annotationsOn(plane, slice) {
+        return backend.measurements.items.filter(m => m.plane === plane && m.slice === slice)
+                                         .map(m => Object.assign(win.plate(m), m))
     }
 
     // A series' name: its description, or its number when it has none.
@@ -85,7 +146,6 @@ ApplicationWindow {
         target: backend
         function onScanChanged() {
             win.playing = false
-            win.ruled = false
             win.probed = ({})
             single.resetZoom()
             for (let i = 0; i < panes.count; ++i)
@@ -146,14 +206,35 @@ ApplicationWindow {
     Shortcut { sequence: "X"; enabled: win.viewing && backend.layout === 1; onActivated: win.crosshair = !win.crosshair }
     Shortcut { sequence: "["; enabled: win.viewing && backend.volumeCount > 1; onActivated: backend.volume = backend.volume - 1 }
     Shortcut { sequence: "]"; enabled: win.viewing && backend.volumeCount > 1; onActivated: backend.volume = backend.volume + 1 }
-    Shortcut { sequence: "M"; enabled: win.viewing; onActivated: win.measuring = !win.measuring }
+    Shortcut { sequence: "M"; enabled: win.viewing; onActivated: win.toggleTool("ruler") }
+    Shortcut { sequence: "A"; enabled: win.viewing; onActivated: win.toggleTool("angle") }
+    Shortcut { sequence: "G"; enabled: win.viewing; onActivated: win.toggleTool("region") }
+    Shortcut {
+        sequences: ["Del", "Backspace"]
+        enabled: win.viewing && backend.measurements.selected >= 0
+        onActivated: backend.measurements.removeSelected()
+    }
+    Shortcut { sequence: "Shift+Del"; enabled: win.viewing && backend.measurements.count > 0; onActivated: backend.measurements.clear() }
+    Shortcut {
+        sequences: [StandardKey.Copy]
+        enabled: win.viewing && backend.measurements.count > 0
+        onActivated: {
+            const copied = backend.measurements.copy()
+            if (copied > 0) {
+                win.notice = qsTr("Copied %Ln measurements", "", copied)
+                noticeTimer.restart()
+            }
+        }
+    }
     Shortcut { sequence: "E"; enabled: win.viewing; onActivated: backend.exportSlice() }
     Shortcut { sequence: "S"; enabled: win.viewing && backend.series.length > 1; onActivated: seriesList.open() }
     // Escape puts the ruler away, first the ruler and then the mode.
+    // What it puts away is an angle still being drawn, and then the tool;
+    // finished measurements stay.
     Shortcut {
         sequence: "Escape"
-        enabled: win.viewing && (win.measuring || win.ruled)
-        onActivated: win.ruled ? win.ruled = false : win.measuring = false
+        enabled: win.viewing && win.tool !== ""
+        onActivated: backend.measurements.unfinished >= 0 ? backend.measurements.cancel() : win.chooseTool("")
     }
 
     // Right-to-left languages mirror the window; the Translator sets the
@@ -195,12 +276,8 @@ ApplicationWindow {
                             anchors.fill: parent
                             planeView: backend.planes[backend.plane]
                             title: win.planes[backend.plane]
-                            measuring: win.measuring
-                            rulerVisible: win.ruled && win.rulerPlane === single.plane && win.rulerSlice === backend.slice
-                            rulerStart: win.rulerStart
-                            rulerEnd: win.rulerEnd
-                            rulerLabel: win.rulerLabel
-                            onRuling: (start, end) => win.rule(single.plane, start, end)
+                            tool: win.tool
+                            annotations: win.annotationsOn(single.plane, backend.slice)
                             onProbed: voxel => win.probed = voxel
                         }
 
@@ -249,7 +326,10 @@ ApplicationWindow {
                                 alignment: Text.AlignRight
                                 zoom: single.zoom
                                 probed: win.probed
-                                measuring: win.measuring
+                                tool: win.tool
+                                unfinished: backend.measurements.unfinished >= 0
+                                measured: win.measuredLine
+                                selection: win.selectionLines
                             }
                         }
                     }
@@ -289,12 +369,8 @@ ApplicationWindow {
                                 linked: true
                                 active: backend.plane === index
                                 crosshairShown: win.crosshair
-                                measuring: win.measuring
-                                rulerVisible: win.ruled && win.rulerPlane === index && win.rulerSlice === planeView.slice
-                                rulerStart: win.rulerStart
-                                rulerEnd: win.rulerEnd
-                                rulerLabel: win.rulerLabel
-                                onRuling: (start, end) => win.rule(index, start, end)
+                                tool: win.tool
+                                annotations: win.annotationsOn(index, planeView.slice)
                                 onProbed: voxel => win.probed = voxel
                             }
                         }
@@ -327,7 +403,10 @@ ApplicationWindow {
                                     alignment: Text.AlignLeft
                                     zoom: win.activePane.zoom
                                     probed: win.probed
-                                    measuring: win.measuring
+                                    tool: win.tool
+                                    unfinished: backend.measurements.unfinished >= 0
+                                    measured: win.measuredLine
+                                    selection: win.selectionLines
                                 }
                                 Item { Layout.fillHeight: true }
                                 Label {
@@ -520,7 +599,11 @@ ApplicationWindow {
                     { keys: "R", action: qsTr("Reset brightness and contrast") },
                     { keys: "+  −  0", action: qsTr("Zoom in, zoom out, fit (or Ctrl and the wheel)") },
                     { keys: "Shift+←↑↓→", action: qsTr("Move a zoomed slice (or drag with the right button)") },
-                    { keys: "M", action: qsTr("Measure: drag a ruler, Esc to put it away") },
+                    { keys: "M", action: qsTr("Measure a distance with a ruler (Esc to stop)") },
+                    { keys: "A", action: qsTr("Measure an angle: drag one arm, then click the other") },
+                    { keys: "G", action: qsTr("Measure the values in an ellipse (Shift for a circle)") },
+                    { keys: "Del  Shift+Del", action: qsTr("Remove the selected measurement, or all of them") },
+                    { keys: "Ctrl+C", action: qsTr("Copy the measurements as a table") },
                     { keys: "E", action: qsTr("Save the slice as a picture") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Q", action: qsTr("Quit") }

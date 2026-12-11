@@ -13,6 +13,7 @@
 Backend::Backend(FilePicker *picker, QObject *parent) : QObject(parent), m_picker(picker) {
     for (int plane = 0; plane < 3; ++plane)
         m_views[plane] = new PlaneView(plane, this);
+    m_measurements = new Measurements(this);
     if (!m_picker)
         return;
     connect(m_picker, &FilePicker::openSelected, this, &Backend::open);
@@ -127,13 +128,6 @@ QVariantMap Backend::probe(int plane, double column, double row) const {
         return {};
     const auto [x, y, z] = view->voxelAt(column, row);
     return {{"x", x}, {"y", y}, {"z", z}, {"value", m_volume->at(x, y, z, m_time)}};
-}
-
-double Backend::distance(int plane, double column1, double row1, double column2, double row2) const {
-    if (!m_volume)
-        return 0;
-    const QSizeF mm = planeView(plane)->pixelSize();
-    return std::hypot((column2 - column1) * mm.width(), (row2 - row1) * mm.height());
 }
 
 void Backend::pointAt(int plane, double column, double row) {

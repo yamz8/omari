@@ -21,8 +21,6 @@
   "Couldn't save %1.": "%1 sa nepodarilo uložiť.",
   "First or last slice": "Prvý alebo posledný rez",
   "MRI scans": "Skeny MR",
-  "Measure: drag a ruler, Esc to put it away": "Meranie: ťahajte pravítko, Esc ho odloží",
-  "Measuring: drag to draw a ruler": "Meranie: ťahaním nakreslite pravítko",
   "More or less contrast (or drag sideways)": "Väčší alebo menší kontrast (alebo ťahajte do strán)",
   "Move a zoomed slice (or drag with the right button)": "Posunúť priblížený rez (alebo ťahajte pravým tlačidlom)",
   "Next or previous slice (also K, J, and the wheel)": "Ďalší alebo predchádzajúci rez (aj K, J a koliesko)",

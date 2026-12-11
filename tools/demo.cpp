@@ -169,8 +169,10 @@ int main(int argc, char *argv[]) {
     }
     QTest::mouseRelease(window, Qt::LeftButton, {}, to);
     still("07-measure");
+    // A measurement stays until it is removed, so the pictures after this
+    // one show the slice alone, as before.
     key(Qt::Key_Escape);
-    key(Qt::Key_Escape);
+    key(Qt::Key_Delete);
 
     // Saving the slice.
     backend.saveSlice(home.path() + "/" + backend.suggestedName());

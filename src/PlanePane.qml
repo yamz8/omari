@@ -23,20 +23,17 @@ Item {
     property bool linked: false
     property bool active: false
     property bool crosshairShown: false
-    // Whether a left drag draws a ruler; what to draw is the window's.
-    property bool measuring: false
-    property bool rulerVisible: false
-    property point rulerStart
-    property point rulerEnd
-    property string rulerLabel
+    // What a left drag draws: "ruler", "angle", "region", or "" for nothing.
+    property string tool: ""
+    // The measurements on the slice that shows, with their labels, as
+    // SliceView draws them; what is measured is backend.measurements'.
+    property var annotations: []
     // Room around the slice for the letters at its edges.
     property int margin: 36
 
     readonly property real zoom: view.zoom
     readonly property int plane: planeView ? planeView.plane : 0
 
-    // A ruler is being drawn from start to end, in the slice's pixels.
-    signal ruling(point start, point end)
     // What is under the pointer, from backend.probe; empty when it leaves.
     signal probed(var voxel)
 
@@ -67,11 +64,9 @@ Item {
         crosshairVisible: pane.crosshairShown
         crosshair: pane.planeView ? pane.planeView.crosshair : Qt.point(0, 0)
         crosshairColor: theme.accent
-        rulerVisible: pane.rulerVisible
-        rulerStart: pane.rulerStart
-        rulerEnd: pane.rulerEnd
-        rulerColor: theme.accent
-        rulerLabel: pane.rulerLabel
+        annotations: pane.annotations
+        annotationColor: theme.accent
+        labelRadius: Math.min(4, theme.radius)
     }
 
     Label { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; anchors.margins: 8; text: pane.planeView ? pane.planeView.leftEdge : ""; color: "#d0d0d0"; font.bold: true; padding: 4; visible: text !== ""; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
@@ -132,19 +127,30 @@ Item {
     // The wheel walks the slices, or zooms with Ctrl held. A left drag
     // changes how the intensities show, up for brighter and right for more
     // contrast, as radiology viewers do; linked, it points instead, and
-    // changes them with Shift held. While measuring it draws the ruler. The
-    // right or middle button moves a zoomed slice about.
+    // changes them with Shift held. With a tool, it draws a measurement
+    // instead, or drags a handle of one, and a click on a measurement's
+    // label or handle selects it. The right or middle button moves a zoomed
+    // slice about.
     MouseArea {
         id: pointer
         objectName: pane.prefix + "pointer"
         anchors.fill: view
         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
         hoverEnabled: true
-        cursorShape: pane.measuring || pane.linked ? Qt.CrossCursor : Qt.ArrowCursor
+        cursorShape: overHandle ? Qt.SizeAllCursor : pane.tool !== "" || pane.linked ? Qt.CrossCursor : Qt.ArrowCursor
         property point last
-        // What the drag does: "rule", "point", "window" or "pan".
+        // What the drag does: "draw", "handle", "point", "window" or "pan",
+        // or "" for nothing.
         property string dragging: ""
+        // Where a drawing drag started, in the item's pixels and the slice's.
         property point start
+        property point startAt
+        // The measurement a drag draws or adjusts, and which of its handles.
+        property int editing: -1
+        property int handle: -1
+        property bool overHandle: false
+
+        readonly property var measurements: backend.measurements
 
         function activate() {
             if (pane.linked)
@@ -154,6 +160,31 @@ Item {
             const at = view.toImage(mouse.x, mouse.y)
             pane.probed(backend.probe(pane.plane, at.x, at.y))
         }
+        // A press with a tool: it places an angle's second arm, picks up a
+        // measurement by its label or handle, or starts a new one, which is
+        // only made once the pointer has moved, so that a click adds nothing.
+        function pressTool(mouse, at) {
+            if (measurements.unfinished >= 0) {
+                if (measurements.current.plane === pane.plane)
+                    measurements.movePoint(measurements.unfinished, 2, at)
+                measurements.unfinished = -1
+                return ""
+            }
+            const hit = view.hit(mouse.x, mouse.y)
+            if (hit.index !== undefined) {
+                measurements.selected = hit.index
+                editing = hit.index
+                handle = hit.handle
+                return hit.handle >= 0 ? "handle" : ""
+            }
+            editing = -1
+            // A region is drawn out by its opposite corner, a ruler and an
+            // angle by their second point.
+            handle = pane.tool === "region" ? 2 : 1
+            start = Qt.point(mouse.x, mouse.y)
+            startAt = at
+            return "draw"
+        }
         onEntered: activate()
         onPressed: mouse => {
             activate()
@@ -161,26 +192,39 @@ Item {
             const at = view.toImage(mouse.x, mouse.y)
             if (mouse.button !== Qt.LeftButton)
                 dragging = "pan"
-            else if (pane.measuring)
-                dragging = "rule"
+            else if (pane.tool !== "")
+                dragging = pressTool(mouse, at)
             else if (pane.linked && !(mouse.modifiers & Qt.ShiftModifier))
                 dragging = "point"
             else
                 dragging = "window"
-            if (dragging === "rule") {
-                start = at
-                pane.ruling(start, at)
-            } else if (dragging === "point") {
+            if (dragging === "point")
                 backend.pointAt(pane.plane, at.x, at.y)
-            }
         }
         onPositionChanged: mouse => {
             look(mouse)
-            if (!pressed)
-                return
             const at = view.toImage(mouse.x, mouse.y)
-            if (dragging === "rule") {
-                pane.ruling(start, at)
+            const circle = (mouse.modifiers & Qt.ShiftModifier) !== 0
+            if (!pressed) {
+                // An angle's second arm follows the pointer until a click.
+                if (measurements.unfinished >= 0 && measurements.current.plane === pane.plane)
+                    measurements.movePoint(measurements.unfinished, 2, at)
+                const hit = pane.tool !== "" ? view.hit(mouse.x, mouse.y) : ({})
+                overHandle = hit.handle !== undefined && hit.handle >= 0
+                return
+            }
+            if (dragging === "draw") {
+                if (editing < 0) {
+                    if (Math.hypot(mouse.x - start.x, mouse.y - start.y) < 4)
+                        return
+                    editing = measurements.add(pane.tool, pane.plane, pane.planeView.slice, [startAt])
+                }
+                // While its first arm is drawn, an angle's second lies on it.
+                if (pane.tool === "angle")
+                    measurements.movePoint(editing, 2, at)
+                measurements.movePoint(editing, handle, at, circle)
+            } else if (dragging === "handle") {
+                measurements.movePoint(editing, handle, at, circle)
             } else if (dragging === "point") {
                 backend.pointAt(pane.plane, at.x, at.y)
             } else if (dragging === "window") {
@@ -191,7 +235,12 @@ Item {
             }
             last = Qt.point(mouse.x, mouse.y)
         }
-        onReleased: dragging = ""
+        onReleased: {
+            // An angle's first arm is down; its second follows the pointer.
+            if (dragging === "draw" && editing >= 0 && pane.tool === "angle")
+                measurements.unfinished = editing
+            dragging = ""
+        }
         onExited: pane.probed({})
         onWheel: wheel => {
             activate()

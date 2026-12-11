@@ -20,8 +20,6 @@
   "Couldn't save %1.": "Impossible d'enregistrer %1.",
   "First or last slice": "Première ou dernière coupe",
   "MRI scans": "Examens IRM",
-  "Measure: drag a ruler, Esc to put it away": "Mesurer : tracer une règle, Esc pour la ranger",
-  "Measuring: drag to draw a ruler": "Mesure : glisser pour tracer une règle",
   "More or less contrast (or drag sideways)": "Plus ou moins de contraste (ou glisser sur le côté)",
   "Move a zoomed slice (or drag with the right button)": "Déplacer une coupe zoomée (ou glisser avec le bouton droit)",
   "Next or previous slice (also K, J, and the wheel)": "Coupe suivante ou précédente (aussi K, J et la molette)",

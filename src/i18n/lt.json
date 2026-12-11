@@ -20,8 +20,6 @@
   "Couldn't save %1.": "Nepavyko įrašyti %1.",
   "First or last slice": "Pirmas arba paskutinis pjūvis",
   "MRI scans": "MRT tyrimai",
-  "Measure: drag a ruler, Esc to put it away": "Matuoti: vilkite liniuotę, Esc ją paslepia",
-  "Measuring: drag to draw a ruler": "Matuojama: vilkite, kad nubrėžtumėte liniuotę",
   "More or less contrast (or drag sideways)": "Daugiau arba mažiau kontrasto (arba vilkite į šoną)",
   "Move a zoomed slice (or drag with the right button)": "Perkelti priartintą pjūvį (arba vilkite dešiniuoju mygtuku)",
   "Next or previous slice (also K, J, and the wheel)": "Kitas arba ankstesnis pjūvis (taip pat K, J ir ratukas)",

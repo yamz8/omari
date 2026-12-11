@@ -9,6 +9,7 @@
 
 #include <algorithm>
 
+#include "measurements.h"
 #include "planeview.h"
 #include "volume.h"
 
@@ -69,6 +70,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString rightEdge READ rightEdge NOTIFY viewChanged)
     Q_PROPERTY(QString topEdge READ topEdge NOTIFY viewChanged)
     Q_PROPERTY(QString bottomEdge READ bottomEdge NOTIFY viewChanged)
+    // The rulers, angles and regions drawn on the scan.
+    Q_PROPERTY(Measurements *measurements READ measurements CONSTANT)
 
 public:
     explicit Backend(FilePicker *picker = nullptr, QObject *parent = nullptr);
@@ -115,6 +118,7 @@ public:
     QString rightEdge() const { return active()->rightEdge(); }
     QString topEdge() const { return active()->topEdge(); }
     QString bottomEdge() const { return active()->bottomEdge(); }
+    Measurements *measurements() const { return m_measurements; }
 
     // Shows the open dialog, and opens what is picked.
     Q_INVOKABLE void chooseScan();
@@ -145,12 +149,6 @@ public:
     // the slice. Without a plane, the active one.
     Q_INVOKABLE QVariantMap probe(int plane, double column, double row) const;
     Q_INVOKABLE QVariantMap probe(double column, double row) const { return probe(m_plane, column, row); }
-    // The distance in millimeters between two points of a plane's slice, in
-    // its pixels. Without a plane, the active one.
-    Q_INVOKABLE double distance(int plane, double column1, double row1, double column2, double row2) const;
-    Q_INVOKABLE double distance(double column1, double row1, double column2, double row2) const {
-        return distance(m_plane, column1, row1, column2, row2);
-    }
 
     // Asks where to save a picture of the slice as it shows, then saves it.
     Q_INVOKABLE void exportSlice();
@@ -169,6 +167,7 @@ signals:
 
 private:
     friend class PlaneView;
+    friend class Measurements;
     void finishLoading();
     PlaneView *active() const { return m_views[m_plane]; }
     // Whether a pane shows the plane: all three do in the grid, only the
@@ -202,4 +201,5 @@ private:
     // The newest open wins: an older one still reading is ignored when done.
     QFutureWatcher<LoadResult> *m_watcher = nullptr;
     QString m_loadingPath;
+    Measurements *m_measurements;
 };

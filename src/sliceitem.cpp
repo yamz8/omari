@@ -1,13 +1,16 @@
 #include "sliceitem.h"
 
+#include <QFontMetricsF>
+#include <QGuiApplication>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPen>
 
 #include <algorithm>
 #include <cmath>
 
 SliceItem::SliceItem(QQuickItem *parent) : QQuickPaintedItem(parent) {
-    connect(this, &SliceItem::rulerChanged, this, [this] { update(); });
+    connect(this, &SliceItem::annotationsChanged, this, [this] { update(); });
     connect(this, &SliceItem::crosshairChanged, this, [this] { update(); });
 }
 
@@ -108,8 +111,33 @@ void SliceItem::paint(QPainter *painter) {
     painter->drawImage(rect, m_image);
     if (m_crosshairVisible)
         paintCrosshair(painter, rect);
-    if (m_rulerVisible)
-        paintRuler(painter);
+    if (m_annotations.isEmpty())
+        return;
+    // The selected measurement is drawn last, over the others, and every
+    // label over every line.
+    const QList<Shape> all = shapes();
+    for (auto it = all.crbegin(); it != all.crend(); ++it)
+        paintShape(painter, *it);
+    painter->setFont(labelFont());
+    const double line = QFontMetricsF(painter->font()).height();
+    // The plates are dark whatever the theme, so a light theme's dark
+    // accent is lifted until it reads on them.
+    QColor text = m_annotationColor;
+    if (text.lightnessF() < 0.6)
+        text = QColor::fromHslF(text.hslHueF(), text.hslSaturationF(), 0.72);
+    for (auto it = all.crbegin(); it != all.crend(); ++it) {
+        if (it->plate.isNull())
+            continue;
+        painter->setPen(it->selected ? QPen(m_annotationColor, 1) : QPen(Qt::NoPen));
+        painter->setBrush(QColor(0, 0, 0, 200));
+        painter->drawRoundedRect(it->plate.adjusted(0.5, 0.5, -0.5, -0.5), m_labelRadius, m_labelRadius);
+        painter->setPen(text);
+        QRectF row(it->plate.left(), it->plate.top() + 3, it->plate.width(), line);
+        for (const QString &text : it->label) {
+            painter->drawText(row, Qt::AlignCenter, text);
+            row.translate(0, line);
+        }
+    }
 }
 
 void SliceItem::paintCrosshair(QPainter *painter, const QRectF &rect) {
@@ -139,29 +167,188 @@ void SliceItem::paintCrosshair(QPainter *painter, const QRectF &rect) {
     painter->restore();
 }
 
-void SliceItem::paintRuler(QPainter *painter) {
-    const QPointF a = fromImage(m_rulerStart.x(), m_rulerStart.y());
-    const QPointF b = fromImage(m_rulerEnd.x(), m_rulerEnd.y());
-    painter->setRenderHint(QPainter::Antialiasing);
-    painter->setPen(QPen(m_rulerColor, 2));
-    painter->drawLine(a, b);
-    painter->setBrush(m_rulerColor);
-    painter->drawEllipse(a, 3, 3);
-    painter->drawEllipse(b, 3, 3);
-    if (m_rulerLabel.isEmpty())
-        return;
-    // The length sits beside the end that was drawn last, on a dark plate
-    // so that it reads over bright tissue, and inside the item.
-    QFont font = painter->font();
+
+QFont SliceItem::labelFont() const {
+    QFont font = QGuiApplication::font();
     font.setBold(true);
-    painter->setFont(font);
-    QRectF plate = painter->fontMetrics().boundingRect(m_rulerLabel).adjusted(-6, -3, 6, 3);
-    plate.moveTopLeft(b + QPointF(10, 10));
-    plate.moveLeft(std::clamp(plate.left(), 0.0, std::max(0.0, width() - plate.width())));
-    plate.moveTop(std::clamp(plate.top(), 0.0, std::max(0.0, height() - plate.height())));
-    painter->setPen(Qt::NoPen);
-    painter->setBrush(QColor(0, 0, 0, 190));
-    painter->drawRect(plate);
-    painter->setPen(m_rulerColor);
-    painter->drawText(plate, Qt::AlignCenter, m_rulerLabel);
+    return font;
+}
+
+QList<SliceItem::Shape> SliceItem::shapes() const {
+    QList<Shape> list;
+    for (const QVariant &value : m_annotations) {
+        const QVariantMap map = value.toMap();
+        Shape shape;
+        shape.index = map.value("index").toInt();
+        shape.kind = map.value("kind").toString();
+        shape.selected = map.value("selected").toBool();
+        for (const QVariant &point : map.value("points").toList())
+            shape.points << fromImage(point.toPointF().x(), point.toPointF().y());
+        for (const QVariant &point : map.value("handles").toList())
+            shape.handles << fromImage(point.toPointF().x(), point.toPointF().y());
+        if (shape.points.size() < (shape.kind == "angle" ? 3 : 2))
+            continue;
+        shape.label = map.value("label").toStringList();
+        shape.label.removeAll(QString());
+        shape.brief = map.value("brief").toString();
+        if (shape.selected)
+            list.prepend(shape);
+        else
+            list.append(shape);
+    }
+    // After the selected one, the newest first: it is the one most likely
+    // being looked at.
+    std::reverse(list.begin() + (list.isEmpty() || !list.first().selected ? 0 : 1), list.end());
+
+    // Each label goes in the first of a few places near its measurement
+    // where it covers no label already placed, and stays inside the item.
+    // The selected one is placed first and always shows in full; a crowded
+    // other one falls back to its brief line, and shows no label at all when
+    // even that has no room, as happens zoomed far out.
+    const QFontMetricsF metrics(labelFont());
+    const double line = metrics.height();
+    QList<QRectF> placed;
+    auto free = [&](const QRectF &plate) {
+        return std::none_of(placed.cbegin(), placed.cend(),
+                            [&](const QRectF &other) { return other.adjusted(-2, -2, 2, 2).intersects(plate); });
+    };
+    for (Shape &shape : list) {
+        QList<QStringList> choices;
+        if (!shape.label.isEmpty())
+            choices << shape.label;
+        if (!shape.selected && !shape.brief.isEmpty() && shape.label != QStringList{shape.brief})
+            choices << QStringList{shape.brief};
+        shape.label.clear();
+        for (const QStringList &lines : std::as_const(choices)) {
+            double wide = 0;
+            for (const QString &text : lines)
+                wide = std::max(wide, metrics.horizontalAdvance(text));
+            const QSizeF size(std::ceil(wide) + 12, std::ceil(lines.size() * line) + 6);
+            QList<QRectF> spots;
+            for (const QPointF &spot : labelSpots(shape, size)) {
+                QRectF plate(spot, size);
+                plate.moveLeft(std::clamp(plate.left(), 0.0, std::max(0.0, width() - plate.width())));
+                plate.moveTop(std::clamp(plate.top(), 0.0, std::max(0.0, height() - plate.height())));
+                spots << plate;
+            }
+            const auto spot = std::find_if(spots.cbegin(), spots.cend(), free);
+            if (spot != spots.cend() || (shape.selected && !spots.isEmpty())) {
+                shape.plate = spot != spots.cend() ? *spot : spots.first();
+                shape.label = lines;
+                placed << shape.plate;
+                break;
+            }
+        }
+    }
+    return list;
+}
+
+QList<QPointF> SliceItem::labelSpots(const Shape &shape, QSizeF size) const {
+    const double gap = 10;
+    const QList<QPointF> &p = shape.points;
+    if (shape.kind == "region") {
+        // Below the ellipse, above it, then beside it.
+        const QRectF box = QRectF(p[0], p[1]).normalized();
+        return {QPointF(box.center().x() - size.width() / 2, box.bottom() + 6),
+                QPointF(box.center().x() - size.width() / 2, box.top() - 6 - size.height()),
+                QPointF(box.right() + 6, box.center().y() - size.height() / 2),
+                QPointF(box.left() - 6 - size.width(), box.center().y() - size.height() / 2)};
+    }
+    // A ruler's label sits by the end drawn last; an angle's by its vertex,
+    // first on the side away from both arms, where it covers neither.
+    const QPointF at = p[1];
+    QList<QPointF> spots;
+    if (shape.kind == "angle") {
+        auto unit = [](QPointF v) {
+            const double length = std::hypot(v.x(), v.y());
+            return length > 0 ? v / length : QPointF();
+        };
+        const QPointF away = -unit(unit(p[0] - at) + unit(p[2] - at));
+        if (!away.isNull()) {
+            const QPointF middle = at + away * (gap + std::hypot(size.width(), size.height()) / 2);
+            spots << middle - QPointF(size.width() / 2, size.height() / 2);
+        }
+    }
+    spots << at + QPointF(gap, gap) << at + QPointF(-gap - size.width(), gap) << at + QPointF(gap, -gap - size.height())
+          << at + QPointF(-gap - size.width(), -gap - size.height());
+    return spots;
+}
+
+void SliceItem::paintShape(QPainter *painter, const Shape &shape) {
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing);
+    QColor color = m_annotationColor;
+    if (!shape.selected)
+        color.setAlphaF(0.75);
+    const double width = shape.selected ? 2 : 1.5;
+    QPainterPath path;
+    const QList<QPointF> &p = shape.points;
+    if (shape.kind == "region") {
+        path.addEllipse(QRectF(p[0], p[1]).normalized());
+    } else if (shape.kind == "angle") {
+        path.moveTo(p[0]);
+        path.lineTo(p[1]);
+        path.lineTo(p[2]);
+        // A small arc at the vertex shows which of the two angles is meant.
+        const QPointF a = p[0] - p[1], b = p[2] - p[1];
+        const double radius = std::min({18.0, std::hypot(a.x(), a.y()) / 2, std::hypot(b.x(), b.y()) / 2});
+        if (radius > 4) {
+            // QPainter's angles run counterclockwise, with y up.
+            const double from = std::atan2(-a.y(), a.x()) * 180 / M_PI;
+            double sweep = std::atan2(-b.y(), b.x()) * 180 / M_PI - from;
+            if (sweep > 180)
+                sweep -= 360;
+            if (sweep < -180)
+                sweep += 360;
+            const QRectF around(p[1].x() - radius, p[1].y() - radius, 2 * radius, 2 * radius);
+            path.arcMoveTo(around, from);
+            path.arcTo(around, from, sweep);
+        }
+    } else {
+        path.moveTo(p[0]);
+        path.lineTo(p[1]);
+    }
+    painter->setBrush(Qt::NoBrush);
+    // A dark edge under every line keeps it in sight over bright tissue.
+    painter->setPen(QPen(QColor(0, 0, 0, 120), width + 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter->drawPath(path);
+    painter->setPen(QPen(color, width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter->drawPath(path);
+
+    if (shape.selected) {
+        // The handles that can be dragged, as small squares.
+        painter->setPen(QPen(m_annotationColor, 1.5));
+        painter->setBrush(QColor(0, 0, 0, 200));
+        for (const QPointF &handle : shape.handles)
+            painter->drawRect(QRectF(handle - QPointF(3.5, 3.5), QSizeF(7, 7)));
+    } else if (shape.kind != "region") {
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(color);
+        for (const QPointF &handle : shape.handles)
+            painter->drawEllipse(handle, 2.5, 2.5);
+    }
+    painter->restore();
+}
+
+QVariantMap SliceItem::hit(double x, double y) const {
+    if (m_image.isNull() || m_annotations.isEmpty())
+        return {};
+    const QPointF at(x, y);
+    const QList<Shape> all = shapes();
+    // A handle is easier to catch than it is to see. An unselected region
+    // shows no handles, so has none to catch.
+    const double reach = 8;
+    for (const Shape &shape : all) {
+        if (!shape.selected && shape.kind == "region")
+            continue;
+        for (int i = 0; i < shape.handles.size(); ++i) {
+            const QPointF d = shape.handles[i] - at;
+            if (std::hypot(d.x(), d.y()) <= reach)
+                return {{"index", shape.index}, {"handle", i}};
+        }
+    }
+    for (const Shape &shape : all)
+        if (shape.plate.contains(at))
+            return {{"index", shape.index}, {"handle", -1}};
+    return {};
 }

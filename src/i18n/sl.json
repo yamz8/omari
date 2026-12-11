@@ -21,8 +21,6 @@
   "Couldn't save %1.": "%1 ni bilo mogoče shraniti.",
   "First or last slice": "Prva ali zadnja rezina",
   "MRI scans": "Posnetki MR",
-  "Measure: drag a ruler, Esc to put it away": "Merjenje: povlecite ravnilo, Esc ga pospravi",
-  "Measuring: drag to draw a ruler": "Merjenje: vlecite, da narišete ravnilo",
   "More or less contrast (or drag sideways)": "Več ali manj kontrasta (ali vlecite vstran)",
   "Move a zoomed slice (or drag with the right button)": "Premakni povečano rezino (ali vlecite z desnim gumbom)",
   "Next or previous slice (also K, J, and the wheel)": "Naslednja ali prejšnja rezina (tudi K, J in kolesce)",

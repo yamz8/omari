@@ -39,12 +39,18 @@ Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't r
 | `R` | Reset brightness and contrast |
 | `+` `-` `0` (or `Ctrl` and the wheel) | Zoom in, zoom out, fit |
 | `Shift` and the arrows (or drag with the right button) | Move a zoomed slice |
-| `M` | Measure: drag a ruler, `Esc` to put it away |
+| `M` | Measure a distance: drag a ruler (`Esc` to stop) |
+| `A` | Measure an angle: drag one arm to the vertex, then click the other |
+| `G` | Measure the values in an ellipse: drag across it (`Shift` for a circle) |
+| `Del` (or `Backspace`) `Shift+Del` | Remove the selected measurement, or all of them |
+| `Ctrl+C` | Copy the measurements as a table, for a spreadsheet |
 | `E` | Save the slice as a PNG |
 | `?` | Show or hide the shortcuts |
 | `Q` | Quit |
 
 Moving the pointer over the slice shows the voxel under it and its value.
+
+Measurements stay on the slice they were drawn on, in the single view and in the three planes, until they are removed or another scan opens; they aren't saved. A region shows the mean, standard deviation, range, area and voxel count of the voxels inside it, for the volume of a time series that is showing. With a tool on, a click on a measurement's label or handle selects it, and dragging a handle adjusts it.
 
 ## From the terminal
 

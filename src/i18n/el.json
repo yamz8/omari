@@ -19,8 +19,6 @@
   "Couldn't save %1.": "Δεν ήταν δυνατή η αποθήκευση του %1.",
   "First or last slice": "Πρώτη ή τελευταία τομή",
   "MRI scans": "Μαγνητικές τομογραφίες",
-  "Measure: drag a ruler, Esc to put it away": "Μέτρηση: σύρετε έναν χάρακα, Esc για να τον κρύψετε",
-  "Measuring: drag to draw a ruler": "Μέτρηση σε εξέλιξη: σύρετε για να σχεδιάσετε χάρακα",
   "More or less contrast (or drag sideways)": "Περισσότερη ή λιγότερη αντίθεση (ή σύρετε στο πλάι)",
   "Move a zoomed slice (or drag with the right button)": "Μετακίνηση μεγεθυμένης τομής (ή σύρετε με το δεξί κουμπί)",
   "Next or previous slice (also K, J, and the wheel)": "Επόμενη ή προηγούμενη τομή (επίσης K, J και ο τροχός)",

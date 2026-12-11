@@ -18,8 +18,6 @@
   "Couldn't save %1.": "無法儲存 %1。",
   "First or last slice": "第一張或最後一張切面",
   "MRI scans": "MRI 掃描",
-  "Measure: drag a ruler, Esc to put it away": "測量：拖曳出量尺，按 Esc 收起",
-  "Measuring: drag to draw a ruler": "測量中：拖曳以畫出量尺",
   "More or less contrast (or drag sideways)": "提高或降低對比（或左右拖曳）",
   "Move a zoomed slice (or drag with the right button)": "移動放大的切面（或用右鍵拖曳）",
   "Next or previous slice (also K, J, and the wheel)": "下一張或上一張切面（也可用 K、J 和滾輪）",
