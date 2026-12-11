@@ -6,6 +6,12 @@ A walk through everything Omari does, on real scans. Every picture here is the r
 
 The scans are public: the T1 head series and the functional run are the [datalad example DICOMs](https://github.com/datalad/example-dicom-structural) (public domain, PDDL), and the two single images in the study are test files from [pydicom](https://github.com/pydicom/pydicom-data).
 
+## On the desktop
+
+[![Omari on the Omarchy desktop, with a ruler across a brain tumor reading 46.9 mm](demo/desktop.png)](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)
+
+**[A one-minute recording](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)** of the whole desktop: Omari opens a head scan with a meningioma, scrolls to it, compares its values with the tissue around it, zooms in, and measures it in all three planes. The scan is patient 3 of [BTC_preop](https://openneuro.org/datasets/ds001226) on OpenNeuro (Aerts and Marinazzo, CC0), with the scanner's note cleared from its header. The rulers were placed by eye; this is a demonstration, not a reading.
+
 ## 1. Open a scan
 
 Start Omari from the launcher, or from a terminal with a scan to open:

@@ -8,6 +8,10 @@ Omari is for looking at scans, not for diagnosis.
 
 **[See the demo](docs/demo.md)**: every feature, step by step, on real scans.
 
+[![Omari on the Omarchy desktop, with a ruler across a brain tumor reading 46.9 mm](docs/demo/desktop.png)](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)
+
+**[Watch it on the desktop](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)** (one minute): finding a tumor in a head scan and measuring it in all three planes.
+
 ## What it opens
 
 - **NIfTI-1** volumes, `.nii` and `.nii.gz`, in either byte order. A time series or a diffusion set opens with every volume, and `[` and `]` step through them.
