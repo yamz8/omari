@@ -7,12 +7,17 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <algorithm>
+
+#include "planeview.h"
 #include "volume.h"
 
 class FilePicker;
 
-// The scan that is open and the view onto it: which plane, which slice, and
-// how its intensities map to gray. It never writes to the scan.
+// The scan that is open and the view onto it: one point in the scan that
+// the three planes are cut through, which plane is active, whether one plane
+// or all three are on screen, and how intensities map to gray. It never
+// writes to the scan.
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool loaded READ loaded NOTIFY scanChanged)
@@ -37,7 +42,19 @@ class Backend : public QObject {
     Q_PROPERTY(QString error READ error NOTIFY statusChanged)
     Q_PROPERTY(QString errorDetail READ errorDetail NOTIFY statusChanged)
 
-    // 0 is axial, 1 coronal, 2 sagittal.
+    // 0 shows the active plane alone, 1 the three planes in a grid. It
+    // outlives the scan, so a scan opened next shows the same way.
+    Q_PROPERTY(int layout READ layout WRITE setLayout NOTIFY layoutChanged)
+    // The three planes, axial, coronal and sagittal, each a PlaneView.
+    Q_PROPERTY(QList<QObject *> planes READ planes CONSTANT)
+    // The point the planes are cut through, a voxel of the scan.
+    Q_PROPERTY(int pointX READ pointX NOTIFY pointChanged)
+    Q_PROPERTY(int pointY READ pointY NOTIFY pointChanged)
+    Q_PROPERTY(int pointZ READ pointZ NOTIFY pointChanged)
+
+    // The active plane, which the keys act on: 0 is axial, 1 coronal, 2
+    // sagittal. The slice, picture and edges below are that plane's, as in
+    // backend.planes; the volume and the window are every plane's.
     Q_PROPERTY(int plane READ plane WRITE setPlane NOTIFY viewChanged)
     Q_PROPERTY(int slice READ slice WRITE setSlice NOTIFY viewChanged)
     Q_PROPERTY(int sliceCount READ sliceCount NOTIFY viewChanged)
@@ -75,21 +92,29 @@ public:
     QString error() const { return m_error; }
     QString errorDetail() const { return m_errorDetail; }
 
+    int layout() const { return m_layout; }
+    void setLayout(int layout);
+    QList<QObject *> planes() const { return {m_views[0], m_views[1], m_views[2]}; }
+    PlaneView *planeView(int plane) const { return m_views[std::clamp(plane, 0, 2)]; }
+    int pointX() const { return m_slice[2]; }
+    int pointY() const { return m_slice[1]; }
+    int pointZ() const { return m_slice[0]; }
+
     int plane() const { return m_plane; }
     void setPlane(int plane);
     int slice() const { return m_slice[m_plane]; }
     void setSlice(int slice);
-    int sliceCount() const;
+    int sliceCount() const { return active()->sliceCount(); }
     int volume() const { return m_time; }
     void setVolume(int volume);
-    QImage image() const { return m_image; }
-    double aspect() const;
+    QImage image() const { return active()->image(); }
+    double aspect() const { return active()->aspect(); }
     double windowWidth() const { return m_width; }
     double windowLevel() const { return m_level; }
-    QString leftEdge() const { return edge(0); }
-    QString rightEdge() const { return edge(1); }
-    QString topEdge() const { return edge(2); }
-    QString bottomEdge() const { return edge(3); }
+    QString leftEdge() const { return active()->leftEdge(); }
+    QString rightEdge() const { return active()->rightEdge(); }
+    QString topEdge() const { return active()->topEdge(); }
+    QString bottomEdge() const { return active()->bottomEdge(); }
 
     // Shows the open dialog, and opens what is picked.
     Q_INVOKABLE void chooseScan();
@@ -110,11 +135,22 @@ public:
     Q_INVOKABLE void sharpen(double factor);
     Q_INVOKABLE void resetWindow();
 
-    // What is under a point of the slice, given in its pixels: the voxel's
-    // place in the scan as x, y and z, and its value. Empty outside the slice.
-    Q_INVOKABLE QVariantMap probe(double column, double row) const;
-    // The distance in millimeters between two points of the slice, in its pixels.
-    Q_INVOKABLE double distance(double column1, double row1, double column2, double row2) const;
+    // Moves the shared point to the voxel under a point of a plane's slice,
+    // given in its pixels, so that the other two planes cut through it. A
+    // point off the slice takes the nearest voxel at its edge.
+    Q_INVOKABLE void pointAt(int plane, double column, double row);
+
+    // What is under a point of a plane's slice, given in its pixels: the
+    // voxel's place in the scan as x, y and z, and its value. Empty outside
+    // the slice. Without a plane, the active one.
+    Q_INVOKABLE QVariantMap probe(int plane, double column, double row) const;
+    Q_INVOKABLE QVariantMap probe(double column, double row) const { return probe(m_plane, column, row); }
+    // The distance in millimeters between two points of a plane's slice, in
+    // its pixels. Without a plane, the active one.
+    Q_INVOKABLE double distance(int plane, double column1, double row1, double column2, double row2) const;
+    Q_INVOKABLE double distance(double column1, double row1, double column2, double row2) const {
+        return distance(m_plane, column1, row1, column2, row2);
+    }
 
     // Asks where to save a picture of the slice as it shows, then saves it.
     Q_INVOKABLE void exportSlice();
@@ -127,12 +163,23 @@ signals:
     void scanChanged();
     void statusChanged();
     void viewChanged();
+    void layoutChanged();
+    void pointChanged();
     void saved(const QString &fileName);
 
 private:
+    friend class PlaneView;
     void finishLoading();
-    void render();
-    QString edge(int side) const;
+    PlaneView *active() const { return m_views[m_plane]; }
+    // Whether a pane shows the plane: all three do in the grid, only the
+    // active one alone.
+    bool shows(int plane) const { return m_layout == 1 || plane == m_plane; }
+    // What every plane shows has changed (the window, the volume, the scan):
+    // the shown ones are drawn again, the others once they are shown.
+    void invalidateAll();
+    // The shared point moved to slices `to`: the planes cut elsewhere are
+    // drawn again, and every crosshair follows.
+    void moveTo(const int to[3]);
 
     FilePicker *m_picker;
     std::shared_ptr<const Volume> m_volume;
@@ -145,11 +192,13 @@ private:
     bool m_loading = false;
     QString m_error;
     QString m_errorDetail;
+    int m_layout = 0;
     int m_plane = 0;
+    // The shared point, as the slice each plane shows: z, y and x.
     int m_slice[3] = {0, 0, 0};
     double m_width = 1;
     double m_level = 0.5;
-    QImage m_image;
+    PlaneView *m_views[3];
     // The newest open wins: an older one still reading is ignored when done.
     QFutureWatcher<LoadResult> *m_watcher = nullptr;
     QString m_loadingPath;

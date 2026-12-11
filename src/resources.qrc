@@ -1,6 +1,9 @@
 <RCC>
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
+        <file alias="PlanePane.qml">PlanePane.qml</file>
+        <file alias="ScanLines.qml">ScanLines.qml</file>
+        <file alias="ViewLines.qml">ViewLines.qml</file>
         <file alias="skill.md">skill.md</file>
         <file alias="omari.svg">../share/omari.svg</file>
         <file alias="i18n/ar.json">i18n/ar.json</file>

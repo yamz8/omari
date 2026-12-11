@@ -4,12 +4,18 @@
 #include <QPen>
 
 #include <algorithm>
+#include <cmath>
 
 SliceItem::SliceItem(QQuickItem *parent) : QQuickPaintedItem(parent) {
     connect(this, &SliceItem::rulerChanged, this, [this] { update(); });
+    connect(this, &SliceItem::crosshairChanged, this, [this] { update(); });
 }
 
 void SliceItem::setImage(const QImage &image) {
+    // The same picture again, as when only the active plane changes, needs
+    // no repainting.
+    if (image.cacheKey() == m_image.cacheKey())
+        return;
     m_image = image;
     emit imageChanged();
     update();
@@ -100,9 +106,40 @@ void SliceItem::paint(QPainter *painter) {
     // Zoomed far in, voxels show as the squares they are, not as a blur.
     painter->setRenderHint(QPainter::SmoothPixmapTransform, rect.width() / m_image.width() < 6);
     painter->drawImage(rect, m_image);
+    if (m_crosshairVisible)
+        paintCrosshair(painter, rect);
+    if (m_rulerVisible)
+        paintRuler(painter);
+}
 
-    if (!m_rulerVisible)
-        return;
+void SliceItem::paintCrosshair(QPainter *painter, const QRectF &rect) {
+    // Two thin lines across the slice, open around the point so that what
+    // is under it stays in sight. On whole pixels, so they stay crisp.
+    const QPointF at = fromImage(m_crosshair.x(), m_crosshair.y());
+    const double x = std::floor(at.x()) + 0.5, y = std::floor(at.y()) + 0.5;
+    const QRectF shown = rect.intersected(QRectF(0, 0, width(), height()));
+    const double gap = 10;
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, false);
+    QColor color = m_crosshairColor;
+    color.setAlphaF(0.8);
+    painter->setPen(QPen(color, 1));
+    if (y >= shown.top() && y <= shown.bottom()) {
+        if (x - gap > shown.left())
+            painter->drawLine(QPointF(shown.left(), y), QPointF(std::min(x - gap, shown.right()), y));
+        if (x + gap < shown.right())
+            painter->drawLine(QPointF(std::max(x + gap, shown.left()), y), QPointF(shown.right(), y));
+    }
+    if (x >= shown.left() && x <= shown.right()) {
+        if (y - gap > shown.top())
+            painter->drawLine(QPointF(x, shown.top()), QPointF(x, std::min(y - gap, shown.bottom())));
+        if (y + gap < shown.bottom())
+            painter->drawLine(QPointF(x, std::max(y + gap, shown.top())), QPointF(x, shown.bottom()));
+    }
+    painter->restore();
+}
+
+void SliceItem::paintRuler(QPainter *painter) {
     const QPointF a = fromImage(m_rulerStart.x(), m_rulerStart.y());
     const QPointF b = fromImage(m_rulerEnd.x(), m_rulerEnd.y());
     painter->setRenderHint(QPainter::Antialiasing);

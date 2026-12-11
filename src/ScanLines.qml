@@ -1,0 +1,68 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// What is open: the scan's name, its size in voxels and in millimeters, and
+// which series and volume of it are showing. On a corner plate of the single
+// view, and in the panel beside the three planes.
+ColumnLayout {
+    id: lines
+
+    // Text.AlignLeft or Text.AlignRight, by the corner the lines sit in.
+    // Mirroring flips it along with the corner.
+    property int alignment: Text.AlignLeft
+    // Put before each line's objectName, so the panel's lines and the
+    // plate's can be told apart.
+    property string prefix: ""
+    readonly property int elision: alignment === Text.AlignRight ? Text.ElideLeft : Text.ElideRight
+
+    spacing: 2
+
+    function number(value, decimals) {
+        return Number(value).toLocaleString(Qt.locale(translator.language), 'f', decimals)
+    }
+
+    Label {
+        objectName: lines.prefix + "name"
+        Layout.fillWidth: true
+        text: backend.description !== "" ? backend.description : backend.fileName
+        color: "#e0e0e0"
+        font.bold: true
+        horizontalAlignment: lines.alignment
+        elide: lines.elision
+    }
+    Label {
+        objectName: lines.prefix + "size"
+        Layout.fillWidth: true
+        text: qsTr("%1 × %2 × %3 voxels").arg(lines.number(backend.columns, 0)).arg(lines.number(backend.rows, 0)).arg(lines.number(backend.depth, 0))
+        color: "#a0a0a0"
+        horizontalAlignment: lines.alignment
+        elide: lines.elision
+    }
+    Label {
+        objectName: lines.prefix + "spacing"
+        Layout.fillWidth: true
+        text: qsTr("%1 × %2 × %3 mm").arg(lines.number(backend.spacingX, 2)).arg(lines.number(backend.spacingY, 2)).arg(lines.number(backend.spacingZ, 2))
+        color: "#a0a0a0"
+        horizontalAlignment: lines.alignment
+        elide: lines.elision
+    }
+    Label {
+        objectName: lines.prefix + "seriesLine"
+        Layout.fillWidth: true
+        visible: backend.series.length > 1
+        text: qsTr("Series %1 of %2 · S to choose").arg(lines.number(backend.seriesIndex + 1, 0)).arg(lines.number(backend.series.length, 0))
+        color: "#a0a0a0"
+        horizontalAlignment: lines.alignment
+        elide: lines.elision
+    }
+    Label {
+        objectName: lines.prefix + "volumeLine"
+        Layout.fillWidth: true
+        visible: backend.volumeCount > 1
+        text: qsTr("Volume %1 of %2 · [ ] to step").arg(lines.number(backend.volume + 1, 0)).arg(lines.number(backend.volumeCount, 0))
+        color: "#a0a0a0"
+        horizontalAlignment: lines.alignment
+        elide: lines.elision
+    }
+}

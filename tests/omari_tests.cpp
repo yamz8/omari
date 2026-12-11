@@ -1750,6 +1750,305 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+
+    void backendLinksThePlanesThroughOnePoint() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
+        Backend backend;
+        backend.openPath(dir.path() + "/scan.nii");
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(backend.planes().size(), 3);
+        PlaneView *axial = backend.planeView(0), *coronal = backend.planeView(1), *sagittal = backend.planeView(2);
+        auto point = [&] { return QList<int>({backend.pointX(), backend.pointY(), backend.pointZ()}); };
+        auto slices = [&] { return QList<int>({axial->slice(), coronal->slice(), sagittal->slice()}); };
+
+        // It opens in the middle of the 4 by 3 by 2 voxels; each plane shows
+        // the slice through the point, which is z, y and x.
+        QCOMPARE(point(), QList<int>({2, 1, 1}));
+        QCOMPARE(slices(), QList<int>({1, 1, 2}));
+        QCOMPARE(sagittal->sliceCount(), 4);
+        // The crosshair sits in the middle of the voxel: axial has x across
+        // and y down, coronal x across and the head up, sagittal y across.
+        QCOMPARE(axial->crosshair(), QPointF(2.5, 1.5));
+        QCOMPARE(coronal->crosshair(), QPointF(2.5, 0.5));
+        QCOMPARE(sagittal->crosshair(), QPointF(1.5, 0.5));
+
+        // A point picked in one plane moves the other two, never its own.
+        QSignalSpy moved(&backend, &Backend::pointChanged);
+        QSignalSpy followed(sagittal, &PlaneView::pointChanged);
+        backend.pointAt(0, 3.2, 0.7);
+        QCOMPARE(point(), QList<int>({3, 0, 1}));
+        QCOMPARE(slices(), QList<int>({1, 0, 3}));
+        QCOMPARE(axial->crosshair(), QPointF(3.5, 0.5));
+        QCOMPARE(moved.size(), 1);
+        QCOMPARE(followed.size(), 1);
+        // Anywhere in the same voxel changes nothing.
+        backend.pointAt(0, 3.9, 0.1);
+        QCOMPARE(moved.size(), 1);
+        backend.pointAt(1, 0.5, 1.5);
+        QCOMPARE(point(), QList<int>({0, 0, 0}));
+        QCOMPARE(coronal->slice(), 0);
+        backend.pointAt(2, 2.5, 0.5);
+        QCOMPARE(point(), QList<int>({0, 2, 1}));
+        QCOMPARE(sagittal->crosshair(), QPointF(2.5, 0.5));
+        QCOMPARE(coronal->crosshair(), QPointF(0.5, 0.5));
+
+        // A point off the slice takes the nearest voxel at its edge.
+        backend.pointAt(0, 99, -5);
+        QCOMPARE(point(), QList<int>({3, 0, 1}));
+        backend.pointAt(1, -1, 99);
+        QCOMPARE(point(), QList<int>({0, 0, 0}));
+        backend.pointAt(2, 99, -3);
+        QCOMPARE(point(), QList<int>({0, 2, 1}));
+
+        // The active plane's slice is the point's too.
+        backend.setPlane(1);
+        QCOMPARE(backend.slice(), 2);
+        backend.step(-1);
+        QCOMPARE(point(), QList<int>({0, 1, 1}));
+        QCOMPARE(axial->crosshair(), QPointF(0.5, 1.5));
+
+        // What is under a point, and how far apart two are, in a plane that
+        // isn't the active one.
+        const QVariantMap at = backend.probe(2, 1.5, 0.5);
+        QCOMPARE(QList<int>({at["x"].toInt(), at["y"].toInt(), at["z"].toInt()}), QList<int>({0, 1, 1}));
+        QVERIFY(backend.probe(2, 3, 0).isEmpty());
+        backend.setPlane(2);
+        QCOMPARE(backend.probe(1.5, 0.5), at);
+        backend.setPlane(1);
+        QCOMPARE(backend.distance(0, 0, 0, 0, 2), 4.0);
+        QCOMPARE(backend.distance(2, 0, 0, 0, 1), 3.0);
+        QCOMPARE(backend.distance(0, 0, 0, 1), 3.0);
+    }
+
+    void backendDrawsOnlyThePlanesThatShow() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
+        Backend backend;
+        QCOMPARE(backend.layout(), 0);
+        backend.openPath(dir.path() + "/scan.nii");
+        QTRY_VERIFY(backend.loaded());
+        PlaneView *axial = backend.planeView(0), *coronal = backend.planeView(1), *sagittal = backend.planeView(2);
+        QSignalSpy drawnAxial(axial, &PlaneView::imageChanged);
+        QSignalSpy drawnCoronal(coronal, &PlaneView::imageChanged);
+        QSignalSpy drawnSagittal(sagittal, &PlaneView::imageChanged);
+        auto drawn = [&] { return QList<int>({int(drawnAxial.size()), int(drawnCoronal.size()), int(drawnSagittal.size())}); };
+
+        // Alone, only the active plane is drawn.
+        QVERIFY(!axial->image().isNull());
+        QVERIFY(coronal->image().isNull());
+        QVERIFY(sagittal->image().isNull());
+        QCOMPARE(backend.image().cacheKey(), axial->image().cacheKey());
+        backend.brighten(0.1);
+        QCOMPARE(drawn(), QList<int>({1, 0, 0}));
+        // Pointing moves the hidden planes' slices without drawing them; a
+        // plane is drawn when it is turned to, and only if it has changed.
+        backend.pointAt(0, 0, 0);
+        QCOMPARE(drawn(), QList<int>({1, 0, 0}));
+        backend.setPlane(1);
+        QCOMPARE(drawn(), QList<int>({1, 1, 0}));
+        QCOMPARE(coronal->image().size(), QSize(4, 2));
+        backend.setPlane(0);
+        QCOMPARE(drawn(), QList<int>({1, 1, 0}));
+
+        // The grid draws what it lacks, and nothing twice.
+        QSignalSpy layout(&backend, &Backend::layoutChanged);
+        backend.setLayout(1);
+        QCOMPARE(backend.layout(), 1);
+        QCOMPARE(layout.size(), 1);
+        QCOMPARE(drawn(), QList<int>({1, 1, 1}));
+        QCOMPARE(sagittal->image().size(), QSize(3, 2));
+        // A plane's own slice draws that plane alone; the others only move
+        // their crosshair. Playing through stays one plane's work.
+        backend.step(-1);
+        QCOMPARE(drawn(), QList<int>({2, 1, 1}));
+        backend.advance();
+        QCOMPARE(drawn(), QList<int>({3, 1, 1}));
+        // Pointing in one plane draws the other two.
+        backend.pointAt(0, 3.5, 2.5);
+        QCOMPARE(drawn(), QList<int>({3, 2, 2}));
+        // Brightness, contrast and the volume change all three.
+        backend.sharpen(2);
+        QCOMPARE(drawn(), QList<int>({4, 3, 3}));
+        backend.resetWindow();
+        QCOMPARE(drawn(), QList<int>({5, 4, 4}));
+
+        // The layout outlives the scan, and the next one is drawn in all three.
+        QSignalSpy scanned(&backend, &Backend::scanChanged);
+        backend.openPath(dir.path() + "/scan.nii");
+        QTRY_COMPARE(scanned.size(), 1);
+        QCOMPARE(backend.layout(), 1);
+        QCOMPARE(drawn(), QList<int>({6, 5, 5}));
+        backend.setLayout(7);
+        QCOMPARE(backend.layout(), 1);
+        backend.setLayout(0);
+        QCOMPARE(layout.size(), 2);
+    }
+
+    void windowShowsThreeLinkedPlanes() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
+        FakePicker picker;
+        Backend backend(&picker);
+        backend.openPath(dir.path() + "/scan.nii");
+        QTRY_VERIFY(backend.loaded());
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QQuickItem *root = window->contentItem();
+
+        // V shows the three planes in place of the one, and back.
+        auto *single = item(root, "view");
+        QVERIFY(single && single->isVisible());
+        QVERIFY(!single->property("crosshairVisible").toBool());
+        QTest::keyClick(window, Qt::Key_V);
+        QCOMPARE(backend.layout(), 1);
+        QVERIFY(!single->isVisible());
+        QQuickItem *panes[3], *views[3];
+        for (int plane = 0; plane < 3; ++plane) {
+            panes[plane] = item(root, QString("pane%1").arg(plane));
+            views[plane] = item(root, QString("pane%1.view").arg(plane));
+            QVERIFY(panes[plane] && views[plane] && views[plane]->isVisible());
+            QVERIFY(views[plane]->property("crosshairVisible").toBool());
+        }
+        QVERIFY(item(root, "panel.name")->isVisible());
+        QCOMPARE(item(root, "panel.size")->property("text").toString(), QString("4 × 3 × 2 voxels"));
+        QCOMPARE(item(root, "pane2.label")->property("text").toString(), QString("Slice 3 of 4"));
+        // Axial top left, sagittal top right, coronal below.
+        QVERIFY(panes[2]->x() > panes[0]->x() && panes[2]->y() == panes[0]->y());
+        QVERIFY(panes[1]->y() > panes[0]->y() && panes[1]->x() == panes[0]->x());
+        QTest::keyClick(window, Qt::Key_V);
+        QCOMPARE(backend.layout(), 0);
+        QVERIFY(single->isVisible());
+        QVERIFY(!views[0]->isVisible());
+        QTest::keyClick(window, Qt::Key_V);
+
+        auto place = [&](int plane, double column, double row) {
+            QPointF at;
+            QMetaObject::invokeMethod(views[plane], "fromImage", Q_RETURN_ARG(QPointF, at), Q_ARG(double, column), Q_ARG(double, row));
+            return views[plane]->mapToScene(at).toPoint();
+        };
+        auto slices = [&] {
+            return QList<int>({backend.planeView(0)->slice(), backend.planeView(1)->slice(), backend.planeView(2)->slice()});
+        };
+
+        // A click in one pane makes it the active one and moves the other
+        // two to the place, and their crosshairs follow.
+        QCOMPARE(slices(), QList<int>({1, 1, 2}));
+        QTest::mouseMove(window, place(0, 3.5, 2.5));
+        QTest::mouseClick(window, Qt::LeftButton, {}, place(0, 3.5, 2.5));
+        QCOMPARE(slices(), QList<int>({1, 2, 3}));
+        QCOMPARE(backend.plane(), 0);
+        QVERIFY(panes[0]->property("active").toBool());
+        QCOMPARE(views[1]->property("crosshair").toPointF(), QPointF(3.5, 0.5));
+        QCOMPARE(views[2]->property("crosshair").toPointF(), QPointF(2.5, 0.5));
+        QCOMPARE(item(root, "panel.probe")->property("text").toString(), QString("Voxel 4, 3, 2 · Value 12"));
+        // A drag keeps pointing, in the pane it started in.
+        QTest::mouseMove(window, place(2, 0.5, 1.5));
+        QTest::mousePress(window, Qt::LeftButton, {}, place(2, 0.5, 1.5));
+        QCOMPARE(backend.plane(), 2);
+        QCOMPARE(slices(), QList<int>({0, 0, 3}));
+        QTest::mouseMove(window, place(2, 1.5, 0.5));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, place(2, 1.5, 0.5));
+        QCOMPARE(slices(), QList<int>({1, 1, 3}));
+
+        // The wheel over a pane walks that pane's slices.
+        auto wheel = [&](QPoint at, int delta) {
+            QWheelEvent event(at, window->mapToGlobal(at), QPoint(), QPoint(0, delta), Qt::NoButton, Qt::NoModifier,
+                              Qt::NoScrollPhase, false);
+            QGuiApplication::sendEvent(window, &event);
+        };
+        QTest::mouseMove(window, place(1, 2, 1));
+        QCOMPARE(backend.plane(), 1);
+        wheel(place(1, 2, 1), -120);
+        QCOMPARE(slices(), QList<int>({1, 0, 3}));
+        QCOMPARE(item(root, "pane1.label")->property("text").toString(), QString("Slice 1 of 3"));
+
+        // 1, 2 and 3 choose the active pane, which the keys act on.
+        QTest::keyClick(window, Qt::Key_3);
+        QVERIFY(panes[2]->property("active").toBool());
+        QVERIFY(!panes[1]->property("active").toBool());
+        QVERIFY(item(root, "pane2.outline")->isVisible());
+        QVERIFY(!item(root, "pane1.outline")->isVisible());
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(slices(), QList<int>({1, 0, 2}));
+        QTest::keyClick(window, Qt::Key_1);
+        QVERIFY(panes[0]->property("active").toBool());
+        QTest::keyClick(window, Qt::Key_Plus);
+        QCOMPARE(views[0]->property("zoom").toDouble(), 1.25);
+        QCOMPARE(views[2]->property("zoom").toDouble(), 1.0);
+        QCOMPARE(item(root, "panel.zoom")->property("text").toString(), QString("Zoom 125%"));
+        QTest::keyClick(window, Qt::Key_0);
+
+        // Shift and a drag change brightness and contrast, and point nowhere.
+        const double width = backend.windowWidth();
+        QTest::mouseMove(window, place(0, 1, 1));
+        QTest::mousePress(window, Qt::LeftButton, Qt::ShiftModifier, place(0, 1, 1));
+        QTest::mouseMove(window, place(0, 1, 1) + QPoint(40, 0));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::ShiftModifier, place(0, 1, 1) + QPoint(40, 0));
+        QVERIFY(backend.windowWidth() < width);
+        QCOMPARE(slices(), QList<int>({1, 0, 2}));
+        QTest::keyClick(window, Qt::Key_R);
+
+        // X hides the crosshair and shows it again.
+        QTest::keyClick(window, Qt::Key_X);
+        for (auto *view : views)
+            QVERIFY(!view->property("crosshairVisible").toBool());
+        QTest::keyClick(window, Qt::Key_X);
+        QVERIFY(views[1]->property("crosshairVisible").toBool());
+
+        // Measuring, a drag draws the ruler in the pane it starts in and
+        // points nowhere; the ruler shows on that plane only.
+        QTest::keyClick(window, Qt::Key_M);
+        QVERIFY(item(root, "panel.measuring")->isVisible());
+        QTest::mouseMove(window, place(1, 0.5, 0.5));
+        QTest::mousePress(window, Qt::LeftButton, {}, place(1, 0.5, 0.5));
+        QTest::mouseMove(window, place(1, 2, 1));
+        QTest::mouseMove(window, place(1, 3.5, 1.5));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, place(1, 3.5, 1.5));
+        QCOMPARE(slices(), QList<int>({1, 0, 2}));
+        QVERIFY(views[1]->property("rulerVisible").toBool());
+        QVERIFY(!views[0]->property("rulerVisible").toBool());
+        QVERIFY(!views[2]->property("rulerVisible").toBool());
+        // Three voxels of 1 mm across and one of 3 mm down.
+        const double length = views[1]->property("rulerLabel").toString().chopped(3).toDouble();
+        QVERIFY2(std::abs(length - std::hypot(3.0, 3.0)) < 0.2, qPrintable(views[1]->property("rulerLabel").toString()));
+        // It belongs to its slice: pointing elsewhere in another pane hides it.
+        QTest::keyClick(window, Qt::Key_M);
+        QTest::mouseMove(window, place(0, 0.5, 1.5));
+        QTest::mouseClick(window, Qt::LeftButton, {}, place(0, 0.5, 1.5));
+        QCOMPARE(slices(), QList<int>({1, 1, 0}));
+        QVERIFY(!views[1]->property("rulerVisible").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+
+        // The three planes stay for the next scan.
+        QSignalSpy scanned(&backend, &Backend::scanChanged);
+        emit picker.openSelected(QUrl::fromLocalFile(dir.path() + "/scan.nii"));
+        QTRY_COMPARE(scanned.size(), 1);
+        QCOMPARE(backend.layout(), 1);
+        QVERIFY(views[0]->isVisible());
+        QVERIFY(!single->isVisible());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
 };
 
 QTEST_MAIN(OmariTests)

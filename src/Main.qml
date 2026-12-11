@@ -36,9 +36,22 @@ ApplicationWindow {
     property var probed: ({})
     // What was just saved, shown for a few seconds.
     property string notice: ""
-    // A plane's slices are its own, so each starts fitted to the window.
-    readonly property int plane: backend.plane
-    onPlaneChanged: view.resetZoom()
+    // Whether the three planes draw the crosshair through the shared point.
+    property bool crosshair: true
+    // The pane the keys act on: the single one, or the active plane's in the
+    // grid.
+    readonly property PlanePane activePane: backend.layout === 1 && panes.count === 3 ? panes.itemAt(backend.plane) as PlanePane : single
+    // What the ruler says, in the patient's millimeters.
+    readonly property string rulerLabel: qsTr("%1 mm").arg(win.number(backend.distance(win.rulerPlane, win.rulerStart.x, win.rulerStart.y, win.rulerEnd.x, win.rulerEnd.y), 1))
+
+    // A ruler drawn in a pane belongs to that plane and its slice.
+    function rule(plane, start, end) {
+        win.rulerPlane = plane
+        win.rulerSlice = backend.planes[plane].slice
+        win.rulerStart = start
+        win.rulerEnd = end
+        win.ruled = true
+    }
 
     // A series' name: its description, or its number when it has none.
     function seriesName(series) {
@@ -74,7 +87,9 @@ ApplicationWindow {
             win.playing = false
             win.ruled = false
             win.probed = ({})
-            view.resetZoom()
+            single.resetZoom()
+            for (let i = 0; i < panes.count; ++i)
+                (panes.itemAt(i) as PlanePane).resetZoom()
         }
         function onSaved(fileName) {
             win.notice = qsTr("Saved %1").arg(fileName)
@@ -118,15 +133,17 @@ ApplicationWindow {
     Shortcut { sequence: "C"; enabled: win.viewing; onActivated: backend.sharpen(1.1) }
     Shortcut { sequence: "Shift+C"; enabled: win.viewing; onActivated: backend.sharpen(1 / 1.1) }
     Shortcut { sequence: "R"; enabled: win.viewing; onActivated: backend.resetWindow() }
-    Shortcut { sequence: "+"; enabled: win.viewing; onActivated: view.zoomBy(1.25, view.width / 2, view.height / 2) }
+    Shortcut { sequence: "+"; enabled: win.viewing; onActivated: win.activePane.zoomBy(1.25) }
     // The same key without Shift, on most layouts.
-    Shortcut { sequence: "="; enabled: win.viewing; onActivated: view.zoomBy(1.25, view.width / 2, view.height / 2) }
-    Shortcut { sequence: "-"; enabled: win.viewing; onActivated: view.zoomBy(0.8, view.width / 2, view.height / 2) }
-    Shortcut { sequence: "0"; enabled: win.viewing; onActivated: view.resetZoom() }
-    Shortcut { sequence: "Shift+Left"; enabled: win.viewing; onActivated: view.panBy(60, 0) }
-    Shortcut { sequence: "Shift+Right"; enabled: win.viewing; onActivated: view.panBy(-60, 0) }
-    Shortcut { sequence: "Shift+Up"; enabled: win.viewing; onActivated: view.panBy(0, 60) }
-    Shortcut { sequence: "Shift+Down"; enabled: win.viewing; onActivated: view.panBy(0, -60) }
+    Shortcut { sequence: "="; enabled: win.viewing; onActivated: win.activePane.zoomBy(1.25) }
+    Shortcut { sequence: "-"; enabled: win.viewing; onActivated: win.activePane.zoomBy(0.8) }
+    Shortcut { sequence: "0"; enabled: win.viewing; onActivated: win.activePane.resetZoom() }
+    Shortcut { sequence: "Shift+Left"; enabled: win.viewing; onActivated: win.activePane.panBy(60, 0) }
+    Shortcut { sequence: "Shift+Right"; enabled: win.viewing; onActivated: win.activePane.panBy(-60, 0) }
+    Shortcut { sequence: "Shift+Up"; enabled: win.viewing; onActivated: win.activePane.panBy(0, 60) }
+    Shortcut { sequence: "Shift+Down"; enabled: win.viewing; onActivated: win.activePane.panBy(0, -60) }
+    Shortcut { sequence: "V"; enabled: win.viewing; onActivated: backend.layout = backend.layout === 1 ? 0 : 1 }
+    Shortcut { sequence: "X"; enabled: win.viewing && backend.layout === 1; onActivated: win.crosshair = !win.crosshair }
     Shortcut { sequence: "["; enabled: win.viewing && backend.volumeCount > 1; onActivated: backend.volume = backend.volume - 1 }
     Shortcut { sequence: "]"; enabled: win.viewing && backend.volumeCount > 1; onActivated: backend.volume = backend.volume + 1 }
     Shortcut { sequence: "M"; enabled: win.viewing; onActivated: win.measuring = !win.measuring }
@@ -163,213 +180,167 @@ ApplicationWindow {
                     onDropped: drop => { if (drop.hasUrls) backend.open(drop.urls[0]) }
                 }
 
-                // Which side of the patient is where is a fact about the
-                // picture, so this part never mirrors.
-                Item {
+                // The active plane alone, or the three planes in a grid,
+                // as backend.layout says.
+                StackLayout {
                     anchors.fill: parent
                     visible: backend.loaded
-                    LayoutMirroring.enabled: false
-                    LayoutMirroring.childrenInherit: true
+                    currentIndex: backend.layout
 
-                    SliceView {
-                        id: view
-                        objectName: "view"
-                        anchors.fill: parent
-                        anchors.margins: 36
-                        image: backend.image
-                        aspect: backend.aspect
-                        rulerVisible: win.ruled && win.rulerPlane === backend.plane && win.rulerSlice === backend.slice
-                        rulerStart: win.rulerStart
-                        rulerEnd: win.rulerEnd
-                        rulerColor: theme.accent
-                        rulerLabel: qsTr("%1 mm").arg(win.number(backend.distance(win.rulerStart.x, win.rulerStart.y, win.rulerEnd.x, win.rulerEnd.y), 1))
-                    }
-
-                    Label { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; anchors.margins: 8; text: backend.leftEdge; color: "#d0d0d0"; font.bold: true; padding: 4; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
-                    Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; anchors.margins: 8; text: backend.rightEdge; color: "#d0d0d0"; font.bold: true; padding: 4; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
-                    Label { anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter; anchors.margins: 6; text: backend.topEdge; color: "#d0d0d0"; font.bold: true; padding: 4; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
-                    Label { anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter; anchors.margins: 6; text: backend.bottomEdge; color: "#d0d0d0"; font.bold: true; padding: 4; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
-
-                    // The wheel walks the slices, or zooms with Ctrl held. A
-                    // drag changes how the intensities show, up for brighter
-                    // and right for more contrast, as radiology viewers do;
-                    // while measuring it draws the ruler. The right or middle
-                    // button moves a zoomed slice about.
-                    MouseArea {
-                        id: pointer
-                        objectName: "pointer"
-                        anchors.fill: view
-                        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-                        hoverEnabled: true
-                        cursorShape: win.measuring ? Qt.CrossCursor : Qt.ArrowCursor
-                        property point last
-                        property bool drawing: false
-
-                        function look(mouse) {
-                            const at = view.toImage(mouse.x, mouse.y)
-                            win.probed = backend.probe(at.x, at.y)
+                    // StackLayout sizes its pages and ignores their margins,
+                    // so each page is a plain Item.
+                    Item {
+                        PlanePane {
+                            id: single
+                            anchors.fill: parent
+                            planeView: backend.planes[backend.plane]
+                            title: win.planes[backend.plane]
+                            measuring: win.measuring
+                            rulerVisible: win.ruled && win.rulerPlane === single.plane && win.rulerSlice === backend.slice
+                            rulerStart: win.rulerStart
+                            rulerEnd: win.rulerEnd
+                            rulerLabel: win.rulerLabel
+                            onRuling: (start, end) => win.rule(single.plane, start, end)
+                            onProbed: voxel => win.probed = voxel
                         }
-                        onPressed: mouse => {
-                            last = Qt.point(mouse.x, mouse.y)
-                            drawing = win.measuring && mouse.button === Qt.LeftButton
-                            if (drawing) {
-                                win.rulerStart = view.toImage(mouse.x, mouse.y)
-                                win.rulerEnd = win.rulerStart
-                                win.rulerPlane = backend.plane
-                                win.rulerSlice = backend.slice
-                                win.ruled = true
+
+                        // What is open, in a corner of the picture, on a dark
+                        // plate so it reads over a zoomed slice. The alignment
+                        // is written out so that mirroring flips it with the
+                        // corner.
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.margins: 8
+                            width: Math.min(parent.width / 2 - 40, about.implicitWidth + 16)
+                            height: about.implicitHeight + 12
+                            radius: Math.min(4, theme.radius)
+                            color: "#b0000000"
+
+                            ScanLines {
+                                id: about
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                anchors.topMargin: 6
+                                anchors.bottomMargin: 6
+                                alignment: Text.AlignLeft
                             }
                         }
-                        onPositionChanged: mouse => {
-                            look(mouse)
-                            if (!pressed)
-                                return
-                            if (drawing) {
-                                win.rulerEnd = view.toImage(mouse.x, mouse.y)
-                            } else if (pressedButtons & Qt.LeftButton) {
-                                backend.brighten((last.y - mouse.y) / 400)
-                                backend.sharpen(Math.pow(2, (mouse.x - last.x) / 200))
-                            } else {
-                                view.panBy(mouse.x - last.x, mouse.y - last.y)
+
+                        // How it is shown, and what is under the pointer, in
+                        // the opposite corner.
+                        Rectangle {
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 8
+                            width: Math.min(parent.width / 2 - 40, showing.implicitWidth + 16)
+                            height: showing.implicitHeight + 12
+                            radius: Math.min(4, theme.radius)
+                            color: "#b0000000"
+
+                            ViewLines {
+                                id: showing
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                anchors.topMargin: 6
+                                anchors.bottomMargin: 6
+                                alignment: Text.AlignRight
+                                zoom: single.zoom
+                                probed: win.probed
+                                measuring: win.measuring
                             }
-                            last = Qt.point(mouse.x, mouse.y)
-                        }
-                        onReleased: drawing = false
-                        onExited: win.probed = ({})
-                        onWheel: wheel => {
-                            if (wheel.modifiers & Qt.ControlModifier)
-                                view.zoomBy(wheel.angleDelta.y > 0 ? 1.25 : 0.8, wheel.x, wheel.y)
-                            else
-                                backend.step(wheel.angleDelta.y > 0 ? 1 : -1)
-                            look(wheel)
                         }
                     }
-                }
 
-                // What is open, in a corner of the picture, on a dark plate so it
-                // reads over a zoomed slice. The alignment is
-                // written out so that mirroring flips it with the corner.
-                Rectangle {
-                    visible: backend.loaded
-                    anchors.left: parent.left
-                    anchors.top: parent.top
-                    anchors.margins: 8
-                    width: Math.min(parent.width / 2 - 40, about.implicitWidth + 16)
-                    height: about.implicitHeight + 12
-                    radius: Math.min(4, theme.radius)
-                    color: "#b0000000"
+                    // The three planes, linked through one point: axial top
+                    // left, sagittal top right, coronal below it, and what
+                    // the plates say in the fourth cell, so that the pictures
+                    // stay uncovered. Where each plane sits is part of how it
+                    // is read, so the grid never mirrors; the panel does.
+                    Item {
+                        id: grid
+                        LayoutMirroring.enabled: false
+                        LayoutMirroring.childrenInherit: true
+                        readonly property real gap: 2
+                        readonly property real cellWidth: (width - gap) / 2
+                        readonly property real cellHeight: (height - gap) / 2
 
-                    ColumnLayout {
-                    id: about
-                    anchors.fill: parent
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 8
-                    anchors.topMargin: 6
-                    anchors.bottomMargin: 6
-                    spacing: 2
+                        Rectangle { x: grid.cellWidth; width: grid.gap; height: grid.height; color: "#2a2a2a" }
+                        Rectangle { y: grid.cellHeight; width: grid.width; height: grid.gap; color: "#2a2a2a" }
 
-                    Label {
-                        objectName: "name"
-                        Layout.fillWidth: true
-                        text: backend.description !== "" ? backend.description : backend.fileName
-                        color: "#e0e0e0"
-                        font.bold: true
-                        horizontalAlignment: Text.AlignLeft
-                        elide: Text.ElideRight
-                    }
-                    Label {
-                        objectName: "size"
-                        Layout.fillWidth: true
-                        text: qsTr("%1 × %2 × %3 voxels").arg(win.number(backend.columns, 0)).arg(win.number(backend.rows, 0)).arg(win.number(backend.depth, 0))
-                        color: "#a0a0a0"
-                        horizontalAlignment: Text.AlignLeft
-                        elide: Text.ElideRight
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("%1 × %2 × %3 mm").arg(win.number(backend.spacingX, 2)).arg(win.number(backend.spacingY, 2)).arg(win.number(backend.spacingZ, 2))
-                        color: "#a0a0a0"
-                        horizontalAlignment: Text.AlignLeft
-                        elide: Text.ElideRight
-                    }
-                    Label {
-                        objectName: "seriesLine"
-                        Layout.fillWidth: true
-                        visible: backend.series.length > 1
-                        text: qsTr("Series %1 of %2 · S to choose").arg(win.number(backend.seriesIndex + 1, 0)).arg(win.number(backend.series.length, 0))
-                        color: "#a0a0a0"
-                        horizontalAlignment: Text.AlignLeft
-                        elide: Text.ElideRight
-                    }
-                    Label {
-                        objectName: "volumeLine"
-                        Layout.fillWidth: true
-                        visible: backend.volumeCount > 1
-                        text: qsTr("Volume %1 of %2 · [ ] to step").arg(win.number(backend.volume + 1, 0)).arg(win.number(backend.volumeCount, 0))
-                        color: "#a0a0a0"
-                        horizontalAlignment: Text.AlignLeft
-                        elide: Text.ElideRight
-                    }
-                }
-                }
+                        // Indexed by plane, so that itemAt(backend.plane) is
+                        // the active pane.
+                        Repeater {
+                            id: panes
+                            model: 3
+                            delegate: PlanePane {
+                                required property int index
+                                objectName: "pane" + index
+                                prefix: "pane" + index + "."
+                                x: index === 2 ? grid.cellWidth + grid.gap : 0
+                                y: index === 1 ? grid.cellHeight + grid.gap : 0
+                                width: grid.cellWidth
+                                height: grid.cellHeight
+                                margin: 28
+                                planeView: backend.planes[index]
+                                title: win.planes[index]
+                                linked: true
+                                active: backend.plane === index
+                                crosshairShown: win.crosshair
+                                measuring: win.measuring
+                                rulerVisible: win.ruled && win.rulerPlane === index && win.rulerSlice === planeView.slice
+                                rulerStart: win.rulerStart
+                                rulerEnd: win.rulerEnd
+                                rulerLabel: win.rulerLabel
+                                onRuling: (start, end) => win.rule(index, start, end)
+                                onProbed: voxel => win.probed = voxel
+                            }
+                        }
 
-                // How it is shown, and what is under the pointer, in the
-                // opposite corner.
-                Rectangle {
-                    visible: backend.loaded
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.margins: 8
-                    width: Math.min(parent.width / 2 - 40, showing.implicitWidth + 16)
-                    height: showing.implicitHeight + 12
-                    radius: Math.min(4, theme.radius)
-                    color: "#b0000000"
+                        // What is open and how it shows, as a quiet panel
+                        // that reads in the language's direction.
+                        Item {
+                            objectName: "panel"
+                            x: grid.cellWidth + grid.gap
+                            y: grid.cellHeight + grid.gap
+                            width: grid.cellWidth
+                            height: grid.cellHeight
+                            clip: true
+                            LayoutMirroring.enabled: win.rightToLeft
+                            LayoutMirroring.childrenInherit: true
 
-                    ColumnLayout {
-                    id: showing
-                    anchors.fill: parent
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 8
-                    anchors.topMargin: 6
-                    anchors.bottomMargin: 6
-                    spacing: 2
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 24
+                                spacing: 14
 
-                    Label {
-                        objectName: "window"
-                        Layout.fillWidth: true
-                        text: qsTr("Window %1 · Level %2").arg(win.number(backend.windowWidth, 0)).arg(win.number(backend.windowLevel, 0))
-                        color: "#a0a0a0"
-                        horizontalAlignment: Text.AlignRight
-                        elide: Text.ElideLeft
+                                ScanLines {
+                                    Layout.fillWidth: true
+                                    prefix: "panel."
+                                    alignment: Text.AlignLeft
+                                }
+                                ViewLines {
+                                    Layout.fillWidth: true
+                                    prefix: "panel."
+                                    alignment: Text.AlignLeft
+                                    zoom: win.activePane.zoom
+                                    probed: win.probed
+                                    measuring: win.measuring
+                                }
+                                Item { Layout.fillHeight: true }
+                                Label {
+                                    objectName: "panel.hint"
+                                    Layout.fillWidth: true
+                                    text: qsTr("Click to move the crosshair, Shift and drag for brightness and contrast")
+                                    color: "#808080"
+                                    horizontalAlignment: Text.AlignLeft
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                        }
                     }
-                    Label {
-                        objectName: "zoom"
-                        Layout.fillWidth: true
-                        visible: view.zoom > 1
-                        text: qsTr("Zoom %1%").arg(win.number(view.zoom * 100, 0))
-                        color: "#a0a0a0"
-                        horizontalAlignment: Text.AlignRight
-                    }
-                    Label {
-                        objectName: "probe"
-                        Layout.fillWidth: true
-                        visible: win.probed.value !== undefined
-                        text: visible ? qsTr("Voxel %1, %2, %3 · Value %4").arg(win.number(win.probed.x + 1, 0)).arg(win.number(win.probed.y + 1, 0)).arg(win.number(win.probed.z + 1, 0)).arg(win.number(win.probed.value, Number.isInteger(win.probed.value) ? 0 : 2)) : ""
-                        color: "#e0e0e0"
-                        horizontalAlignment: Text.AlignRight
-                        elide: Text.ElideLeft
-                    }
-                    Label {
-                        objectName: "measuring"
-                        Layout.fillWidth: true
-                        visible: win.measuring
-                        text: qsTr("Measuring: drag to draw a ruler")
-                        color: theme.accent
-                        font.bold: true
-                        horizontalAlignment: Text.AlignRight
-                        elide: Text.ElideLeft
-                    }
-                }
                 }
 
                 // Nothing open yet: say how to open something.
@@ -537,6 +508,8 @@ ApplicationWindow {
                     { keys: "S", action: qsTr("Choose another series") },
                     { keys: "1  2  3", action: qsTr("Axial, coronal, sagittal") },
                     { keys: "Tab", action: qsTr("Next plane") },
+                    { keys: "V", action: qsTr("One plane, or all three linked by a crosshair") },
+                    { keys: "X", action: qsTr("Hide or show the crosshair") },
                     { keys: "↑  ↓", action: qsTr("Next or previous slice (also K, J, and the wheel)") },
                     { keys: "PgUp  PgDn", action: qsTr("Ten slices at a time") },
                     { keys: "Home  End", action: qsTr("First or last slice") },

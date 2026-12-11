@@ -11,6 +11,8 @@
 #include "filepicker.h"
 
 Backend::Backend(FilePicker *picker, QObject *parent) : QObject(parent), m_picker(picker) {
+    for (int plane = 0; plane < 3; ++plane)
+        m_views[plane] = new PlaneView(plane, this);
     if (!m_picker)
         return;
     connect(m_picker, &FilePicker::openSelected, this, &Backend::open);
@@ -96,22 +98,16 @@ void Backend::finishLoading() {
         m_slice[2] = m_volume->nx / 2;
         m_width = m_volume->high - m_volume->low;
         m_level = (m_volume->high + m_volume->low) / 2.0;
-        render();
+        invalidateAll();
+        for (PlaneView *view : m_views) {
+            emit view->scanChanged();
+            emit view->pointChanged();
+        }
         emit scanChanged();
+        emit pointChanged();
         emit viewChanged();
     }
     emit statusChanged();
-}
-
-int Backend::sliceCount() const {
-    return m_volume ? scan::sliceCount(*m_volume, m_plane) : 0;
-}
-
-double Backend::aspect() const {
-    if (!m_volume)
-        return 1;
-    const QSizeF mm = scan::pixelSize(*m_volume, m_plane);
-    return (m_image.width() * mm.width()) / (m_image.height() * mm.height());
 }
 
 void Backend::setVolume(int volume) {
@@ -121,26 +117,52 @@ void Backend::setVolume(int volume) {
     if (volume == m_time)
         return;
     m_time = volume;
-    render();
+    invalidateAll();
     emit viewChanged();
 }
 
-QVariantMap Backend::probe(double column, double row) const {
-    if (!m_volume || column < 0 || row < 0 || column >= m_image.width() || row >= m_image.height())
+QVariantMap Backend::probe(int plane, double column, double row) const {
+    const PlaneView *view = planeView(plane);
+    if (!m_volume || !view->contains(column, row))
         return {};
-    const Volume &v = *m_volume;
-    const int u = int(column), w = int(row), at = m_slice[m_plane];
-    const int x = m_plane == 2 ? at : u;
-    const int y = m_plane == 0 ? w : m_plane == 1 ? at : u;
-    const int z = m_plane == 0 ? at : v.nz - 1 - w;
-    return {{"x", x}, {"y", y}, {"z", z}, {"value", v.at(x, y, z, m_time)}};
+    const auto [x, y, z] = view->voxelAt(column, row);
+    return {{"x", x}, {"y", y}, {"z", z}, {"value", m_volume->at(x, y, z, m_time)}};
 }
 
-double Backend::distance(double column1, double row1, double column2, double row2) const {
+double Backend::distance(int plane, double column1, double row1, double column2, double row2) const {
     if (!m_volume)
         return 0;
-    const QSizeF mm = scan::pixelSize(*m_volume, m_plane);
+    const QSizeF mm = planeView(plane)->pixelSize();
     return std::hypot((column2 - column1) * mm.width(), (row2 - row1) * mm.height());
+}
+
+void Backend::pointAt(int plane, double column, double row) {
+    if (!m_volume)
+        return;
+    const auto [x, y, z] = planeView(plane)->voxelAt(column, row);
+    const int to[3] = {z, y, x};
+    moveTo(to);
+}
+
+void Backend::moveTo(const int to[3]) {
+    const int before = slice();
+    bool moved = false;
+    for (int plane = 0; plane < 3; ++plane) {
+        if (to[plane] == m_slice[plane])
+            continue;
+        m_slice[plane] = to[plane];
+        moved = true;
+        // Only a plane whose own slice moved is drawn again; the others
+        // only move their crosshair, which costs nothing.
+        m_views[plane]->invalidate();
+    }
+    if (!moved)
+        return;
+    for (PlaneView *view : m_views)
+        emit view->pointChanged();
+    emit pointChanged();
+    if (slice() != before)
+        emit viewChanged();
 }
 
 QString Backend::suggestedName() const {
@@ -164,7 +186,7 @@ void Backend::exportSlice() {
 bool Backend::saveSlice(const QString &path) {
     if (!m_volume)
         return false;
-    const bool written = scan::savePng(scan::squarePixels(*m_volume, m_plane, m_image), path);
+    const bool written = scan::savePng(scan::squarePixels(*m_volume, m_plane, image()), path);
     m_error = written ? QString() : "save";
     m_errorDetail = written ? QString() : QFileInfo(path).fileName();
     emit statusChanged();
@@ -173,13 +195,14 @@ bool Backend::saveSlice(const QString &path) {
     return written;
 }
 
-QString Backend::edge(int side) const {
-    if (!m_volume || !m_volume->oriented)
-        return {};
-    // Radiological convention: the patient's right is on the left of the
-    // screen, as if facing them or looking up from their feet.
-    static const char *edges[3][4] = {{"R", "L", "A", "P"}, {"R", "L", "S", "I"}, {"A", "P", "S", "I"}};
-    return QString::fromLatin1(edges[m_plane][side]);
+void Backend::setLayout(int layout) {
+    layout = std::clamp(layout, 0, 1);
+    if (layout == m_layout)
+        return;
+    m_layout = layout;
+    for (PlaneView *view : m_views)
+        view->refresh();
+    emit layoutChanged();
 }
 
 void Backend::setPlane(int plane) {
@@ -187,19 +210,16 @@ void Backend::setPlane(int plane) {
     if (!m_volume || plane == m_plane)
         return;
     m_plane = plane;
-    render();
+    active()->refresh();
     emit viewChanged();
 }
 
 void Backend::setSlice(int slice) {
     if (!m_volume)
         return;
-    slice = std::clamp(slice, 0, sliceCount() - 1);
-    if (slice == m_slice[m_plane])
-        return;
-    m_slice[m_plane] = slice;
-    render();
-    emit viewChanged();
+    int to[3] = {m_slice[0], m_slice[1], m_slice[2]};
+    to[m_plane] = std::clamp(slice, 0, sliceCount() - 1);
+    moveTo(to);
 }
 
 void Backend::step(int slices) {
@@ -215,7 +235,7 @@ void Backend::brighten(double fraction) {
     if (!m_volume)
         return;
     m_level -= fraction * m_width;
-    render();
+    invalidateAll();
     emit viewChanged();
 }
 
@@ -226,7 +246,7 @@ void Backend::sharpen(double factor) {
     // of its range, never wider than four times it.
     const double range = double(m_volume->max) - m_volume->min;
     m_width = std::clamp(m_width / factor, range / 1000, range * 4);
-    render();
+    invalidateAll();
     emit viewChanged();
 }
 
@@ -235,10 +255,11 @@ void Backend::resetWindow() {
         return;
     m_width = m_volume->high - m_volume->low;
     m_level = (m_volume->high + m_volume->low) / 2.0;
-    render();
+    invalidateAll();
     emit viewChanged();
 }
 
-void Backend::render() {
-    m_image = scan::renderSlice(*m_volume, m_plane, m_slice[m_plane], m_time, m_level, m_width);
+void Backend::invalidateAll() {
+    for (PlaneView *view : m_views)
+        view->invalidate();
 }
