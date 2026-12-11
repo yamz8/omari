@@ -75,13 +75,18 @@ struct Volume {
     QString description;
     QString modality;
     // Where the centre of voxel (0, 0, 0) of this grid lies in the patient, in
-    // millimeters along left, posterior and superior (DICOM's axes). Each
-    // axis of the grid is taken to run straight along its patient axis: an
-    // oblique scan is a few degrees off, which is too little to matter for
-    // where a point falls and is ignored on purpose. False when the file
-    // doesn't say where the scan lies.
+    // millimeters along left, posterior and superior (DICOM's axes). False
+    // when the file doesn't say where the scan lies.
     double origin[3] = {0, 0, 0};
     bool located = false;
+    // The way each axis of the grid truly runs in the patient, as a unit
+    // vector along left, posterior and superior: axes[v] for voxel axis v.
+    // The grid is shown as if each ran straight along its patient axis, but
+    // an oblique scan is a few degrees off, often 10 or more for a slab
+    // tilted along the brain; two scans tilted differently line up only when
+    // this is followed, as resample does. Without an orientation, the
+    // patient's own axes.
+    double axes[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     // What the file says about the patient, the study and the acquisition.
     QList<Detail> details;
 
@@ -162,9 +167,19 @@ double distance(const Volume &volume, int plane, QPointF a, QPointF b);
 // The angle at the vertex, in degrees from 0 to 180, as it lies in the patient.
 double angle(const Volume &volume, int plane, QPointF a, QPointF vertex, QPointF b);
 // One volume of `moving` (its volume `time`) sampled onto the grid of `fixed`,
-// through where each lies in the patient, so the two can be shown together.
-// Two scans that don't both say where they lie are lined up by their centres.
-std::shared_ptr<const Volume> resample(const Volume &moving, const Volume &fixed, int time = 0);
+// through where each lies in the patient, turned as each truly is, so the two
+// can be shown together. Two scans that don't both say where they lie are
+// lined up by their centres. `covered`, when given, is set to how many voxels
+// of `fixed` fall inside `moving`: none when the two lie apart.
+std::shared_ptr<const Volume> resample(const Volume &moving, const Volume &fixed, int time = 0,
+                                       qsizetype *covered = nullptr);
+// A slice of `base` as renderSlice draws it, with the same slice of `top`
+// (on the same grid, its first volume) drawn over it, `opacity` from 0 to 1
+// strong, through top's own window. In colour, top runs from black through
+// red and yellow to white, and is see-through wherever its value is at or
+// below its window's low end; in gray the two are mixed everywhere.
+QImage overlay(const QImage &base, const Volume &top, int plane, int slice, double level, double width, double opacity,
+               bool colored);
 
 LoadResult loadNifti(const QByteArray &file);
 LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId);

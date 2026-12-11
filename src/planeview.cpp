@@ -84,14 +84,36 @@ QString PlaneView::edge(int side) const {
 
 void PlaneView::invalidate() {
     m_stale = true;
+    m_secondStale = true;
     refresh();
 }
 
 void PlaneView::refresh() {
-    if (!m_stale || !m_backend->m_volume || !m_backend->shows(m_plane))
-        return;
     const Backend &b = *m_backend;
-    m_image = scan::renderSlice(*b.m_volume, m_plane, b.m_slice[m_plane], b.m_time, b.m_level, b.m_width);
-    m_stale = false;
-    emit imageChanged();
+    if (!b.m_volume)
+        return;
+    const int slice = b.m_slice[m_plane];
+    if (m_stale && b.shows(m_plane)) {
+        // The second is on the first's grid, so the same slice of it is the
+        // same place in the patient; it has one volume.
+        switch (b.showing()) {
+        case Backend::Overlay:
+            m_image = scan::overlay(scan::renderSlice(*b.m_volume, m_plane, slice, b.m_time, b.m_level, b.m_width),
+                                    *b.m_second, m_plane, slice, b.m_secondLevel, b.m_secondWidth, b.m_opacity / 100.0,
+                                    b.m_colored);
+            break;
+        case Backend::SecondAlone:
+            m_image = scan::renderSlice(*b.m_second, m_plane, slice, 0, b.m_secondLevel, b.m_secondWidth);
+            break;
+        default:
+            m_image = scan::renderSlice(*b.m_volume, m_plane, slice, b.m_time, b.m_level, b.m_width);
+        }
+        m_stale = false;
+        emit imageChanged();
+    }
+    if (m_secondStale && b.showsSecond(m_plane)) {
+        m_secondImage = scan::renderSlice(*b.m_second, m_plane, slice, 0, b.m_secondLevel, b.m_secondWidth);
+        m_secondStale = false;
+        emit secondImageChanged();
+    }
 }

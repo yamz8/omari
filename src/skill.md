@@ -1,6 +1,6 @@
 ---
 name: omari
-description: Inspect MRI scans (NIfTI .nii/.nii.gz, DICOM series) from the command line with omari, without a display. Describe a scan's size, voxel spacing, position, value range, acquisition details and DICOM series, measure the voxels in a region of a slice, and save any slice as a PNG to look at. Use when asked about an MRI scan, a NIfTI or DICOM file, or to show a slice of one.
+description: Inspect MRI scans (NIfTI .nii/.nii.gz, DICOM series) from the command line with omari, without a display. Describe a scan's size, voxel spacing, position, value range, acquisition details and DICOM series, measure the voxels in a region of a slice, and save any slice as a PNG to look at, alone or with a second scan drawn over it. Use when asked about an MRI scan, a NIfTI or DICOM file, or to show a slice of one.
 ---
 
 # Omari
@@ -33,6 +33,15 @@ omari export study/ slice.png --plane sagittal --slice 40 --series 1.2.840...
 
 To look through a scan, export a few slices across a plane and read the PNGs.
 
+## Compare two scans
+
+```sh
+omari export t1.nii.gz overlay.png --overlay flair.nii.gz --json
+omari export study/ overlay.png --series 1.2.840... --overlay study/ --overlay-series 1.2.840... --opacity 70
+```
+
+`--overlay` draws a second scan (T2 or FLAIR over T1, after contrast over before) over the slice: it is put on the first scan's grid through where each lies in the patient, oblique scans included, and drawn from black through red and yellow to white in its own default window, see-through where it is darker than that window. `--opacity` is 0 to 100 (default 50); `--overlay-series` picks the second scan's DICOM series. Of a time series, the second's first volume is used. `overlay.lined_up_by` is `position`, or `centers` when the two scans don't both say where they lie, and then they may not truly line up. Scans that don't overlap at all fail.
+
 ## Measure a region
 
 ```sh
@@ -48,4 +57,4 @@ Omari is for looking, not diagnosis. It doesn't read NIfTI-2, color images, or b
 
 ## The window
 
-`omari open scan.nii.gz` opens the viewer; it never returns until closed, so don't run it from an agent's shell.
+`omari open scan.nii.gz` opens the viewer, and `omari open t1.nii.gz flair.nii.gz` opens it comparing the two; it never returns until closed, so don't run it from an agent's shell.

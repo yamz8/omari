@@ -114,6 +114,12 @@ ApplicationWindow {
                                          .map(m => Object.assign(win.plate(m), m))
     }
 
+    // Says something for a few seconds, in the place a save is announced.
+    function tell(text) {
+        win.notice = text
+        noticeTimer.restart()
+    }
+
     // A series' name: its description, or its number when it has none.
     function seriesName(series) {
         return series.description !== "" ? series.description : qsTr("Series %1").arg(win.number(series.number, 0))
@@ -137,6 +143,7 @@ ApplicationWindow {
         case "empty-folder": return qsTr("No DICOM images were found in %1.").arg(detail)
         case "ffmpeg": return qsTr("Reading %1 images needs ffmpeg, which isn't installed.").arg(detail)
         case "save": return qsTr("Couldn't save %1.").arg(detail)
+        case "apart": return qsTr("These scans don't overlap: the second lies wholly outside the first.")
         case "picker": return detail
         default: return qsTr("That isn't a NIfTI or DICOM scan.")
         }
@@ -148,6 +155,7 @@ ApplicationWindow {
             win.playing = false
             win.probed = ({})
             single.resetZoom()
+            second.resetZoom()
             for (let i = 0; i < panes.count; ++i)
                 (panes.itemAt(i) as PlanePane).resetZoom()
         }
@@ -204,6 +212,28 @@ ApplicationWindow {
     Shortcut { sequence: "Shift+Down"; enabled: win.viewing; onActivated: win.activePane.panBy(0, -60) }
     Shortcut { sequence: "V"; enabled: win.viewing; onActivated: backend.layout = backend.layout === 1 ? 0 : 1 }
     Shortcut { sequence: "X"; enabled: win.viewing && backend.layout === 1; onActivated: win.crosshair = !win.crosshair }
+    // A second scan, to compare with the first: opened, shown in one of four
+    // ways, overlaid more or less strongly, and windowed on its own.
+    Shortcut { sequence: "Shift+O"; enabled: win.viewing; onActivated: backend.chooseSecondScan() }
+    Shortcut {
+        sequence: "Shift+S"
+        enabled: win.viewing && backend.series.length > 1
+        onActivated: { seriesList.forSecond = true; seriesList.open() }
+    }
+    Shortcut { sequence: "Shift+D"; enabled: win.viewing && (backend.secondLoaded || backend.secondLoading); onActivated: backend.closeSecond() }
+    Shortcut {
+        sequence: "D"
+        enabled: win.viewing
+        onActivated: backend.secondLoaded ? backend.cycleCompare() : win.tell(qsTr("Shift+O opens a second scan to compare with this one"))
+    }
+    Shortcut { sequence: ","; enabled: win.viewing && backend.secondLoaded; onActivated: backend.overlayOpacity = backend.overlayOpacity - 10 }
+    Shortcut { sequence: "."; enabled: win.viewing && backend.secondLoaded; onActivated: backend.overlayOpacity = backend.overlayOpacity + 10 }
+    Shortcut { sequence: "Shift+H"; enabled: win.viewing && backend.secondLoaded; onActivated: backend.overlayColored = !backend.overlayColored }
+    Shortcut { sequence: "Alt+B"; enabled: win.viewing && backend.secondLoaded; onActivated: backend.brighten(0.05, 1) }
+    Shortcut { sequence: "Alt+Shift+B"; enabled: win.viewing && backend.secondLoaded; onActivated: backend.brighten(-0.05, 1) }
+    Shortcut { sequence: "Alt+C"; enabled: win.viewing && backend.secondLoaded; onActivated: backend.sharpen(1.1, 1) }
+    Shortcut { sequence: "Alt+Shift+C"; enabled: win.viewing && backend.secondLoaded; onActivated: backend.sharpen(1 / 1.1, 1) }
+    Shortcut { sequence: "Alt+R"; enabled: win.viewing && backend.secondLoaded; onActivated: backend.resetWindow(1) }
     Shortcut { sequence: "["; enabled: win.viewing && backend.volumeCount > 1; onActivated: backend.volume = backend.volume - 1 }
     Shortcut { sequence: "]"; enabled: win.viewing && backend.volumeCount > 1; onActivated: backend.volume = backend.volume + 1 }
     Shortcut { sequence: "M"; enabled: win.viewing; onActivated: win.toggleTool("ruler") }
@@ -272,25 +302,82 @@ ApplicationWindow {
                     // StackLayout sizes its pages and ignores their margins,
                     // so each page is a plain Item.
                     Item {
+                        id: page
+                        // With a second scan side by side, the first's pane
+                        // takes the left half and the second's the right, at
+                        // one size, so that a zoom and a pan carry over
+                        // exactly. Which is which is part of how they are
+                        // read, so they are placed by x and never mirror.
+                        readonly property bool sideBySide: backend.secondLoaded && backend.compareMode === 0
+                        readonly property real gap: 2
+                        readonly property real paneWidth: sideBySide ? (width - gap) / 2 : width
+
+                        // The two panes show the same part of the slice.
+                        function share(from, to) {
+                            if (page.sideBySide)
+                                to.follow(from)
+                        }
+                        onSideBySideChanged: page.share(single, second)
+
+                        // What the pointer is over in either pane. Moving
+                        // straight from one pane to the other, the one left
+                        // may say so after the other has read its voxel, so
+                        // leaving only clears what that pane itself read.
+                        function probe(voxel, scan) {
+                            if (voxel.x !== undefined)
+                                backend.hoveredScan = scan
+                            else if (page.sideBySide && backend.hoveredScan !== scan)
+                                return
+                            win.probed = voxel
+                        }
+
                         PlanePane {
                             id: single
-                            anchors.fill: parent
+                            x: 0
+                            width: page.paneWidth
+                            height: page.height
                             planeView: backend.planes[backend.plane]
                             title: win.planes[backend.plane]
                             tool: win.tool
                             annotations: win.annotationsOn(single.plane, backend.slice)
-                            onProbed: voxel => win.probed = voxel
+                            markerShown: page.sideBySide && backend.hoveredScan === 1 && win.probed.column !== undefined
+                            marker: win.probed.column !== undefined ? Qt.point(win.probed.column, win.probed.row) : Qt.point(0, 0)
+                            onProbed: voxel => page.probe(voxel, 0)
+                            onZoomChanged: page.share(single, second)
+                            onOffsetChanged: page.share(single, second)
+                        }
+
+                        Rectangle { x: page.paneWidth; width: page.gap; height: page.height; color: "#2a2a2a"; visible: page.sideBySide }
+
+                        // The second scan alone, titled with its name.
+                        PlanePane {
+                            id: second
+                            objectName: "second"
+                            prefix: "second."
+                            visible: page.sideBySide
+                            x: page.paneWidth + page.gap
+                            width: page.paneWidth
+                            height: page.height
+                            planeView: backend.planes[backend.plane]
+                            showsSecond: true
+                            captioned: true
+                            title: backend.secondName
+                            markerShown: page.sideBySide && backend.hoveredScan === 0 && win.probed.column !== undefined
+                            marker: win.probed.column !== undefined ? Qt.point(win.probed.column, win.probed.row) : Qt.point(0, 0)
+                            onProbed: voxel => page.probe(voxel, 1)
+                            onZoomChanged: page.share(second, single)
+                            onOffsetChanged: page.share(second, single)
                         }
 
                         // What is open, in a corner of the picture, on a dark
                         // plate so it reads over a zoomed slice. The alignment
                         // is written out so that mirroring flips it with the
-                        // corner.
+                        // corner, which stays over the first scan's pane.
                         Rectangle {
-                            anchors.left: parent.left
+                            anchors.left: single.left
                             anchors.top: parent.top
                             anchors.margins: 8
-                            width: Math.min(parent.width / 2 - 40, about.implicitWidth + 16)
+                            width: Math.min(single.width / 2 - 40, about.implicitWidth + 16)
                             height: about.implicitHeight + 12
                             radius: Math.min(4, theme.radius)
                             color: "#b0000000"
@@ -307,12 +394,16 @@ ApplicationWindow {
                         }
 
                         // How it is shown, and what is under the pointer, in
-                        // the opposite corner.
+                        // the opposite corner. Side by side it stays over the
+                        // second scan's pane, which never mirrors, so that
+                        // each pane carries one plate in any language.
                         Rectangle {
+                            LayoutMirroring.enabled: win.rightToLeft && !page.sideBySide
+                            LayoutMirroring.childrenInherit: true
                             anchors.right: parent.right
                             anchors.top: parent.top
                             anchors.margins: 8
-                            width: Math.min(parent.width / 2 - 40, showing.implicitWidth + 16)
+                            width: Math.min(single.width / 2 - 40, showing.implicitWidth + 16)
                             height: showing.implicitHeight + 12
                             radius: Math.min(4, theme.radius)
                             color: "#b0000000"
@@ -468,8 +559,8 @@ ApplicationWindow {
 
                 BusyIndicator {
                     anchors.centerIn: parent
-                    running: backend.loading
-                    visible: backend.loading
+                    running: backend.loading || backend.secondLoading
+                    visible: running
                 }
 
                 // Why the last open or save failed, or what was just saved, over
@@ -591,6 +682,13 @@ ApplicationWindow {
                     { keys: "Tab", action: qsTr("Next plane") },
                     { keys: "V", action: qsTr("One plane, or all three linked by a crosshair") },
                     { keys: "X", action: qsTr("Hide or show the crosshair") },
+                    { keys: "Shift+O", action: qsTr("Open a second scan to compare") },
+                    { keys: "Shift+S", action: qsTr("Compare with another series of the study") },
+                    { keys: "D", action: qsTr("Side by side, overlaid, or either scan alone") },
+                    { keys: ",  .", action: qsTr("Fainter or stronger overlay") },
+                    { keys: "Shift+H", action: qsTr("Overlay in color or in gray") },
+                    { keys: "Alt+B/C/R", action: qsTr("Brightness and contrast of the second scan") },
+                    { keys: "Shift+D", action: qsTr("Close the second scan") },
                     { keys: "↑  ↓", action: qsTr("Next or previous slice (also K, J, and the wheel)") },
                     { keys: "PgUp  PgDn", action: qsTr("Ten slices at a time") },
                     { keys: "Home  End", action: qsTr("First or last slice") },
@@ -626,11 +724,22 @@ ApplicationWindow {
         }
     }
 
-    // The series of the study, to open another. Its keys are shortcuts of
-    // its own, which work while it is open and the window's don't.
+    // The series of the study, to open another, or to compare one with the
+    // open one. Its keys are shortcuts of its own, which work while it is
+    // open and the window's don't.
     Popup {
         id: seriesList
         objectName: "seriesList"
+        // Whether the series chosen opens as the second scan.
+        property bool forSecond: false
+        readonly property int chosen: forSecond ? backend.secondSeriesIndex : backend.seriesIndex
+        function choose(index) {
+            if (seriesList.forSecond)
+                backend.chooseSecondSeries(index)
+            else
+                backend.chooseSeries(index)
+            seriesList.close()
+        }
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
@@ -640,7 +749,9 @@ ApplicationWindow {
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        onAboutToShow: seriesView.currentIndex = backend.seriesIndex
+        // For a second scan, a series other than the first's to start on.
+        onAboutToShow: seriesView.currentIndex = seriesList.chosen >= 0 ? seriesList.chosen : (backend.seriesIndex === 0 ? 1 : 0)
+        onClosed: forSecond = false
 
         ListView {
             id: seriesView
@@ -653,14 +764,27 @@ ApplicationWindow {
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
+            header: Label {
+                objectName: "seriesHeading"
+                width: ListView.view.width
+                visible: seriesList.forSecond
+                height: visible ? implicitHeight : 0
+                bottomPadding: 8
+                leftPadding: 12
+                rightPadding: 12
+                text: qsTr("Compare with")
+                font.bold: true
+                horizontalAlignment: Text.AlignLeft
+            }
+
             Shortcut { sequences: ["Up", "K"]; enabled: seriesList.opened; onActivated: seriesView.decrementCurrentIndex() }
             Shortcut { sequences: ["Down", "J"]; enabled: seriesList.opened; onActivated: seriesView.incrementCurrentIndex() }
             Shortcut {
                 sequences: ["Return", "Enter", "Space"]
                 enabled: seriesList.opened
-                onActivated: { backend.chooseSeries(seriesView.currentIndex); seriesList.close() }
+                onActivated: seriesList.choose(seriesView.currentIndex)
             }
-            Shortcut { sequence: "S"; enabled: seriesList.opened; onActivated: seriesList.close() }
+            Shortcut { sequences: ["S", "Shift+S"]; enabled: seriesList.opened; onActivated: seriesList.close() }
 
             delegate: Rectangle {
                 required property int index
@@ -681,7 +805,7 @@ ApplicationWindow {
                     Label {
                         Layout.fillWidth: true
                         text: win.seriesName(modelData)
-                        font.bold: index === backend.seriesIndex
+                        font.bold: index === seriesList.chosen
                         horizontalAlignment: Text.AlignLeft
                         elide: Text.ElideRight
                     }
@@ -695,7 +819,7 @@ ApplicationWindow {
                 }
                 MouseArea {
                     anchors.fill: parent
-                    onClicked: { backend.chooseSeries(index); seriesList.close() }
+                    onClicked: seriesList.choose(index)
                 }
             }
         }

@@ -26,6 +26,8 @@ class SliceItem : public QQuickPaintedItem {
     Q_PROPERTY(QColor annotationColor MEMBER m_annotationColor NOTIFY annotationsChanged)
     // The rounding of the labels' corners.
     Q_PROPERTY(double labelRadius MEMBER m_labelRadius NOTIFY annotationsChanged)
+    // How far the slice's centre is from the item's, in the item's pixels.
+    Q_PROPERTY(QPointF offset READ offset NOTIFY offsetChanged)
     // The crosshair's middle in the slice's pixels, and its color.
     Q_PROPERTY(bool crosshairVisible MEMBER m_crosshairVisible NOTIFY crosshairChanged)
     Q_PROPERTY(QPointF crosshair MEMBER m_crosshair NOTIFY crosshairChanged)
@@ -39,6 +41,7 @@ public:
     double aspect() const { return m_aspect; }
     void setAspect(double aspect);
     double zoom() const { return m_zoom; }
+    QPointF offset() const { return m_offset; }
 
     // A point of the item in the slice's pixels, and back.
     Q_INVOKABLE QPointF toImage(double x, double y) const;
@@ -52,6 +55,9 @@ public:
     // handle there (-1 on its label), or empty. The selected measurement's
     // handles come first, then the others' handles, then the labels.
     Q_INVOKABLE QVariantMap hit(double x, double y) const;
+    // Takes another item's zoom and offset, so that two items of one size
+    // showing slices of one shape show the same part of them.
+    Q_INVOKABLE void setView(double zoom, QPointF offset);
 
     void paint(QPainter *painter) override;
 
@@ -60,6 +66,7 @@ signals:
     void aspectChanged();
     void zoomChanged();
     void annotationsChanged();
+    void offsetChanged();
     void crosshairChanged();
 
 private:

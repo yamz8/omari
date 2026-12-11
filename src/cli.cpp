@@ -40,6 +40,7 @@ QString reason(const LoadResult &result, const QString &path) {
            : e == "truncated"    ? "The scan is cut short or damaged" + (result.detail.isEmpty() ? "" : ": " + result.detail)
            : e == "empty-folder" ? "No DICOM images in " + path
            : e == "ffmpeg"       ? "Reading " + result.detail + " images needs ffmpeg"
+           : e == "apart"        ? "The scans don't overlap: " + path + " lies wholly outside the first"
                                  : path + " isn't a NIfTI or DICOM scan";
 }
 
@@ -188,6 +189,9 @@ int exportSlice(const QStringList &arguments) {
     parser.addOption({"series", "The DICOM series, by its id", "id"});
     parser.addOption({"window", "The width of the range of values shown", "width"});
     parser.addOption({"level", "The middle of the range of values shown", "level"});
+    parser.addOption({"overlay", "A second scan to draw over the slice, lined up through where each lies in the patient", "scan"});
+    parser.addOption({"overlay-series", "The second scan's DICOM series, by its id", "id"});
+    parser.addOption({"opacity", "How strongly the overlay shows, 0 to 100", "percent", "50"});
     parser.addOption({"json", "Print JSON"});
     parser.process(QStringList{arguments[0] + " export"} + arguments.mid(2));
     if (parser.positionalArguments().size() != 2)
@@ -215,16 +219,47 @@ int exportSlice(const QStringList &arguments) {
     const double level = parser.isSet("level") ? parser.value("level").toDouble(&levelOk) : (v.high + v.low) / 2.0;
     if (!widthOk || !levelOk || width <= 0)
         return fail("--window is a width above 0, and --level a number.");
+    const int opacity = parser.value("opacity").toInt(&ok);
+    if (!ok || opacity < 0 || opacity > 100)
+        return fail("--opacity is 0 to 100.");
 
-    const QImage image = scan::squarePixels(v, plane, scan::renderSlice(v, plane, slice - 1, volume - 1, level, width));
+    QImage slicePicture = scan::renderSlice(v, plane, slice - 1, volume - 1, level, width);
+    QJsonValue overlay;
+    if (parser.isSet("overlay")) {
+        // As the window shows a second scan: its first volume, on this scan's
+        // grid, in the warm colour map through its own default window.
+        const QString second = parser.value("overlay");
+        const LoadResult read = loadScan(second, parser.isSet("overlay-series") ? parser.value("overlay-series") : QString());
+        if (!read.volume)
+            return fail(reason(read, second));
+        const Volume &moving = *read.volume;
+        qsizetype covered = 0;
+        const auto top = scan::resample(moving, v, 0, &covered);
+        if (covered == 0)
+            return fail(reason(scan::failure("apart"), second));
+        const double topWidth = moving.high - moving.low;
+        const double topLevel = (moving.high + moving.low) / 2.0;
+        slicePicture = scan::overlay(slicePicture, *top, plane, slice - 1, topLevel, topWidth, opacity / 100.0, true);
+        overlay = QJsonObject{{"scan", QFileInfo(second).absoluteFilePath()},
+                              {"opacity", opacity},
+                              {"lined_up_by", moving.located && v.located ? "position" : "centers"},
+                              {"window", QJsonObject{{"width", topWidth}, {"level", topLevel}}}};
+    }
+
+    const QImage image = scan::squarePixels(v, plane, slicePicture);
     if (!scan::savePng(image, output))
         return fail("Couldn't write " + output);
     if (parser.isSet("json")) {
-        print(QJsonObject{{"output", QFileInfo(output).absoluteFilePath()}, {"plane", planes[plane]}, {"slice", slice},
-                          {"slices", count}, {"volume", volume}, {"width", image.width()}, {"height", image.height()},
-                          {"window", QJsonObject{{"width", width}, {"level", level}}}});
+        QJsonObject json{{"output", QFileInfo(output).absoluteFilePath()}, {"plane", planes[plane]}, {"slice", slice},
+                         {"slices", count}, {"volume", volume}, {"width", image.width()}, {"height", image.height()},
+                         {"window", QJsonObject{{"width", width}, {"level", level}}}};
+        if (!overlay.isUndefined())
+            json.insert("overlay", overlay);
+        print(json);
     } else {
         print(stdout, QString("Wrote %1: %2 slice %3 of %4, %5 x %6").arg(output, planes[plane]).arg(slice).arg(count).arg(image.width()).arg(image.height()));
+        if (!overlay.isUndefined() && overlay.toObject().value("lined_up_by") == "centers")
+            print(stdout, "Lined up by their centers: the scans don't both say where they lie");
     }
     return 0;
 }
@@ -265,10 +300,12 @@ int skill(const QStringList &arguments) {
 
 QString cliSummary() {
     return "Viewer:\n"
-           "  [open] [scan]                 Open the viewer, on a scan if one is given\n\n"
+           "  [open] [scan] [second]        Open the viewer, on a scan if one is given,\n"
+           "                                compared with a second if one follows\n\n"
            "Commands that need no display (omari <command> --help for options):\n"
            "  info <scan>                   Describe a scan and the series beside it\n"
-           "  export <scan> <output.png>    Save one slice as a PNG\n"
+           "  export <scan> <output.png>    Save one slice as a PNG, with --overlay <scan>\n"
+           "                                drawn over it\n"
            "  stats <scan>                  Measure the voxels in an ellipse on a slice\n"
            "  skill [install]               Print the skill for coding agents, or install it\n\n"
            "A scan is a NIfTI file (.nii, .nii.gz), a DICOM file with the rest of its\n"

@@ -403,8 +403,10 @@ int runOmari(const QStringList &arguments, QByteArray *out, QByteArray *errors =
 class FakePicker : public FilePicker {
 public:
     void openScan() override { ++asked; }
+    void openSecondScan() override { ++askedSecond; }
     void saveImage(const QUrl &url) override { offered = url; }
     int asked = 0;
+    int askedSecond = 0;
     // The name and folder the last save dialog would have opened on.
     QUrl offered;
 };
@@ -517,6 +519,27 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
         }
     }
     return found;
+}
+
+// The 4 by 3 by 2 phantom of nifti(), each voxel holding its own index, its
+// axes running left, posterior and superior, with voxels of sx by sy by sz
+// mm and voxel (0, 0, 0) at `at` (left, posterior, superior), named `name`.
+QByteArray placedNifti(float sx, float sy, float sz, std::array<float, 3> at, const QByteArray &name) {
+    QByteArray bytes = nifti(false);
+    for (int i = 0; i < 3; ++i)
+        putFloat(bytes, 80 + i * 4, std::array<float, 3>{sx, sy, sz}[i]);
+    std::memset(bytes.data() + 148, 0, 80);
+    std::memcpy(bytes.data() + 148, name.constData(), std::min<qsizetype>(name.size(), 79));
+    // NIfTI's sform points right and anterior, so those two change sign.
+    const float rows[3][4] = {{-sx, 0, 0, -at[0]}, {0, -sy, 0, -at[1]}, {0, 0, sz, at[2]}};
+    putSform(bytes, rows);
+    return bytes;
+}
+
+// The colour the overlay gives a value `t` of the way up its window.
+QRgb hotColor(double t) {
+    auto channel = [&](double from) { return qRound(std::clamp(3 * t - from, 0.0, 1.0) * 255); };
+    return qRgb(channel(0), channel(1), channel(2));
 }
 
 } // namespace
@@ -2767,6 +2790,654 @@ private slots:
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void resampleFollowsObliqueScans() {
+        // A scan turned a quarter turn about the patient's long axis: its x
+        // runs to the back and its y to the right, from 3 mm to the left.
+        // Fixed voxel (x, y, z) is then its voxel (y, 3 - x, z).
+        Volume fixed = grid(4, 4, 2, 1, 1, 1);
+        fixed.located = true;
+        Volume turned = grid(4, 4, 2, 1, 1, 1);
+        turned.located = true;
+        turned.origin[0] = 3;
+        const double axes[3][3] = {{0, 1, 0}, {-1, 0, 0}, {0, 0, 1}};
+        std::copy_n(&axes[0][0], 9, &turned.axes[0][0]);
+        qsizetype covered = -1;
+        auto out = scan::resample(turned, fixed, 0, &covered);
+        QCOMPARE(covered, qsizetype(32));
+        for (int z = 0; z < 2; ++z)
+            for (int y = 0; y < 4; ++y)
+                for (int x = 0; x < 4; ++x)
+                    QCOMPARE(out->at(x, y, z), turned.at(y, 3 - x, z));
+
+        // Its points in the patient follow the turn, both ways.
+        const std::array<double, 3> mm = scan::toPatient(turned, 1, 2, 1);
+        QCOMPARE(QList<double>(mm.begin(), mm.end()), QList<double>({1, 1, 1}));
+        const std::array<double, 3> back = scan::toVoxel(turned, {1, 1, 1});
+        QCOMPARE(QList<double>(back.begin(), back.end()), QList<double>({1, 2, 1}));
+
+        // Far apart, it covers none of the first.
+        turned.origin[0] = 300;
+        scan::resample(turned, fixed, 0, &covered);
+        QCOMPARE(covered, qsizetype(0));
+
+        // A file tilted 10 degrees about the left-right axis keeps the way
+        // its axes truly run: y to the back and up, z up and to the front.
+        const double c = std::cos(qDegreesToRadians(10.0)), s = std::sin(qDegreesToRadians(10.0));
+        QByteArray bytes = nifti(false);
+        const float rows[3][4] = {{-1, 0, 0, 0}, {0, float(-2 * c), float(3 * s), 0}, {0, float(2 * s), float(3 * c), 0}};
+        putSform(bytes, rows);
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/tilted.nii", bytes));
+        const LoadResult result = loadScan(dir.path() + "/tilted.nii");
+        QVERIFY(result.volume);
+        const double expected[3][3] = {{1, 0, 0}, {0, c, s}, {0, -s, c}};
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b)
+                QVERIFY2(std::abs(result.volume->axes[a][b] - expected[a][b]) < 1e-6, qPrintable(QString("axis %1, %2").arg(a).arg(b)));
+    }
+
+    void backendOpensASecondScanOnTheFirstsGrid() {
+        QTemporaryDir dir;
+        const QString t1 = dir.path() + "/t1.nii", flair = dir.path() + "/flair.nii";
+        QVERIFY(write(t1, placedNifti(1, 2, 3, {0, 0, 0}, "T1")));
+        // Voxels twice as wide across, from 1 mm further left: the first's
+        // voxel x lies at (x - 1) / 2 of the second's.
+        QVERIFY(write(flair, placedNifti(2, 2, 3, {1, 0, 0}, "FLAIR")));
+        FakePicker picker;
+        Backend backend(&picker);
+        // Nothing to compare with yet.
+        backend.chooseSecondScan();
+        QCOMPARE(picker.askedSecond, 0);
+        backend.openPath(t1);
+        QTRY_VERIFY(backend.loaded());
+
+        // The dialog for a second scan is its own, and what it picks never
+        // replaces the first.
+        QSignalSpy scanned(&backend, &Backend::scanChanged);
+        backend.chooseSecondScan();
+        QCOMPARE(picker.askedSecond, 1);
+        QCOMPARE(picker.asked, 0);
+        emit picker.secondSelected(QUrl::fromLocalFile(flair));
+        QVERIFY(backend.secondLoading());
+        QVERIFY(backend.loaded());
+        QTRY_VERIFY(backend.secondLoaded());
+        QVERIFY(!backend.secondLoading());
+        QCOMPARE(scanned.size(), 0);
+        QCOMPARE(backend.description(), QString("T1"));
+        QCOMPARE(backend.secondName(), QString("FLAIR"));
+        QCOMPARE(backend.secondSeriesIndex(), -1);
+        QVERIFY(!backend.linedUpByCenters());
+        QCOMPARE(backend.error(), QString());
+        QCOMPARE(backend.compareMode(), int(Backend::SideBySide));
+
+        // On the first's grid, every voxel the same place in the patient.
+        const Volume *second = backend.second();
+        QCOMPARE(QList<int>({second->nx, second->ny, second->nz}), QList<int>({4, 3, 2}));
+        QCOMPARE(QList<double>({second->sx, second->sy, second->sz}), QList<double>({1, 2, 3}));
+        QCOMPARE(second->at(1, 1, 1), 16.0f);
+        QCOMPARE(second->at(3, 2, 1), 21.0f);
+        QCOMPARE(second->at(2, 1, 1), 16.5f);
+
+        // The pointer reads both, and where it is.
+        backend.setSlice(1);
+        QVariantMap voxel = backend.probe(3.5, 2.5);
+        QCOMPARE(voxel.value("value").toFloat(), 23.0f);
+        QCOMPARE(voxel.value("second").toFloat(), 21.0f);
+        QCOMPARE(voxel.value("column").toDouble(), 3.5);
+        QCOMPARE(voxel.value("row").toDouble(), 2.5);
+
+        // Each has its own window. Told which, the keys change that one;
+        // otherwise the pointer's pane side by side, the second alone, and
+        // the first in any other way of showing them.
+        const double width = backend.windowWidth(), level = backend.windowLevel();
+        const double secondWidth = backend.secondWindowWidth(), secondLevel = backend.secondWindowLevel();
+        QCOMPARE(backend.windowScan(), 0);
+        backend.brighten(0.1, 1);
+        QCOMPARE(backend.secondWindowLevel(), secondLevel - 0.1 * secondWidth);
+        QCOMPARE(backend.windowLevel(), level);
+        backend.sharpen(2, 1);
+        QCOMPARE(backend.secondWindowWidth(), secondWidth / 2);
+        QCOMPARE(backend.windowWidth(), width);
+        backend.setHoveredScan(1);
+        QCOMPARE(backend.windowScan(), 1);
+        backend.resetWindow();
+        QCOMPARE(backend.secondWindowWidth(), secondWidth);
+        QCOMPARE(backend.secondWindowLevel(), secondLevel);
+        backend.brighten(0.1);
+        QVERIFY(backend.secondWindowLevel() < secondLevel);
+        QCOMPARE(backend.windowLevel(), level);
+        backend.setCompareMode(Backend::Overlay);
+        QCOMPARE(backend.windowScan(), 0);
+        backend.brighten(0.1);
+        QVERIFY(backend.windowLevel() < level);
+        backend.setCompareMode(Backend::SecondAlone);
+        QCOMPARE(backend.windowScan(), 1);
+        backend.resetWindow(0);
+        backend.resetWindow(1);
+        QCOMPARE(backend.windowLevel(), level);
+        QCOMPARE(backend.secondWindowLevel(), secondLevel);
+
+        // The overlay's strength stays within 0 and 100 percent.
+        QCOMPARE(backend.overlayOpacity(), 50);
+        backend.setOverlayOpacity(140);
+        QCOMPARE(backend.overlayOpacity(), 100);
+        backend.setOverlayOpacity(-10);
+        QCOMPARE(backend.overlayOpacity(), 0);
+        backend.setOverlayOpacity(30);
+        QCOMPARE(backend.overlayOpacity(), 30);
+
+        // Closed, the pointer reads the first alone again.
+        QSignalSpy seconds(&backend, &Backend::secondChanged);
+        backend.closeSecond();
+        QCOMPARE(seconds.size(), 1);
+        QVERIFY(!backend.secondLoaded());
+        QCOMPARE(backend.secondName(), QString());
+        QVERIFY(!backend.probe(3.5, 2.5).contains("second"));
+        QCOMPARE(backend.windowScan(), 0);
+        backend.closeSecond();
+        QCOMPARE(seconds.size(), 1);
+    }
+
+    void backendComparesAnotherSeriesUntilTheFirstIsReplaced() {
+        QTemporaryDir dir;
+        DicomOptions o;
+        o.series = "1.1"; o.seriesNumber = 1; o.description = "T1"; o.value = 5;
+        QVERIFY(write(dir.path() + "/a.dcm", dicom(o)));
+        QVERIFY(write(dir.path() + "/b.dcm", [&] { o.position = "0\\0\\4"; return dicom(o); }()));
+        o.series = "2.2"; o.seriesNumber = 2; o.description = "FLAIR"; o.value = 9;
+        o.position = "0\\0\\0";
+        QVERIFY(write(dir.path() + "/c.dcm", dicom(o)));
+        Backend backend;
+        backend.openPath(dir.path());
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(backend.seriesIndex(), 0);
+
+        // Another series of the study, as the second scan.
+        backend.chooseSecondSeries(1);
+        QTRY_VERIFY(backend.secondLoaded());
+        QCOMPARE(backend.secondName(), QString("FLAIR"));
+        QCOMPARE(backend.secondSeriesIndex(), 1);
+        QCOMPARE(backend.seriesIndex(), 0);
+
+        // Another first scan, even another series of the same study, takes
+        // the second with it: it was lined up with the one that went.
+        QSignalSpy seconds(&backend, &Backend::secondChanged);
+        backend.chooseSeries(1);
+        QTRY_COMPARE(backend.seriesIndex(), 1);
+        QVERIFY(!backend.secondLoaded());
+        QCOMPARE(backend.secondSeriesIndex(), -1);
+        QCOMPARE(seconds.size(), 1);
+
+        // So does one still being read when the first is replaced.
+        backend.chooseSecondSeries(0);
+        backend.openPath(dir.path());
+        QTRY_VERIFY(!backend.loading() && !backend.secondLoading());
+        QVERIFY(!backend.secondLoaded());
+
+        // One asked for while the first is still being read waits for it,
+        // and is compared with that.
+        backend.chooseSeries(1);
+        QVERIFY(backend.loading());
+        backend.openSecondPath(dir.path(), "1.1");
+        QVERIFY(backend.secondLoading());
+        QTRY_VERIFY(backend.secondLoaded());
+        QCOMPARE(backend.seriesIndex(), 1);
+        QCOMPARE(backend.secondSeriesIndex(), 0);
+        QCOMPARE(backend.secondName(), QString("T1"));
+    }
+
+    void backendSaysHowTwoScansLineUp() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/t1.nii", placedNifti(1, 2, 3, {0, 0, 0}, "T1")));
+        // No sform or qform: it doesn't say where it lies.
+        QVERIFY(write(dir.path() + "/bare.nii", nifti(false)));
+        QVERIFY(write(dir.path() + "/far.nii", placedNifti(1, 2, 3, {500, 0, 0}, "Elsewhere")));
+        Backend backend;
+        backend.openPath(dir.path() + "/t1.nii");
+        QTRY_VERIFY(backend.loaded());
+
+        backend.openSecondPath(dir.path() + "/bare.nii");
+        QTRY_VERIFY(backend.secondLoaded());
+        QVERIFY(backend.linedUpByCenters());
+        QCOMPARE(backend.secondName(), QString("T1 phantom"));
+
+        // Two scans that lie apart show nothing together, which is said; the
+        // second already open stays.
+        backend.openSecondPath(dir.path() + "/far.nii");
+        QTRY_VERIFY(!backend.secondLoading());
+        QCOMPARE(backend.error(), QString("apart"));
+        QVERIFY(backend.secondLoaded());
+        QCOMPARE(backend.secondName(), QString("T1 phantom"));
+        backend.closeSecond();
+        backend.openSecondPath(dir.path() + "/far.nii");
+        QTRY_VERIFY(!backend.secondLoading());
+        QCOMPARE(backend.error(), QString("apart"));
+        QVERIFY(!backend.secondLoaded());
+        // One that can't be read is said the way a first is.
+        backend.openSecondPath(dir.path() + "/missing.nii");
+        QTRY_VERIFY(!backend.secondLoading());
+        QCOMPARE(backend.error(), QString("missing"));
+        backend.openSecondPath(dir.path() + "/t1.nii");
+        QTRY_VERIFY(backend.secondLoaded());
+        QCOMPARE(backend.error(), QString());
+        QVERIFY(!backend.linedUpByCenters());
+    }
+
+    void backendCyclesHowThePairShows() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/t1.nii", placedNifti(1, 2, 3, {0, 0, 0}, "T1")));
+        QVERIFY(write(dir.path() + "/flair.nii", placedNifti(1, 2, 3, {0, 0, 0}, "FLAIR")));
+        Backend backend;
+        backend.openPath(dir.path() + "/t1.nii");
+        QTRY_VERIFY(backend.loaded());
+        // Without a second scan there is nothing to cycle.
+        backend.cycleCompare();
+        QCOMPARE(backend.compareMode(), int(Backend::SideBySide));
+        backend.openSecondPath(dir.path() + "/flair.nii");
+        QTRY_VERIFY(backend.secondLoaded());
+
+        // One plane: side by side, overlay, the second alone, the first alone.
+        QSignalSpy changed(&backend, &Backend::compareChanged);
+        QList<int> modes;
+        for (int i = 0; i < 5; ++i) {
+            backend.cycleCompare();
+            modes << backend.compareMode();
+        }
+        QCOMPARE(modes, QList<int>({1, 2, 3, 0, 1}));
+        QCOMPARE(changed.size(), 5);
+
+        // The grid has no room side by side: it overlays them instead, and
+        // cycling passes side by side over.
+        backend.setCompareMode(Backend::SideBySide);
+        backend.setLayout(1);
+        QCOMPARE(backend.compareMode(), int(Backend::Overlay));
+        modes.clear();
+        for (int i = 0; i < 4; ++i) {
+            backend.cycleCompare();
+            modes << backend.compareMode();
+        }
+        QCOMPARE(modes, QList<int>({2, 3, 1, 2}));
+        backend.setCompareMode(Backend::SideBySide);
+        QCOMPARE(backend.compareMode(), int(Backend::Overlay));
+        backend.setLayout(0);
+        QCOMPARE(backend.compareMode(), int(Backend::Overlay));
+
+        // A second scan opened in the grid starts overlaid, and one opened in
+        // place of another keeps how the pair was showing.
+        backend.closeSecond();
+        backend.setLayout(1);
+        backend.openSecondPath(dir.path() + "/flair.nii");
+        QTRY_VERIFY(backend.secondLoaded());
+        QCOMPARE(backend.compareMode(), int(Backend::Overlay));
+        backend.cycleCompare();
+        backend.openSecondPath(dir.path() + "/t1.nii");
+        QTRY_COMPARE(backend.secondName(), QString("T1"));
+        QCOMPARE(backend.compareMode(), int(Backend::SecondAlone));
+    }
+
+    void overlayBlendsTheSecondScan() {
+        // The first is all one gray; the second's axial slice 1 holds 100 to
+        // 123, seen through a window from 110 to 130.
+        Volume first = grid(4, 3, 2, 1, 1, 1);
+        first.voxels.fill(50);
+        Volume top = grid(4, 3, 2, 1, 1, 1);
+        const QImage base = scan::renderSlice(first, 0, 1, 0, 50, 100);
+        const int g = qGray(base.pixel(0, 0));
+        QCOMPARE(g, 127);
+        auto blended = [&](double opacity, bool colored, int plane = 0) {
+            return scan::overlay(base, top, plane, 1, 120, 20, opacity, colored);
+        };
+
+        // At 0% the first shows alone.
+        for (bool colored : {true, false}) {
+            const QImage none = blended(0, colored);
+            for (int y = 0; y < 3; ++y)
+                for (int x = 0; x < 4; ++x)
+                    QCOMPARE(none.pixel(x, y), qRgb(g, g, g));
+        }
+
+        // In colour at 100%: see-through at and below the window's low end,
+        // and from black through red, yellow and white above it.
+        const QImage full = blended(1, true);
+        QCOMPARE(full.pixel(0, 0), qRgb(g, g, g));
+        QCOMPARE(full.pixel(0, 1), qRgb(g, g, g));
+        QCOMPARE(full.pixel(1, 1), hotColor(0.05));
+        QCOMPARE(full.pixel(3, 2), hotColor(0.65));
+        QCOMPARE(hotColor(0.65), qRgb(255, 242, 0));
+        // Halfway, each channel is halfway between the two.
+        const QImage half = blended(0.5, true);
+        QCOMPARE(half.pixel(3, 2), qRgb(qRound(g + (255 - g) * 0.5), qRound(g + (242 - g) * 0.5), qRound(g * 0.5)));
+        QCOMPARE(half.pixel(0, 0), qRgb(g, g, g));
+
+        // In gray at 100%, the second as it shows alone; halfway, the mean.
+        const QImage alone = scan::renderSlice(top, 0, 1, 0, 120, 20);
+        const QImage gray = blended(1, false);
+        const QImage grayHalf = blended(0.5, false);
+        for (int y = 0; y < 3; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                const int a = qGray(alone.pixel(x, y));
+                QCOMPARE(gray.pixel(x, y), qRgb(a, a, a));
+                const int m = qRound(g + (a - g) * 0.5);
+                QCOMPARE(grayHalf.pixel(x, y), qRgb(m, m, m));
+            }
+        }
+
+        // The planes are laid out as renderSlice lays them: on the coronal
+        // slice 1, the top row is the last z, so (3, 0) holds 113.
+        QCOMPARE(scan::overlay(scan::renderSlice(first, 1, 1, 0, 50, 100), top, 1, 1, 120, 20, 1, true).pixel(3, 0),
+                 hotColor(0.15));
+    }
+
+    void backendShowsThePairAsItsModeSays() {
+        QTemporaryDir dir;
+        const QString t1 = dir.path() + "/t1.nii";
+        QVERIFY(write(t1, placedNifti(1, 2, 3, {0, 0, 0}, "T1")));
+        QVERIFY(write(dir.path() + "/flair.nii", placedNifti(2, 2, 3, {1, 0, 0}, "FLAIR")));
+        Backend backend;
+        backend.openPath(t1);
+        QTRY_VERIFY(backend.loaded());
+        backend.openSecondPath(dir.path() + "/flair.nii");
+        QTRY_VERIFY(backend.secondLoaded());
+        const LoadResult read = loadScan(t1);
+        const Volume &first = *read.volume;
+        const Volume &second = *backend.second();
+        auto firstAlone = [&] {
+            return scan::renderSlice(first, 0, backend.slice(), 0, backend.windowLevel(), backend.windowWidth());
+        };
+        auto secondAlone = [&] {
+            return scan::renderSlice(second, 0, backend.slice(), 0, backend.secondWindowLevel(), backend.secondWindowWidth());
+        };
+
+        // Side by side, the plane's pane shows the first and the pane beside
+        // it the second.
+        QCOMPARE(backend.image(), firstAlone());
+        QCOMPARE(backend.planeView(0)->secondImage(), secondAlone());
+        backend.setCompareMode(Backend::Overlay);
+        QCOMPARE(backend.image(), scan::overlay(firstAlone(), second, 0, backend.slice(), backend.secondWindowLevel(),
+                                                backend.secondWindowWidth(), 0.5, true));
+        backend.setOverlayColored(false);
+        backend.setOverlayOpacity(100);
+        QCOMPARE(backend.image().convertToFormat(QImage::Format_Grayscale8), secondAlone());
+        backend.setOverlayOpacity(0);
+        QCOMPARE(backend.image().convertToFormat(QImage::Format_Grayscale8), firstAlone());
+        backend.setOverlayColored(true);
+        backend.setOverlayOpacity(80);
+        backend.setCompareMode(Backend::SecondAlone);
+        QCOMPARE(backend.image(), secondAlone());
+        backend.setCompareMode(Backend::FirstAlone);
+        QCOMPARE(backend.image(), firstAlone());
+
+        // Saved, the slice is what shows, overlay and all.
+        backend.setCompareMode(Backend::Overlay);
+        QVERIFY(backend.saveSlice(dir.path() + "/overlay.png"));
+        QCOMPARE(QImage(dir.path() + "/overlay.png").convertToFormat(QImage::Format_RGB32),
+                 scan::squarePixels(first, 0, backend.image()).convertToFormat(QImage::Format_RGB32));
+        // Side by side, the pane under the pointer.
+        backend.setCompareMode(Backend::SideBySide);
+        backend.setHoveredScan(1);
+        QVERIFY(backend.saveSlice(dir.path() + "/second.png"));
+        QCOMPARE(QImage(dir.path() + "/second.png").convertToFormat(QImage::Format_Grayscale8),
+                 scan::squarePixels(first, 0, secondAlone()));
+    }
+
+    void backendDrawsOnlyWhatThePairShows() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/t1.nii", placedNifti(1, 2, 3, {0, 0, 0}, "T1")));
+        QVERIFY(write(dir.path() + "/flair.nii", placedNifti(1, 2, 3, {0, 0, 0}, "FLAIR")));
+        Backend backend;
+        backend.openPath(dir.path() + "/t1.nii");
+        QTRY_VERIFY(backend.loaded());
+        backend.openSecondPath(dir.path() + "/flair.nii");
+        QTRY_VERIFY(backend.secondLoaded());
+        PlaneView *views[3] = {backend.planeView(0), backend.planeView(1), backend.planeView(2)};
+        QList<std::shared_ptr<QSignalSpy>> images, seconds;
+        for (PlaneView *view : views) {
+            images << std::make_shared<QSignalSpy>(view, &PlaneView::imageChanged);
+            seconds << std::make_shared<QSignalSpy>(view, &PlaneView::secondImageChanged);
+        }
+        auto drawn = [](const QList<std::shared_ptr<QSignalSpy>> &spies) {
+            QList<int> counts;
+            for (const auto &spy : spies)
+                counts << int(spy->size());
+            return counts;
+        };
+
+        // Side by side, only the active plane is drawn, once for each pane.
+        QVERIFY(!views[0]->secondImage().isNull());
+        QVERIFY(views[1]->secondImage().isNull());
+        QVERIFY(views[1]->image().isNull());
+        backend.brighten(0.1, 1);
+        QCOMPARE(drawn(images), QList<int>({1, 0, 0}));
+        QCOMPARE(drawn(seconds), QList<int>({1, 0, 0}));
+        // The overlay's strength and colours change nothing that shows here.
+        backend.setOverlayOpacity(30);
+        backend.setOverlayColored(false);
+        backend.setOverlayColored(true);
+        QCOMPARE(drawn(images), QList<int>({1, 0, 0}));
+        // Overlaid, one picture per plane, and the second's own isn't drawn.
+        backend.setCompareMode(Backend::Overlay);
+        backend.setOverlayOpacity(40);
+        backend.setOverlayColored(false);
+        QCOMPARE(drawn(images), QList<int>({4, 0, 0}));
+        QCOMPARE(drawn(seconds), QList<int>({1, 0, 0}));
+        // Stepping through the slices draws one picture a slice.
+        backend.step(-1);
+        QCOMPARE(drawn(images), QList<int>({5, 0, 0}));
+        // The grid draws the other two planes once, overlaid.
+        backend.setLayout(1);
+        QCOMPARE(drawn(images), QList<int>({5, 1, 1}));
+        QCOMPARE(drawn(seconds), QList<int>({1, 0, 0}));
+        QCOMPARE(views[1]->image().format(), QImage::Format_RGB32);
+        backend.setCompareMode(Backend::SideBySide);
+        QCOMPARE(drawn(images), QList<int>({5, 1, 1}));
+    }
+
+    void windowComparesTwoScans() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QVERIFY(write(dir.path() + "/t1.nii", placedNifti(1, 2, 3, {0, 0, 0}, "T1")));
+        // One voxel further left: the first's voxel x is its x - 1.
+        QVERIFY(write(dir.path() + "/flair.nii", placedNifti(1, 2, 3, {1, 0, 0}, "FLAIR")));
+        FakePicker picker;
+        Backend backend(&picker);
+        backend.openPath(dir.path() + "/t1.nii");
+        QTRY_VERIFY(backend.loaded());
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QQuickItem *root = window->contentItem();
+        auto text = [&](const QString &name) { return item(root, name)->property("text").toString(); };
+
+        auto *first = item(root, "view");
+        auto *secondPane = item(root, "second");
+        auto *second = item(root, "second.view");
+        QVERIFY(first && secondPane && second);
+        QVERIFY(!secondPane->isVisible());
+        QVERIFY(!item(root, "compare")->isVisible());
+
+        // D says how to open a second scan while there is none.
+        QTest::keyClick(window, Qt::Key_D);
+        QCOMPARE(text("error"), QString("Shift+O opens a second scan to compare with this one"));
+
+        // Shift+O asks for it with its own dialog, and it opens beside the
+        // first, at the same size.
+        QTest::keyClick(window, Qt::Key_O, Qt::ShiftModifier);
+        QCOMPARE(picker.askedSecond, 1);
+        QCOMPARE(picker.asked, 0);
+        emit picker.secondSelected(QUrl::fromLocalFile(dir.path() + "/flair.nii"));
+        QTRY_VERIFY(backend.secondLoaded());
+        QTRY_VERIFY(secondPane->isVisible());
+        QCOMPARE(second->size(), first->size());
+        QVERIFY(second->mapToScene({0, 0}).x() > first->mapToScene({first->width(), 0}).x());
+        QCOMPARE(text("second.label"), QString("Slice 2 of 2"));
+        QCOMPARE(text("secondName"), QString("Compared with FLAIR · Shift+D to close"));
+        QCOMPARE(text("compare"), QString("Side by side · D to change"));
+        QVERIFY(text("window").startsWith("First scan: window "));
+        QVERIFY(item(root, "secondWindow")->isVisible());
+        QVERIFY(!item(root, "linedUp")->isVisible());
+
+        // Zoom and pan are shared, from the keys and from either pane.
+        auto offset = [](QQuickItem *view) { return view->property("offset").toPointF(); };
+        QTest::keyClick(window, Qt::Key_Plus);
+        QCOMPARE(second->property("zoom").toDouble(), 1.25);
+        QTest::keyClick(window, Qt::Key_Left, Qt::ShiftModifier);
+        QVERIFY(!offset(first).isNull());
+        QCOMPARE(offset(second), offset(first));
+        auto place = [&](QQuickItem *view, double column, double row) {
+            QPointF at;
+            QMetaObject::invokeMethod(view, "fromImage", Q_RETURN_ARG(QPointF, at), Q_ARG(double, column), Q_ARG(double, row));
+            return view->mapToScene(at).toPoint();
+        };
+        QTest::keyClick(window, Qt::Key_0);
+        const QPoint middle = place(second, 2, 1.5);
+        QWheelEvent event(middle, window->mapToGlobal(middle), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::ControlModifier,
+                          Qt::NoScrollPhase, false);
+        QGuiApplication::sendEvent(window, &event);
+        QCOMPARE(second->property("zoom").toDouble(), 1.25);
+        QCOMPARE(first->property("zoom").toDouble(), 1.25);
+        QCOMPARE(offset(first), offset(second));
+        QTest::keyClick(window, Qt::Key_0);
+        QCOMPARE(second->property("zoom").toDouble(), 1.0);
+
+        // The pointer in one pane is marked at the same place in the other,
+        // and reads both scans.
+        backend.setSlice(1);
+        auto *marker = item(root, "second.marker");
+        auto *firstMarker = item(root, "marker");
+        QVERIFY(marker && firstMarker && !marker->isVisible());
+        QTest::mouseMove(window, place(first, 3.5, 2.5));
+        QTRY_VERIFY(marker->isVisible());
+        QVERIFY(!firstMarker->isVisible());
+        const QPointF ring = marker->mapToScene({marker->width() / 2, marker->height() / 2});
+        QVERIFY((ring - QPointF(place(second, 3.5, 2.5))).manhattanLength() <= 2);
+        QCOMPARE(text("probe"), QString("Voxel 4, 3, 2 · Value 23, second scan 22"));
+
+        // Brightness and contrast follow the pointer's pane; with Alt they
+        // are always the second's.
+        QTest::mouseMove(window, place(second, 1.5, 1.5));
+        QCOMPARE(backend.hoveredScan(), 1);
+        QTRY_VERIFY(firstMarker->isVisible());
+        const double level = backend.windowLevel(), secondLevel = backend.secondWindowLevel();
+        QTest::keyClick(window, Qt::Key_B);
+        QVERIFY(backend.secondWindowLevel() < secondLevel);
+        QCOMPARE(backend.windowLevel(), level);
+        QTest::keyClick(window, Qt::Key_R);
+        QCOMPARE(backend.secondWindowLevel(), secondLevel);
+        QTest::mouseMove(window, place(first, 1.5, 1.5));
+        QCOMPARE(backend.hoveredScan(), 0);
+        QTest::keyClick(window, Qt::Key_B, Qt::AltModifier);
+        QVERIFY(backend.secondWindowLevel() < secondLevel);
+        QCOMPARE(backend.windowLevel(), level);
+        QTest::keyClick(window, Qt::Key_R, Qt::AltModifier);
+        QCOMPARE(backend.secondWindowLevel(), secondLevel);
+
+        // D shows them overlaid, the second alone, the first alone, and side
+        // by side again; , and . weaken and strengthen the overlay, and
+        // Shift+H turns it gray.
+        QTest::keyClick(window, Qt::Key_D);
+        QCOMPARE(backend.compareMode(), int(Backend::Overlay));
+        QVERIFY(!secondPane->isVisible());
+        QCOMPARE(text("compare"), QString("Overlay 50% · D to change"));
+        QTest::keyClick(window, Qt::Key_Comma);
+        QCOMPARE(backend.overlayOpacity(), 40);
+        QTest::keyClick(window, Qt::Key_Period);
+        QTest::keyClick(window, Qt::Key_Period);
+        QCOMPARE(backend.overlayOpacity(), 60);
+        QTest::keyClick(window, Qt::Key_H, Qt::ShiftModifier);
+        QVERIFY(!backend.overlayColored());
+        QCOMPARE(text("compare"), QString("Overlay 60% in gray · D to change"));
+        QTest::keyClick(window, Qt::Key_H, Qt::ShiftModifier);
+        QCOMPARE(text("compare"), QString("Overlay 60% · D to change"));
+        QTest::keyClick(window, Qt::Key_D);
+        QCOMPARE(text("compare"), QString("Second scan alone · D to change"));
+        QTest::keyClick(window, Qt::Key_D);
+        QCOMPARE(text("compare"), QString("First scan alone · D to change"));
+        QTest::keyClick(window, Qt::Key_D);
+        QCOMPARE(backend.compareMode(), int(Backend::SideBySide));
+        QVERIFY(secondPane->isVisible());
+
+        // The grid overlays them in all three planes, and D passes side by
+        // side over there.
+        QTest::keyClick(window, Qt::Key_V);
+        QCOMPARE(backend.layout(), 1);
+        QVERIFY(!secondPane->isVisible());
+        QCOMPARE(text("panel.compare"), QString("Overlay 60% · D to change"));
+        QList<int> modes;
+        for (int i = 0; i < 3; ++i) {
+            QTest::keyClick(window, Qt::Key_D);
+            modes << backend.compareMode();
+        }
+        QCOMPARE(modes, QList<int>({2, 3, 1}));
+        for (int plane = 0; plane < 3; ++plane)
+            QCOMPARE(backend.planeView(plane)->image().format(), QImage::Format_RGB32);
+        QTest::keyClick(window, Qt::Key_V);
+        QCOMPARE(backend.compareMode(), int(Backend::Overlay));
+
+        // E saves what shows, overlay and all.
+        QTest::keyClick(window, Qt::Key_E);
+        emit picker.saveSelected(QUrl::fromLocalFile(dir.path() + "/saved.png"));
+        QCOMPARE(QImage(dir.path() + "/saved.png").convertToFormat(QImage::Format_RGB32),
+                 scan::squarePixels(*loadScan(dir.path() + "/t1.nii").volume, 0, backend.image()).convertToFormat(QImage::Format_RGB32));
+
+        // Shift+D closes the second scan.
+        QTest::keyClick(window, Qt::Key_D, Qt::ShiftModifier);
+        QVERIFY(!backend.secondLoaded());
+        QVERIFY(!item(root, "compare")->isVisible());
+        QVERIFY(!item(root, "secondName")->isVisible());
+        QVERIFY(text("window").startsWith("Window "));
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void exportDrawsASecondScanOver() {
+        QTemporaryDir dir;
+        const QString t1 = dir.path() + "/t1.nii", flair = dir.path() + "/flair.nii";
+        QVERIFY(write(t1, placedNifti(1, 2, 3, {0, 0, 0}, "T1")));
+        QVERIFY(write(flair, placedNifti(2, 2, 3, {1, 0, 0}, "FLAIR")));
+        QVERIFY(write(dir.path() + "/far.nii", placedNifti(1, 2, 3, {500, 0, 0}, "Elsewhere")));
+        QByteArray out, errors;
+        QCOMPARE(runOmari({"export", t1, dir.path() + "/plain.png", "--slice", "2"}, &out), 0);
+        QCOMPARE(runOmari({"export", t1, dir.path() + "/over.png", "--slice", "2", "--overlay", flair, "--opacity", "70",
+                           "--json"}, &out), 0);
+        const QJsonObject overlay = QJsonDocument::fromJson(out).object().value("overlay").toObject();
+        QCOMPARE(overlay.value("opacity").toInt(), 70);
+        QCOMPARE(overlay.value("lined_up_by").toString(), QString("position"));
+
+        // The second, on the first's grid, through its own window, in colour.
+        const QImage plain = QImage(dir.path() + "/plain.png").convertToFormat(QImage::Format_RGB32);
+        const QImage over = QImage(dir.path() + "/over.png").convertToFormat(QImage::Format_RGB32);
+        QVERIFY(plain.size() == over.size() && plain != over);
+        const LoadResult readA = loadScan(t1), readB = loadScan(flair);
+        const Volume &a = *readA.volume;
+        const Volume &b = *readB.volume;
+        const QImage expected = scan::overlay(scan::renderSlice(a, 0, 1, 0, (a.high + a.low) / 2.0, a.high - a.low),
+                                              *scan::resample(b, a), 0, 1, (b.high + b.low) / 2.0, b.high - b.low, 0.7, true);
+        QCOMPARE(over, scan::squarePixels(a, 0, expected).convertToFormat(QImage::Format_RGB32));
+
+        QCOMPARE(runOmari({"export", t1, dir.path() + "/x.png", "--overlay", flair, "--opacity", "150"}, &out, &errors), 1);
+        QVERIFY(errors.contains("--opacity"));
+        QCOMPARE(runOmari({"export", t1, dir.path() + "/x.png", "--overlay", dir.path() + "/far.nii"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("don't overlap"), errors.constData());
+        QVERIFY(!QFile::exists(dir.path() + "/x.png"));
     }
 };
 

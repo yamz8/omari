@@ -113,6 +113,14 @@ PortalFilePicker::~PortalFilePicker() {
 }
 
 void PortalFilePicker::openScan() {
+    openFile(tr("Open Scan"), Opening);
+}
+
+void PortalFilePicker::openSecondScan() {
+    openFile(tr("Open a Scan to Compare"), OpeningSecond);
+}
+
+void PortalFilePicker::openFile(const QString &title, Purpose purpose) {
     QVariantMap options;
     options.insert(QStringLiteral("accept_label"), tr("Open"));
     options.insert(QStringLiteral("modal"), true);
@@ -121,7 +129,7 @@ void PortalFilePicker::openScan() {
     options.insert(QStringLiteral("filters"), QVariant::fromValue(scanFilters()));
     options.insert(QStringLiteral("current_filter"), QVariant::fromValue(scanFilter()));
 
-    requestFile(QStringLiteral("OpenFile"), tr("Open Scan"), options);
+    requestFile(QStringLiteral("OpenFile"), title, options, purpose);
 }
 
 void PortalFilePicker::saveImage(const QUrl &suggestedUrl) {
@@ -136,7 +144,7 @@ void PortalFilePicker::saveImage(const QUrl &suggestedUrl) {
     options.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{png}));
     options.insert(QStringLiteral("current_filter"), QVariant::fromValue(png));
 
-    requestFile(QStringLiteral("SaveFile"), tr("Save Slice"), options);
+    requestFile(QStringLiteral("SaveFile"), tr("Save Slice"), options, Saving);
 }
 
 bool PortalFilePicker::connectToRequestPath(const QString &path) {
@@ -157,7 +165,8 @@ void PortalFilePicker::closePendingRequest() {
         QStringLiteral("org.freedesktop.portal.Request"), QStringLiteral("Close")));
 }
 
-void PortalFilePicker::requestFile(const QString &method, const QString &title, QVariantMap options) {
+void PortalFilePicker::requestFile(const QString &method, const QString &title, QVariantMap options,
+                                   Purpose purpose) {
     // A request whose Response never arrives (the portal crashed or was
     // killed with the dialog up) must not wedge every later dialog behind
     // it: close the stuck one best-effort and replace it.
@@ -187,7 +196,7 @@ void PortalFilePicker::requestFile(const QString &method, const QString &title, 
         QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2").arg(sender, token);
 
     m_pending = true;
-    m_saving = method == QStringLiteral("SaveFile");
+    m_purpose = purpose;
     if (!connectToRequestPath(predictedPath)) {
         clearPending();
         emit failed(tr("Could not listen for the portal file picker response."));
@@ -234,7 +243,7 @@ void PortalFilePicker::requestFile(const QString &method, const QString &title, 
 }
 
 void PortalFilePicker::handleResponse(uint response, const QVariantMap &results) {
-    const bool saving = m_saving;
+    const Purpose purpose = m_purpose;
     clearPending();
 
     if (response != 0)
@@ -243,8 +252,10 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
     const QStringList uris = results.value(QStringLiteral("uris")).toStringList();
     if (uris.isEmpty())
         return;
-    if (saving)
+    if (purpose == Saving)
         emit saveSelected(QUrl(uris.first()));
+    else if (purpose == OpeningSecond)
+        emit secondSelected(QUrl(uris.first()));
     else
         emit openSelected(QUrl(uris.first()));
 }

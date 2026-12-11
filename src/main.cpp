@@ -58,12 +58,15 @@ int main(int argc, char *argv[]) {
     Backend backend(&picker);
     qmlRegisterType<SliceItem>("Omari", 1, 0, "SliceView");
     // A relative path is the shell's, so it is resolved before anything else.
-    // `omari open scan` and `omari scan` both open it.
+    // `omari open scan` and `omari scan` both open it; a second scan after it
+    // opens beside it, to compare, once the first is read.
     QStringList arguments = app.arguments().mid(1);
     if (arguments.value(0) == "open")
         arguments.removeFirst();
     if (!arguments.isEmpty())
         backend.openPath(QFileInfo(arguments.constFirst()).absoluteFilePath());
+    if (arguments.size() > 1)
+        backend.openSecondPath(QFileInfo(arguments.at(1)).absoluteFilePath());
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

@@ -33,14 +33,52 @@ ColumnLayout {
     function number(value, decimals) {
         return Number(value).toLocaleString(Qt.locale(translator.language), 'f', decimals)
     }
+    // A voxel's value, with decimals only when it has them.
+    function value(v) {
+        return lines.number(v, Number.isInteger(v) ? 0 : 2)
+    }
 
+    // How the pair shows, with the strength of an overlay.
+    function compareText(mode, opacity, colored) {
+        switch (mode) {
+        case 0: return qsTr("Side by side")
+        case 1: return colored ? qsTr("Overlay %1%").arg(lines.number(opacity, 0)) : qsTr("Overlay %1% in gray").arg(lines.number(opacity, 0))
+        case 2: return qsTr("Second scan alone")
+        default: return qsTr("First scan alone")
+        }
+    }
+
+    Label {
+        objectName: lines.prefix + "compare"
+        Layout.fillWidth: true
+        visible: backend.secondLoaded
+        text: qsTr("%1 · D to change").arg(lines.compareText(backend.compareMode, backend.overlayOpacity, backend.overlayColored))
+        color: "#e0e0e0"
+        horizontalAlignment: lines.alignment
+        wrapMode: Text.Wrap
+    }
+    // With a second scan, each has its own window; the one the keys change
+    // reads brighter.
     Label {
         objectName: lines.prefix + "window"
         Layout.fillWidth: true
-        text: qsTr("Window %1 · Level %2").arg(lines.number(backend.windowWidth, 0)).arg(lines.number(backend.windowLevel, 0))
-        color: "#a0a0a0"
+        text: backend.secondLoaded
+              ? qsTr("First scan: window %1 · Level %2").arg(lines.number(backend.windowWidth, 0)).arg(lines.number(backend.windowLevel, 0))
+              : qsTr("Window %1 · Level %2").arg(lines.number(backend.windowWidth, 0)).arg(lines.number(backend.windowLevel, 0))
+        color: backend.secondLoaded && backend.windowScan === 0 ? "#e0e0e0" : "#a0a0a0"
         horizontalAlignment: lines.alignment
-        elide: lines.elision
+        // Wrapped rather than cut short, which would lose which scan it is.
+        wrapMode: Text.Wrap
+    }
+    Label {
+        objectName: lines.prefix + "secondWindow"
+        Layout.fillWidth: true
+        visible: backend.secondLoaded
+        text: qsTr("Second scan: window %1 · Level %2").arg(lines.number(backend.secondWindowWidth, 0)).arg(lines.number(backend.secondWindowLevel, 0))
+        color: backend.windowScan === 1 ? "#e0e0e0" : "#a0a0a0"
+        horizontalAlignment: lines.alignment
+        // Wrapped rather than cut short, which would lose which scan it is.
+        wrapMode: Text.Wrap
     }
     Label {
         objectName: lines.prefix + "zoom"
@@ -54,7 +92,10 @@ ColumnLayout {
         objectName: lines.prefix + "probe"
         Layout.fillWidth: true
         visible: lines.probed.value !== undefined
-        text: visible ? qsTr("Voxel %1, %2, %3 · Value %4").arg(lines.number(lines.probed.x + 1, 0)).arg(lines.number(lines.probed.y + 1, 0)).arg(lines.number(lines.probed.z + 1, 0)).arg(lines.number(lines.probed.value, Number.isInteger(lines.probed.value) ? 0 : 2)) : ""
+        text: !visible ? ""
+              : lines.probed.second !== undefined
+              ? qsTr("Voxel %1, %2, %3 · Value %4, second scan %5").arg(lines.number(lines.probed.x + 1, 0)).arg(lines.number(lines.probed.y + 1, 0)).arg(lines.number(lines.probed.z + 1, 0)).arg(lines.value(lines.probed.value)).arg(lines.value(lines.probed.second))
+              : qsTr("Voxel %1, %2, %3 · Value %4").arg(lines.number(lines.probed.x + 1, 0)).arg(lines.number(lines.probed.y + 1, 0)).arg(lines.number(lines.probed.z + 1, 0)).arg(lines.value(lines.probed.value))
         color: "#e0e0e0"
         horizontalAlignment: lines.alignment
         elide: lines.elision

@@ -16,13 +16,17 @@ public:
     ~PortalFilePicker() override;
 
     void openScan() override;
+    void openSecondScan() override;
     void saveImage(const QUrl &suggestedUrl) override;
 
 private slots:
     void handleResponse(uint response, const QVariantMap &results);
 
 private:
-    void requestFile(const QString &method, const QString &title, QVariantMap options);
+    // What a request is for, so that its answer goes where it was asked from.
+    enum Purpose { Opening, OpeningSecond, Saving };
+    void requestFile(const QString &method, const QString &title, QVariantMap options, Purpose purpose);
+    void openFile(const QString &title, Purpose purpose);
     bool connectToRequestPath(const QString &path);
     void clearPending();
     // Best-effort Close of the pending portal request, if there is one.
@@ -30,7 +34,7 @@ private:
 
     QString m_pendingPath;
     bool m_pending = false;
-    bool m_saving = false;
+    Purpose m_purpose = Opening;
     // Bumped per request, so a late reply for a replaced request is ignored.
     int m_pendingGeneration = 0;
     QDBusPendingCallWatcher *m_pendingWatcher = nullptr;

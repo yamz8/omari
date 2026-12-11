@@ -18,37 +18,56 @@ QPointF millimeters(const Volume &volume, int plane, QPointF pixel) {
     return {pixel.x() * mm.width(), pixel.y() * mm.height()};
 }
 
-// Where each voxel of one axis of the new grid falls on the same axis of the
-// scan being sampled: the two voxels around it and how far it is from the
-// first. One that falls outside is marked so.
-struct Step {
-    int from = 0, to = 0;
-    float weight = 0;
-    bool inside = false;
-};
+// The grid's voxel steps in the patient: column a is how far, in
+// millimeters along left, posterior and superior, one voxel along axis a goes.
+using Matrix = std::array<std::array<double, 3>, 3>;
 
-// `start` is where the new grid's first voxel falls in the scan's voxels,
-// and `stride` how many of the scan's voxels one of the new grid's spans.
-QVector<Step> steps(int count, double start, double stride, int size) {
-    QVector<Step> out(count);
-    for (int i = 0; i < count; ++i) {
-        const double at = start + i * stride;
-        Step &step = out[i];
-        // A voxel fills half a voxel either side of its centre, so a point
-        // that close to the edge is still inside, and takes the edge's value.
-        step.inside = at >= -0.5 && at <= size - 0.5;
-        const double clamped = std::clamp(at, 0.0, double(size - 1));
-        step.from = std::min(int(std::floor(clamped)), size - 1);
-        step.to = std::min(step.from + 1, size - 1);
-        step.weight = float(clamped - step.from);
-    }
-    return out;
+Matrix voxelSteps(const Volume &v) {
+    const double spacing[3] = {v.sx, v.sy, v.sz};
+    Matrix m;
+    for (int b = 0; b < 3; ++b)
+        for (int a = 0; a < 3; ++a)
+            m[b][a] = v.axes[a][b] * spacing[a];
+    return m;
+}
+
+// The inverse of a matrix, or nothing when it has none (axes that don't
+// span the space, which no scan that reads has).
+bool invert(const Matrix &m, Matrix *out) {
+    const double det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+                       - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                       + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if (!(std::abs(det) > 1e-12))
+        return false;
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) {
+            // The cofactor of (c, r), which the adjugate puts at (r, c).
+            const int r1 = (c + 1) % 3, r2 = (c + 2) % 3, c1 = (r + 1) % 3, c2 = (r + 2) % 3;
+            (*out)[r][c] = (m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1]) / det;
+        }
+    return true;
 }
 
 // Between two values. A point right on a voxel takes it as it is, without
-// reading its neighbour, which may be missing or not a number.
+// mixing in its neighbour, which may be missing or not a number.
 float mix(float a, float b, float weight) {
     return weight == 0 ? a : a + (b - a) * weight;
+}
+
+// Where along one axis of a scan a point falls: the two voxels around it and
+// how far it is from the first.
+struct Along {
+    int from = 0, to = 0;
+    float weight = 0;
+};
+
+Along along(double at, int size) {
+    Along a;
+    const double clamped = std::clamp(at, 0.0, double(size - 1));
+    a.from = std::min(int(std::floor(clamped)), size - 1);
+    a.to = std::min(a.from + 1, size - 1);
+    a.weight = float(clamped - a.from);
+    return a;
 }
 
 }
@@ -56,11 +75,22 @@ float mix(float a, float b, float weight) {
 namespace scan {
 
 std::array<double, 3> toPatient(const Volume &v, double x, double y, double z) {
-    return {v.origin[0] + x * v.sx, v.origin[1] + y * v.sy, v.origin[2] + z * v.sz};
+    const Matrix m = voxelSteps(v);
+    std::array<double, 3> mm;
+    for (int b = 0; b < 3; ++b)
+        mm[b] = v.origin[b] + m[b][0] * x + m[b][1] * y + m[b][2] * z;
+    return mm;
 }
 
 std::array<double, 3> toVoxel(const Volume &v, const std::array<double, 3> &mm) {
-    return {(mm[0] - v.origin[0]) / v.sx, (mm[1] - v.origin[1]) / v.sy, (mm[2] - v.origin[2]) / v.sz};
+    Matrix inverse;
+    if (!invert(voxelSteps(v), &inverse))
+        return {0, 0, 0};
+    std::array<double, 3> voxel;
+    for (int a = 0; a < 3; ++a)
+        voxel[a] = inverse[a][0] * (mm[0] - v.origin[0]) + inverse[a][1] * (mm[1] - v.origin[1])
+                   + inverse[a][2] * (mm[2] - v.origin[2]);
+    return voxel;
 }
 
 RegionStats ellipseStats(const Volume &v, int plane, int slice, int time, double centerColumn, double centerRow,
@@ -132,7 +162,7 @@ double angle(const Volume &volume, int plane, QPointF a, QPointF vertex, QPointF
     return std::atan2(std::abs(cross), dot) * 180 / M_PI;
 }
 
-std::shared_ptr<const Volume> resample(const Volume &moving, const Volume &fixed, int time) {
+std::shared_ptr<const Volume> resample(const Volume &moving, const Volume &fixed, int time, qsizetype *covered) {
     auto out = std::make_shared<Volume>();
     out->nx = fixed.nx;
     out->ny = fixed.ny;
@@ -144,23 +174,42 @@ std::shared_ptr<const Volume> resample(const Volume &moving, const Volume &fixed
     out->oriented = fixed.oriented;
     out->located = fixed.located;
     std::copy_n(fixed.origin, 3, out->origin);
+    std::copy_n(&fixed.axes[0][0], 9, &out->axes[0][0]);
     out->description = moving.description;
     out->modality = moving.modality;
     out->details = moving.details;
+    if (covered)
+        *covered = 0;
 
-    // Both grids run along the patient's axes, so each axis is worked out on
-    // its own: where the fixed grid's first voxel falls in the moving one's,
-    // and how far one step goes. Without both positions, the centres meet.
+    // Fixed voxel (x, y, z) falls at start + x * step[0] + y * step[1] +
+    // z * step[2] in the moving scan's voxels. Placed in the patient, that
+    // follows both grids' true directions, so two scans tilted differently
+    // still meet where they should. Without both positions, the centres
+    // meet and the grids are taken to run the same way.
     const int fixedSize[3] = {fixed.nx, fixed.ny, fixed.nz};
     const int movingSize[3] = {moving.nx, moving.ny, moving.nz};
     const double fixedSpacing[3] = {fixed.sx, fixed.sy, fixed.sz};
     const double movingSpacing[3] = {moving.sx, moving.sy, moving.sz};
-    const bool located = fixed.located && moving.located;
-    QVector<Step> axis[3];
-    for (int a = 0; a < 3; ++a) {
-        const double first = located ? (fixed.origin[a] - moving.origin[a]) / movingSpacing[a]
-                                     : (movingSize[a] - 1) / 2.0 - (fixedSize[a] - 1) / 2.0 * fixedSpacing[a] / movingSpacing[a];
-        axis[a] = steps(fixedSize[a], first, fixedSpacing[a] / movingSpacing[a], movingSize[a]);
+    double start[3];
+    double step[3][3] = {};
+    Matrix toMoving;
+    if (fixed.located && moving.located && invert(voxelSteps(moving), &toMoving)) {
+        const Matrix across = voxelSteps(fixed);
+        for (int b = 0; b < 3; ++b) {
+            start[b] = 0;
+            for (int c = 0; c < 3; ++c)
+                start[b] += toMoving[b][c] * (fixed.origin[c] - moving.origin[c]);
+            for (int a = 0; a < 3; ++a) {
+                step[a][b] = 0;
+                for (int c = 0; c < 3; ++c)
+                    step[a][b] += toMoving[b][c] * across[c][a];
+            }
+        }
+    } else {
+        for (int a = 0; a < 3; ++a) {
+            step[a][a] = fixedSpacing[a] / movingSpacing[a];
+            start[a] = (movingSize[a] - 1) / 2.0 - (fixedSize[a] - 1) / 2.0 * step[a][a];
+        }
     }
 
     out->voxels.resize(qsizetype(out->nx) * out->ny * out->nz);
@@ -175,29 +224,46 @@ std::shared_ptr<const Volume> resample(const Volume &moving, const Volume &fixed
     const float outside = moving.min;
     float *to = out->voxels.data();
 
-    // Each slice of the new grid is filled on its own, side by side.
+    // Each slice of the new grid is filled on its own, side by side, and
+    // counts the voxels it covers.
     QList<int> slices(out->nz);
     std::iota(slices.begin(), slices.end(), 0);
+    QVector<qsizetype> inside(out->nz, 0);
     QtConcurrent::blockingMap(slices, [&](int z) {
-        const Step &sz = axis[2][z];
         float *line = to + qsizetype(z) * out->ny * out->nx;
         for (int y = 0; y < out->ny; ++y) {
-            const Step &sy = axis[1][y];
             for (int x = 0; x < out->nx; ++x, ++line) {
-                const Step &sx = axis[0][x];
-                if (!sz.inside || !sy.inside || !sx.inside) {
+                double at[3];
+                bool within = true;
+                for (int b = 0; b < 3; ++b) {
+                    at[b] = start[b] + x * step[0][b] + y * step[1][b] + z * step[2][b];
+                    // A point a rounding error off a voxel is on it, so that
+                    // it takes that voxel as it is.
+                    const double nearest = std::round(at[b]);
+                    if (std::abs(at[b] - nearest) < 1e-6)
+                        at[b] = nearest;
+                    // A voxel fills half a voxel either side of its centre,
+                    // so a point that close to the edge is still inside, and
+                    // takes the edge's value.
+                    within = within && at[b] >= -0.5 && at[b] <= movingSize[b] - 0.5;
+                }
+                if (!within) {
                     *line = outside;
                     continue;
                 }
+                ++inside[z];
+                const Along ax = along(at[0], moving.nx), ay = along(at[1], moving.ny), az = along(at[2], moving.nz);
                 auto across = [&](int yi, int zi) {
                     const float *p = from + zi * plane + yi * row;
-                    return mix(p[sx.from], p[sx.to], sx.weight);
+                    return mix(p[ax.from], p[ax.to], ax.weight);
                 };
-                auto down = [&](int zi) { return mix(across(sy.from, zi), across(sy.to, zi), sy.weight); };
-                *line = mix(down(sz.from), down(sz.to), sz.weight);
+                auto down = [&](int zi) { return mix(across(ay.from, zi), across(ay.to, zi), ay.weight); };
+                *line = mix(down(az.from), down(az.to), az.weight);
             }
         }
     });
+    if (covered)
+        *covered = std::accumulate(inside.begin(), inside.end(), qsizetype(0));
     measureRange(*out);
     return out;
 }

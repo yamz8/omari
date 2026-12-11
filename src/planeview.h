@@ -18,7 +18,12 @@ class PlaneView : public QObject {
     Q_OBJECT
     // 0 is axial, 1 coronal, 2 sagittal.
     Q_PROPERTY(int plane READ plane CONSTANT)
+    // What the plane's pane shows: the first scan, or with a second open,
+    // the two as backend.compareMode says.
     Q_PROPERTY(QImage image READ image NOTIFY imageChanged)
+    // The second scan alone, for the pane beside the first's when the two
+    // show side by side; drawn only then.
+    Q_PROPERTY(QImage secondImage READ secondImage NOTIFY secondImageChanged)
     // Width over height of the slice as it lies in the patient.
     Q_PROPERTY(double aspect READ aspect NOTIFY scanChanged)
     Q_PROPERTY(int sliceCount READ sliceCount NOTIFY scanChanged)
@@ -37,6 +42,7 @@ public:
 
     int plane() const { return m_plane; }
     QImage image() const { return m_image; }
+    QImage secondImage() const { return m_secondImage; }
     double aspect() const;
     int sliceCount() const;
     int slice() const;
@@ -58,6 +64,7 @@ public:
 
 signals:
     void imageChanged();
+    void secondImageChanged();
     void pointChanged();
     void scanChanged();
 
@@ -74,4 +81,6 @@ private:
     Backend *m_backend;
     QImage m_image;
     bool m_stale = true;
+    QImage m_secondImage;
+    bool m_secondStale = true;
 };
