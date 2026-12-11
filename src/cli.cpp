@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 
+#include <cmath>
 #include <cstdio>
 
 #include "volume.h"
@@ -61,6 +62,9 @@ int info(const QStringList &arguments) {
     const Volume &v = *result.volume;
 
     if (parser.isSet("json")) {
+        QJsonObject details;
+        for (const Detail &detail : v.details)
+            details.insert(detail.key, detail.value);
         QJsonArray series;
         for (const SeriesInfo &s : result.series) {
             series << QJsonObject{{"id", s.id}, {"number", s.number}, {"description", s.description},
@@ -77,6 +81,9 @@ int info(const QStringList &arguments) {
                           {"min", v.min},
                           {"max", v.max},
                           {"window", QJsonObject{{"width", v.high - v.low}, {"level", (v.high + v.low) / 2.0}}},
+                          {"origin_mm", v.located ? QJsonValue(QJsonArray{v.origin[0], v.origin[1], v.origin[2]})
+                                                  : QJsonValue(QJsonValue::Null)},
+                          {"details", details},
                           {"series", series}});
         return 0;
     }
@@ -88,6 +95,8 @@ int info(const QStringList &arguments) {
     print(stdout, QString("Values %1 to %2").arg(v.min).arg(v.max));
     print(stdout, v.oriented ? "Turned to the patient: x to the left, y to the back, z to the head"
                              : "No orientation in the file: the axes are the file's own");
+    if (v.located)
+        print(stdout, QString("Voxel 0,0,0 at %1, %2, %3 mm").arg(v.origin[0]).arg(v.origin[1]).arg(v.origin[2]));
     for (const SeriesInfo &s : result.series) {
         print(stdout, QString("%1 series %2  %3  %4 images  %5 x %6  %7")
                           .arg(s.id == result.seriesId ? "*" : " ")
@@ -97,6 +106,72 @@ int info(const QStringList &arguments) {
                           .arg(s.columns)
                           .arg(s.rows)
                           .arg(s.id));
+    }
+    for (const Detail &detail : v.details)
+        print(stdout, detail.key + ": " + detail.value);
+    return 0;
+}
+
+// Two numbers given as "a,b", or one standing for both when `single` is allowed.
+bool pair(const QString &text, double *a, double *b, bool single) {
+    const QStringList parts = text.split(',');
+    if (parts.size() > 2 || (parts.size() == 1 && !single))
+        return false;
+    bool okA = false, okB = false;
+    *a = parts[0].trimmed().toDouble(&okA);
+    *b = parts.size() == 2 ? parts[1].trimmed().toDouble(&okB) : *a;
+    return okA && (parts.size() == 1 || okB) && std::isfinite(*a) && std::isfinite(*b);
+}
+
+int stats(const QStringList &arguments) {
+    QCommandLineParser parser;
+    parser.setApplicationDescription("Measure the voxels inside an ellipse on one slice of a scan.");
+    parser.addHelpOption();
+    parser.addPositionalArgument("scan", "A NIfTI file, a DICOM file, or a folder of DICOM files");
+    parser.addOption({"plane", "axial (the default), coronal or sagittal", "plane", "axial"});
+    parser.addOption({"slice", "The slice, counted from 1; the middle one by default", "number"});
+    parser.addOption({"volume", "The volume of a time series, counted from 1", "number", "1"});
+    parser.addOption({"series", "The DICOM series, by its id", "id"});
+    parser.addOption({"center", "The ellipse's centre in the slice's pixels, as column,row", "column,row"});
+    parser.addOption({"radius", "The ellipse's radii in pixels, across and down; one for a circle of pixels", "a[,b]"});
+    parser.addOption({"json", "Print JSON"});
+    parser.process(QStringList{arguments[0] + " stats"} + arguments.mid(2));
+    if (parser.positionalArguments().size() != 1)
+        return fail("stats takes one scan. See omari stats --help.");
+    const QString path = parser.positionalArguments().constFirst();
+    const int plane = planes.indexOf(parser.value("plane"));
+    if (plane < 0)
+        return fail("--plane is axial, coronal or sagittal.");
+    double column = 0, row = 0, across = 0, down = 0;
+    if (!parser.isSet("center") || !pair(parser.value("center"), &column, &row, false))
+        return fail("--center is the column and row of the ellipse's centre, as 40,52.");
+    if (!parser.isSet("radius") || !pair(parser.value("radius"), &across, &down, true) || across <= 0 || down <= 0)
+        return fail("--radius is one radius above 0, or two as 10,6.");
+
+    const LoadResult result = loadScan(path, parser.isSet("series") ? parser.value("series") : QString());
+    if (!result.volume)
+        return fail(reason(result, path));
+    const Volume &v = *result.volume;
+    const int count = scan::sliceCount(v, plane);
+    bool ok = true;
+    const int slice = parser.isSet("slice") ? parser.value("slice").toInt(&ok) : count / 2 + 1;
+    if (!ok || slice < 1 || slice > count)
+        return fail(QString("--slice is 1 to %1 for this plane.").arg(count));
+    const int volume = parser.value("volume").toInt(&ok);
+    if (!ok || volume < 1 || volume > v.nt)
+        return fail(QString("--volume is 1 to %1 for this scan.").arg(v.nt));
+
+    const scan::RegionStats s = scan::ellipseStats(v, plane, slice - 1, volume - 1, column, row, across, down);
+    if (parser.isSet("json")) {
+        print(QJsonObject{{"plane", planes[plane]}, {"slice", slice}, {"volume", volume},
+                          {"center", QJsonArray{column, row}}, {"radius", QJsonArray{across, down}},
+                          {"count", double(s.count)}, {"mean", s.mean}, {"sd", s.sd}, {"min", s.min}, {"max", s.max},
+                          {"area_mm2", s.areaMm2}});
+    } else if (s.count == 0) {
+        print(stdout, QString("No voxels inside, on %1 slice %2; the ellipse covers %3 mm2").arg(planes[plane]).arg(slice).arg(s.areaMm2));
+    } else {
+        print(stdout, QString("%1 voxels on %2 slice %3, %4 mm2").arg(s.count).arg(planes[plane]).arg(slice).arg(s.areaMm2));
+        print(stdout, QString("Mean %1, sd %2, min %3, max %4").arg(s.mean).arg(s.sd).arg(s.min).arg(s.max));
     }
     return 0;
 }
@@ -194,13 +269,14 @@ QString cliSummary() {
            "Commands that need no display (omari <command> --help for options):\n"
            "  info <scan>                   Describe a scan and the series beside it\n"
            "  export <scan> <output.png>    Save one slice as a PNG\n"
+           "  stats <scan>                  Measure the voxels in an ellipse on a slice\n"
            "  skill [install]               Print the skill for coding agents, or install it\n\n"
            "A scan is a NIfTI file (.nii, .nii.gz), a DICOM file with the rest of its\n"
            "series, or a folder holding DICOM series.";
 }
 
 bool isCliCommand(const QString &word) {
-    return QStringList{"info", "export", "skill", "help"}.contains(word);
+    return QStringList{"info", "export", "stats", "skill", "help"}.contains(word);
 }
 
 int runCli(const QStringList &arguments) {
@@ -209,6 +285,8 @@ int runCli(const QStringList &arguments) {
         return info(arguments);
     if (command == "export")
         return exportSlice(arguments);
+    if (command == "stats")
+        return stats(arguments);
     if (command == "skill")
         return skill(arguments);
     print(stdout, "Usage: omari [command] [options]\n\n" + cliSummary());

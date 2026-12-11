@@ -16,6 +16,55 @@ LoadResult failure(const QString &error, const QString &detail) {
     return result;
 }
 
+void measureRange(Volume &volume) {
+    // The display range comes from a histogram of a sample of the voxels: a
+    // few very bright ones (fat, flow, noise spikes) would otherwise leave
+    // the rest of the scan nearly black.
+    const qsizetype count = volume.voxels.size();
+    const qsizetype every = std::max<qsizetype>(1, count / 2000000);
+    float lowest = INFINITY, highest = -INFINITY;
+    for (qsizetype i = 0; i < count; i += every) {
+        const float v = volume.voxels[i];
+        if (!std::isfinite(v))
+            continue;
+        lowest = std::min(lowest, v);
+        highest = std::max(highest, v);
+    }
+    if (!(lowest <= highest))
+        lowest = 0, highest = 1;
+    if (highest <= lowest)
+        highest = lowest + 1;
+    const int bins = 4096;
+    QVector<qsizetype> histogram(bins, 0);
+    qsizetype sampled = 0;
+    const double scale = (bins - 1) / double(highest - lowest);
+    for (qsizetype i = 0; i < count; i += every) {
+        const float v = volume.voxels[i];
+        if (!std::isfinite(v))
+            continue;
+        ++histogram[int((v - lowest) * scale)];
+        ++sampled;
+    }
+    auto percentile = [&](double fraction) {
+        const qsizetype target = qsizetype(sampled * fraction);
+        qsizetype seen = 0;
+        for (int bin = 0; bin < bins; ++bin) {
+            seen += histogram[bin];
+            if (seen > target)
+                return float(lowest + bin / scale);
+        }
+        return highest;
+    };
+    volume.min = lowest;
+    volume.max = highest;
+    volume.low = percentile(0.005);
+    volume.high = percentile(0.995);
+    if (volume.high <= volume.low) {
+        volume.low = lowest;
+        volume.high = highest;
+    }
+}
+
 std::shared_ptr<const Volume> finish(Volume in, const double directions[3][3], bool oriented) {
     // Give each patient axis the voxel axis that runs most along it, taking
     // the strongest pairs first so that an oblique scan still uses each once.
@@ -58,6 +107,23 @@ std::shared_ptr<const Volume> finish(Volume in, const double directions[3][3], b
     out->oriented = oriented;
     out->description = in.description;
     out->modality = in.modality;
+    out->details = std::move(in.details);
+
+    // A flipped axis starts from the file's last voxel along it, so the
+    // origin moves to that end. The file's own direction is followed there,
+    // so the corner is where it truly lies even in an oblique scan.
+    out->located = in.located && oriented;
+    std::copy_n(in.origin, 3, out->origin);
+    for (int a = 0; a < 3 && out->located; ++a) {
+        if (!flip[a])
+            continue;
+        const int v = source[a];
+        const double length = std::hypot(directions[0][v], directions[1][v], directions[2][v]);
+        if (length <= 0)
+            continue;
+        for (int b = 0; b < 3; ++b)
+            out->origin[b] += directions[b][v] / length * spacing[v] * (size[v] - 1);
+    }
 
     const bool unchanged = source[0] == 0 && source[1] == 1 && source[2] == 2 && !flip[0] && !flip[1] && !flip[2];
     if (unchanged) {
@@ -84,52 +150,7 @@ std::shared_ptr<const Volume> finish(Volume in, const double directions[3][3], b
         }
     }
 
-    // The display range comes from a histogram of a sample of the voxels: a
-    // few very bright ones (fat, flow, noise spikes) would otherwise leave
-    // the rest of the scan nearly black.
-    const qsizetype count = out->voxels.size();
-    const qsizetype every = std::max<qsizetype>(1, count / 2000000);
-    float lowest = INFINITY, highest = -INFINITY;
-    for (qsizetype i = 0; i < count; i += every) {
-        const float v = out->voxels[i];
-        if (!std::isfinite(v))
-            continue;
-        lowest = std::min(lowest, v);
-        highest = std::max(highest, v);
-    }
-    if (!(lowest <= highest))
-        lowest = 0, highest = 1;
-    if (highest <= lowest)
-        highest = lowest + 1;
-    const int bins = 4096;
-    QVector<qsizetype> histogram(bins, 0);
-    qsizetype sampled = 0;
-    const double scale = (bins - 1) / double(highest - lowest);
-    for (qsizetype i = 0; i < count; i += every) {
-        const float v = out->voxels[i];
-        if (!std::isfinite(v))
-            continue;
-        ++histogram[int((v - lowest) * scale)];
-        ++sampled;
-    }
-    auto percentile = [&](double fraction) {
-        const qsizetype target = qsizetype(sampled * fraction);
-        qsizetype seen = 0;
-        for (int bin = 0; bin < bins; ++bin) {
-            seen += histogram[bin];
-            if (seen > target)
-                return float(lowest + bin / scale);
-        }
-        return highest;
-    };
-    out->min = lowest;
-    out->max = highest;
-    out->low = percentile(0.005);
-    out->high = percentile(0.995);
-    if (out->high <= out->low) {
-        out->low = lowest;
-        out->high = highest;
-    }
+    measureRange(*out);
     return out;
 }
 

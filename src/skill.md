@@ -1,6 +1,6 @@
 ---
 name: omari
-description: Inspect MRI scans (NIfTI .nii/.nii.gz, DICOM series) from the command line with omari, without a display. Describe a scan's size, voxel spacing, value range and DICOM series, and save any slice as a PNG to look at. Use when asked about an MRI scan, a NIfTI or DICOM file, or to show a slice of one.
+description: Inspect MRI scans (NIfTI .nii/.nii.gz, DICOM series) from the command line with omari, without a display. Describe a scan's size, voxel spacing, position, value range, acquisition details and DICOM series, measure the voxels in a region of a slice, and save any slice as a PNG to look at. Use when asked about an MRI scan, a NIfTI or DICOM file, or to show a slice of one.
 ---
 
 # Omari
@@ -18,7 +18,9 @@ omari info path/to/study/ --json
 
 Gives `size` (voxels along x, y, z), `voxel_mm`, `volumes` (more than 1 for a time series), `slices` per plane, `min` and `max`, the default `window`, and for DICOM every `series` found, with `open` marking the one described. A folder opens on its largest series; pass `--series <id>` for another.
 
-Scans are turned to the patient: x runs to the left, y to the back, z to the head. `oriented` is false when the file doesn't say how it lies.
+Scans are turned to the patient: x runs to the left, y to the back, z to the head. `oriented` is false when the file doesn't say how it lies. `origin_mm` is where the centre of voxel 0,0,0 lies in the patient, in millimeters along the same axes (DICOM's LPS), or null when the file doesn't say.
+
+`details` holds what the file says about the patient, the study and the acquisition, each only when present: `patient-name`, `patient-id`, `patient-sex`, `patient-age`, `patient-birth-date`, `study-date`, `study-time`, `study-description`, `series-description`, `description`, `protocol`, `modality`, `sequence`, `tr`, `te`, `ti` (ms), `flip-angle` (degrees), `echo-train`, `averages`, `pixel-bandwidth` (Hz per pixel), `slice-thickness`, `slice-gap` (mm), `field-strength` (T), `coil`, `contrast-agent`, `body-part`, `patient-position`, `data-type`, `space`, `intent`, `aux-file`, `manufacturer`, `model`, `institution`. Values are plain text: numbers without units, dates as `yyyy-MM-dd`, several values joined by ` / `. Without `--json`, they follow the other lines as `key: value`.
 
 ## Save a slice to look at
 
@@ -30,6 +32,15 @@ omari export study/ slice.png --plane sagittal --slice 40 --series 1.2.840...
 `--plane` is `axial` (default), `coronal` or `sagittal`; `--slice` counts from 1 and defaults to the middle; `--volume` picks a volume of a time series. `--window` and `--level` set the range of values shown, in the scan's own units; by default it is the range that shows most of the scan well. The PNG has square pixels and follows radiological convention: the patient's right is on the left of the picture.
 
 To look through a scan, export a few slices across a plane and read the PNGs.
+
+## Measure a region
+
+```sh
+omari stats scan.nii.gz --plane axial --slice 40 --center 120,96 --radius 10 --json
+omari stats scan.nii.gz --plane coronal --slice 128 --center 80,60 --radius 12,8 --volume 3
+```
+
+Gives `count`, `mean`, `sd`, `min` and `max` of the voxels whose centres lie inside the ellipse, and its `area_mm2`. `--center` is column,row and `--radius` is across,down (one number for both), in the slice's pixels as `export` lays it out before squaring them: one pixel per voxel, column 0 on the left, row 0 at the top, the head at the top of a coronal or sagittal slice. `--slice` and `--volume` count from 1.
 
 ## Limits
 

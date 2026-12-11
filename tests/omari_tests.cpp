@@ -152,6 +152,14 @@ struct DicomOptions {
     int instance = 1;
     // The pixels as one compressed frame, in place of the flat slice.
     QByteArray packed;
+    // More elements, as tag, value representation and value, written after
+    // the image's own and before its pixels.
+    struct Extra {
+        quint16 group, number;
+        const char *vr;
+        QByteArray value;
+    };
+    QList<Extra> extra;
 };
 
 // A 16 by 16 slice whose pixels climb from 1000, as 16-bit samples.
@@ -239,6 +247,8 @@ QByteArray dicom(const DicomOptions &o) {
     bytes += element(0x0028, 0x0103, "US", word(0), e);
     bytes += element(0x0028, 0x1052, "DS", "10", e);
     bytes += element(0x0028, 0x1053, "DS", "2", e);
+    for (const DicomOptions::Extra &extra : o.extra)
+        bytes += element(extra.group, extra.number, extra.vr, extra.value, e);
     QByteArray pixels;
     for (int i = 0; i < o.rows * o.columns; ++i)
         pixels += word(o.value);
@@ -296,6 +306,73 @@ QByteArray losslessJpeg() {
     if (held > 0)
         emitBits(0, 8 - held);
     return bytes + QByteArray::fromHex("ffd9");
+}
+
+// Gives the NIfTI header an sform: rows[r] is (x, y, z, offset) of NIfTI's
+// right, anterior, superior axis r.
+void putSform(QByteArray &bytes, const float rows[3][4]) {
+    put<qint16>(bytes, 254, 1);
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c)
+            putFloat(bytes, 280 + r * 16 + c * 4, rows[r][c]);
+}
+
+// Gives the NIfTI header a qform that doesn't turn, with this offset in
+// millimeters (right, anterior, superior) and qfac, the sign of the third axis.
+void putQform(QByteArray &bytes, float x, float y, float z, float qfac = 1) {
+    put<qint16>(bytes, 252, 1);
+    putFloat(bytes, 76, qfac);
+    putFloat(bytes, 268, x);
+    putFloat(bytes, 272, y);
+    putFloat(bytes, 276, z);
+}
+
+// A volume already on the patient's axes, nx by ny by nz voxels of sx by sy
+// by sz mm, where each voxel holds x + 10y + 100z, and 1000 more in each
+// later volume.
+Volume grid(int nx, int ny, int nz, double sx, double sy, double sz, int nt = 1) {
+    Volume v;
+    v.nx = nx, v.ny = ny, v.nz = nz, v.nt = nt;
+    v.sx = sx, v.sy = sy, v.sz = sz;
+    v.oriented = true;
+    for (int t = 0; t < nt; ++t)
+        for (int z = 0; z < nz; ++z)
+            for (int y = 0; y < ny; ++y)
+                for (int x = 0; x < nx; ++x)
+                    v.voxels << float(x + 10 * y + 100 * z + 1000 * t);
+    scan::measureRange(v);
+    return v;
+}
+
+QMap<QString, QString> detailMap(const Volume &v) {
+    QMap<QString, QString> map;
+    for (const Detail &detail : v.details)
+        map.insert(detail.key, detail.value);
+    return map;
+}
+
+QStringList detailKeys(const Volume &v) {
+    QStringList keys;
+    for (const Detail &detail : v.details)
+        keys << detail.key;
+    return keys;
+}
+
+// Runs the built omari without a display, as an agent's shell would, and
+// returns its exit code.
+int runOmari(const QStringList &arguments, QByteArray *out, QByteArray *errors = nullptr) {
+    QProcessEnvironment bare = QProcessEnvironment::systemEnvironment();
+    for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"})
+        bare.remove(name);
+    QProcess process;
+    process.setProcessEnvironment(bare);
+    process.start(QCoreApplication::applicationDirPath() + "/omari", arguments);
+    if (!process.waitForFinished(30000))
+        return -1;
+    *out = process.readAllStandardOutput();
+    if (errors)
+        *errors = process.readAllStandardError();
+    return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
 }
 
 // Stands in for the portal: counts how often the dialog was asked for.
@@ -723,6 +800,339 @@ private slots:
         put<qint16>(bytes, 48, 3);
         QVERIFY(write(dir.path() + "/short.nii", bytes));
         QCOMPARE(loadScan(dir.path() + "/short.nii").error, QString("truncated"));
+    }
+
+    void niftiOriginComesFromTheSform() {
+        QTemporaryDir dir;
+        QByteArray bytes = nifti(false);
+        // x runs to the patient's left, y to the front (so it is flipped),
+        // z up. A qform that says otherwise is passed over for the sform.
+        const float rows[3][4] = {{-1, 0, 0, 10}, {0, 2, 0, -20}, {0, 0, 3, 5}};
+        putSform(bytes, rows);
+        putQform(bytes, 99, 99, 99);
+        QVERIFY(write(dir.path() + "/scan.nii", bytes));
+        const LoadResult result = loadScan(dir.path() + "/scan.nii");
+        QVERIFY2(result.volume, qPrintable(result.error));
+        const Volume &v = *result.volume;
+        QVERIFY(v.located);
+        // The file's voxel (0, 0, 0) is at right 10, anterior -20, superior
+        // 5: left -10, posterior 20. y is flipped, so the grid starts at the
+        // file's last row, two rows of 2 mm further to the front.
+        QCOMPARE(QList<double>({v.origin[0], v.origin[1], v.origin[2]}), QList<double>({-10, 16, 5}));
+        // The turned voxel (3, 2, 1) is the file's (3, 0, 1): right 7,
+        // anterior -20, superior 8.
+        const std::array<double, 3> mm = scan::toPatient(v, 3, 2, 1);
+        QCOMPARE(QList<double>(mm.begin(), mm.end()), QList<double>({-7, 20, 8}));
+        QCOMPARE(v.at(3, 2, 1), 15.0f);
+        const std::array<double, 3> back = scan::toVoxel(v, {-6.5, 19, 9.5});
+        QCOMPARE(QList<double>(back.begin(), back.end()), QList<double>({3.5, 1.5, 1.5}));
+    }
+
+    void niftiOriginComesFromTheQform() {
+        QTemporaryDir dir;
+        // NIfTI's own axes, so x and y are flipped; the grid starts at the
+        // file's far corner, voxel (3, 2, 0), at right 8, anterior 10.
+        QByteArray bytes = nifti(false);
+        putQform(bytes, 5, 6, 7);
+        QVERIFY(write(dir.path() + "/scan.nii", bytes));
+        LoadResult result = loadScan(dir.path() + "/scan.nii");
+        QVERIFY2(result.volume, qPrintable(result.error));
+        QVERIFY(result.volume->located);
+        QCOMPARE(QList<double>({result.volume->origin[0], result.volume->origin[1], result.volume->origin[2]}),
+                 QList<double>({-8, -10, 7}));
+
+        // A negative qfac turns z downwards: the grid starts one 3 mm slice lower.
+        putQform(bytes, 5, 6, 7, -1);
+        QVERIFY(write(dir.path() + "/down.nii", bytes));
+        result = loadScan(dir.path() + "/down.nii");
+        QVERIFY(result.volume);
+        QCOMPARE(QList<double>({result.volume->origin[0], result.volume->origin[1], result.volume->origin[2]}),
+                 QList<double>({-8, -10, 4}));
+        QCOMPARE(result.volume->at(0, 0, 0), 23.0f);
+
+        // Without either, the scan doesn't say where it lies.
+        QVERIFY(write(dir.path() + "/bare.nii", nifti(false)));
+        result = loadScan(dir.path() + "/bare.nii");
+        QVERIFY(result.volume);
+        QVERIFY(!result.volume->located);
+    }
+
+    void dicomOriginIsTheFirstSlice() {
+        QTemporaryDir dir;
+        DicomOptions o;
+        for (int i : {2, 0, 1}) {
+            o.position = "-10\\-20\\" + QByteArray::number(5 * i);
+            o.instance = i + 1;
+            QVERIFY(write(dir.path() + QString("/%1.dcm").arg(i), dicom(o)));
+        }
+        LoadResult result = loadScan(dir.path());
+        QVERIFY2(result.volume, qPrintable(result.error));
+        QVERIFY(result.volume->located);
+        QCOMPARE(QList<double>({result.volume->origin[0], result.volume->origin[1], result.volume->origin[2]}),
+                 QList<double>({-10, -20, 0}));
+        const std::array<double, 3> mm = scan::toPatient(*result.volume, 1, 2, 2);
+        QCOMPARE(QList<double>(mm.begin(), mm.end()), QList<double>({-9.25, -19, 10}));
+
+        // Sagittal slices at left 20 and 10, rows running to the feet: the
+        // grid starts at the slice further right and the image's last row.
+        QTemporaryDir sagittal;
+        o = DicomOptions();
+        o.orientation = "0\\1\\0\\0\\0\\-1";
+        o.position = "20\\0\\0";
+        QVERIFY(write(sagittal.path() + "/1.dcm", dicom(o)));
+        o.position = "10\\0\\0";
+        QVERIFY(write(sagittal.path() + "/2.dcm", dicom(o)));
+        result = loadScan(sagittal.path());
+        QVERIFY2(result.volume, qPrintable(result.error));
+        QCOMPARE(QList<double>({result.volume->origin[0], result.volume->origin[1], result.volume->origin[2]}),
+                 QList<double>({10, 0, -1}));
+
+        // Without a position, it isn't placed.
+        QTemporaryDir bare;
+        QByteArray bytes = dicom(DicomOptions());
+        const QByteArray position = element(0x0020, 0x0032, "DS", "0\\0\\0");
+        bytes.remove(bytes.indexOf(position), position.size());
+        QVERIFY(write(bare.path() + "/1.dcm", bytes));
+        result = loadScan(bare.path() + "/1.dcm");
+        QVERIFY2(result.volume, qPrintable(result.error));
+        QVERIFY(!result.volume->located);
+    }
+
+    void dicomDetailsAreReadable() {
+        QTemporaryDir dir;
+        DicomOptions o;
+        o.extra = {{0x0008, 0x0005, "CS", "ISO_IR 100"},
+                   {0x0008, 0x0020, "DA", "2013.07.17"},
+                   {0x0008, 0x0030, "TM", "1415"},
+                   {0x0008, 0x0070, "LO", "Siemens"},
+                   {0x0008, 0x0080, "LO", QByteArray("H\xf4pital Nord")},
+                   {0x0010, 0x0010, "PN", "Doe^Jane^Q"},
+                   {0x0010, 0x0030, "DA", "19660101"},
+                   {0x0010, 0x0040, "CS", "F"},
+                   {0x0010, 0x1010, "AS", "042Y"},
+                   {0x0018, 0x0020, "CS", "GR\\IR"},
+                   {0x0018, 0x0021, "CS", "SP\\MP"},
+                   {0x0018, 0x0080, "DS", "2300.000"},
+                   {0x0018, 0x0081, "DS", "2.98"},
+                   {0x0018, 0x0082, "DS", "900"},
+                   {0x0018, 0x0087, "DS", "15000"},
+                   {0x0018, 0x0088, "DS", "5"},
+                   {0x0018, 0x1314, "DS", "9"},
+                   {0x0018, 0x5100, "CS", "HFS"}};
+        QVERIFY(write(dir.path() + "/1.dcm", dicom(o)));
+        const LoadResult result = loadScan(dir.path() + "/1.dcm");
+        QVERIFY2(result.volume, qPrintable(result.error));
+        const QMap<QString, QString> details = detailMap(*result.volume);
+        QCOMPARE(details["patient-name"], QString("Doe, Jane Q"));
+        QCOMPARE(details["patient-sex"], QString("F"));
+        QCOMPARE(details["patient-age"], QString("42Y"));
+        QCOMPARE(details["patient-birth-date"], QString("1966-01-01"));
+        QCOMPARE(details["study-date"], QString("2013-07-17"));
+        QCOMPARE(details["study-time"], QString("14:15:00"));
+        QCOMPARE(details["series-description"], QString("T2 phantom"));
+        QCOMPARE(details["sequence"], QString("GR/IR SP/MP"));
+        QCOMPARE(details["tr"], QString("2300"));
+        QCOMPARE(details["te"], QString("2.98"));
+        QCOMPARE(details["ti"], QString("900"));
+        QCOMPARE(details["flip-angle"], QString("9"));
+        // Given in gauss, shown in tesla.
+        QCOMPARE(details["field-strength"], QString("1.5"));
+        QCOMPARE(details["slice-thickness"], QString("4"));
+        QCOMPARE(details["slice-gap"], QString("1"));
+        QCOMPARE(details["institution"], QString::fromUtf8("Hôpital Nord"));
+        // In the order volume.h lists them, and only what the file has.
+        QCOMPARE(detailKeys(*result.volume),
+                 QStringList({"patient-name", "patient-sex", "patient-age", "patient-birth-date", "study-date",
+                              "study-time", "series-description", "modality", "sequence", "tr", "te", "ti",
+                              "flip-angle", "slice-thickness", "slice-gap", "field-strength", "patient-position",
+                              "manufacturer", "institution"}));
+
+        // A sequence's name stands for its kind.
+        o.extra = {{0x0018, 0x0024, "SH", "*tfl3d1_16ns"}, {0x0018, 0x0020, "CS", "GR"}};
+        QVERIFY(write(dir.path() + "/1.dcm", dicom(o)));
+        QCOMPARE(detailMap(*loadScan(dir.path() + "/1.dcm").volume)["sequence"], QString("*tfl3d1_16ns"));
+    }
+
+    void niftiDetailsAreReadable() {
+        QTemporaryDir dir;
+        // Two volumes 2.5 seconds apart, in a file that says it is in seconds.
+        QByteArray bytes = nifti(true);
+        put<qint16>(bytes, 40, 4);
+        put<qint16>(bytes, 48, 2);
+        bytes.append(48, '\0');
+        putFloat(bytes, 92, 2.5f);
+        bytes[123] = char(2 | 8);
+        QVERIFY(write(dir.path() + "/series.nii", bytes));
+        LoadResult result = loadScan(dir.path() + "/series.nii");
+        QVERIFY2(result.volume, qPrintable(result.error));
+        QCOMPARE(detailKeys(*result.volume), QStringList({"description", "tr", "data-type", "space"}));
+        QMap<QString, QString> details = detailMap(*result.volume);
+        QCOMPARE(details["description"], QString("T1 phantom"));
+        QCOMPARE(details["tr"], QString("2500"));
+        QCOMPARE(details["data-type"], QString("int16"));
+        QCOMPARE(details["space"], QString("scanner"));
+
+        // In milliseconds; and a single volume has no repetition time.
+        bytes[123] = char(2 | 16);
+        QVERIFY(write(dir.path() + "/series.nii", bytes));
+        QCOMPARE(detailMap(*loadScan(dir.path() + "/series.nii").volume)["tr"], QString("2.5"));
+        QVERIFY(write(dir.path() + "/one.nii", nifti(true)));
+        QVERIFY(!detailMap(*loadScan(dir.path() + "/one.nii").volume).contains("tr"));
+    }
+
+    void ellipseStatsMeasureEachPlane() {
+        // Voxels of 1 by 2 by 3 mm holding x + 10y + 100z, and 1000 more in
+        // the second volume.
+        const Volume v = grid(5, 4, 3, 1, 2, 3, 2);
+
+        // Axial slice 1: a circle of one pixel's radius around the centre
+        // of pixel (2, 1) holds it and its four neighbours.
+        scan::RegionStats s = scan::ellipseStats(v, 0, 1, 0, 2.5, 1.5, 1, 1);
+        QCOMPARE(s.count, qsizetype(5));
+        QCOMPARE(s.mean, 112.0);
+        QCOMPARE(s.min, 102.0);
+        QCOMPARE(s.max, 122.0);
+        QCOMPARE(s.sd, std::sqrt(202.0 / 4));
+        QCOMPARE(s.areaMm2, M_PI * 2);
+        QCOMPARE(scan::ellipseStats(v, 0, 1, 1, 2.5, 1.5, 1, 1).mean, 1112.0);
+
+        // Coronal slice y = 2: row 0 is the top, z = 2. The neighbour above
+        // falls off the slice.
+        s = scan::ellipseStats(v, 1, 2, 0, 2.5, 0.5, 1, 1);
+        QCOMPARE(s.count, qsizetype(4));
+        QCOMPARE(s.min, 122.0);
+        QCOMPARE(s.max, 223.0);
+        QCOMPARE(s.mean, (222.0 + 221 + 223 + 122) / 4);
+        QCOMPARE(s.areaMm2, M_PI * 3);
+
+        // Sagittal slice x = 4, columns along y: an ellipse half a pixel
+        // across and one down takes the pixel and the one above it.
+        s = scan::ellipseStats(v, 2, 4, 0, 0.5, 2.5, 0.5, 1);
+        QCOMPARE(s.count, qsizetype(2));
+        QCOMPARE(s.mean, 54.0);
+        QCOMPARE(s.sd, std::sqrt(2 * 50.0 * 50.0));
+        QCOMPARE(s.areaMm2, M_PI * 0.5 * 2 * 3);
+
+        // A voxel that isn't a number is left out; one voxel has no spread.
+        Volume holes = v;
+        holes.voxels[(1 * 4 + 1) * 5 + 1] = NAN;
+        s = scan::ellipseStats(holes, 0, 1, 0, 1.5, 1.5, 0.4, 0.4);
+        QCOMPARE(s.count, qsizetype(0));
+        QCOMPARE(s.mean, 0.0);
+        s = scan::ellipseStats(holes, 0, 1, 0, 2.5, 1.5, 0.4, 0.4);
+        QCOMPARE(s.count, qsizetype(1));
+        QCOMPARE(s.sd, 0.0);
+
+        // Off the slice, or on no slice at all: nothing.
+        QCOMPARE(scan::ellipseStats(v, 0, 1, 0, -10, -10, 2, 2).count, qsizetype(0));
+        QCOMPARE(scan::ellipseStats(v, 0, 9, 0, 2.5, 1.5, 1, 1).count, qsizetype(0));
+    }
+
+    void anglesAndDistancesAreInMillimeters() {
+        const Volume v = grid(5, 4, 3, 1, 2, 3);
+        QCOMPARE(scan::distance(v, 0, {0, 0}, {3, 2}), 5.0);
+        QCOMPARE(scan::distance(v, 1, {0, 0}, {0, 1}), 3.0);
+        QCOMPARE(scan::distance(v, 2, {1, 0}, {0, 0}), 2.0);
+        QCOMPARE(scan::angle(v, 0, {1, 0}, {0, 0}, {0, 1}), 90.0);
+        // 45 degrees in pixels, but a pixel is twice as tall as it is wide.
+        QCOMPARE(scan::angle(v, 0, {1, 0}, {0, 0}, {1, 1}), std::atan2(2.0, 1.0) * 180 / M_PI);
+        QCOMPARE(scan::angle(v, 0, {-1, 0}, {0, 0}, {2, 0}), 180.0);
+        QCOMPARE(scan::angle(v, 0, {0, 0}, {0, 0}, {2, 0}), 0.0);
+    }
+
+    void resampleLinesUpTwoScans() {
+        Volume fixed = grid(5, 4, 3, 1, 2, 3);
+        fixed.located = true;
+        fixed.origin[0] = -10, fixed.origin[1] = 5, fixed.origin[2] = 0;
+        fixed.details = {{"modality", "MR"}};
+
+        // The same grid: the same voxels.
+        Volume moving = grid(5, 4, 3, 1, 2, 3, 2);
+        moving.located = true;
+        std::copy_n(fixed.origin, 3, moving.origin);
+        moving.description = "FLAIR";
+        moving.details = {{"tr", "9000"}};
+        auto same = scan::resample(moving, fixed);
+        QCOMPARE(same->voxels, fixed.voxels);
+        QCOMPARE(same->nt, 1);
+        QCOMPARE(same->description, QString("FLAIR"));
+        QCOMPARE(same->details.size(), 1);
+        QCOMPARE(same->details[0].key, QString("tr"));
+        QCOMPARE(QList<double>({same->origin[0], same->origin[1], same->origin[2]}), QList<double>({-10, 5, 0}));
+        // Its second volume, and a volume past the last is the last.
+        QCOMPARE(scan::resample(moving, fixed, 1)->at(1, 1, 1), 1111.0f);
+        QCOMPARE(scan::resample(moving, fixed, 7)->at(1, 1, 1), 1111.0f);
+        QCOMPARE(same->min, 0.0f);
+        QCOMPARE(same->max, 234.0f);
+
+        // Moved 2 voxels to the left and one slice down: fixed voxel (x, y, z)
+        // shows the moving one at (x - 2, y, z + 1), and the lowest value
+        // where there is none.
+        moving.origin[0] = fixed.origin[0] + 2;
+        moving.origin[2] = fixed.origin[2] - 3;
+        auto shifted = scan::resample(moving, fixed);
+        QCOMPARE(shifted->at(2, 1, 0), moving.at(0, 1, 1));
+        QCOMPARE(shifted->at(4, 3, 1), moving.at(2, 3, 2));
+        QCOMPARE(shifted->at(1, 1, 0), moving.min);
+        QCOMPARE(shifted->at(2, 1, 2), moving.min);
+
+        // Voxels twice as wide: every other fixed voxel falls between two.
+        Volume wide = grid(3, 4, 3, 2, 2, 3);
+        wide.located = true;
+        std::copy_n(fixed.origin, 3, wide.origin);
+        auto between = scan::resample(wide, fixed);
+        QCOMPARE(between->at(1, 2, 1), wide.at(0, 2, 1) + 0.5f);
+        QCOMPARE(between->at(4, 2, 1), wide.at(2, 2, 1));
+
+        // Not placed: the centres meet. A 3 by 2 by 1 scan sits in the middle.
+        Volume small = grid(3, 2, 1, 1, 2, 3);
+        auto centred = scan::resample(small, fixed);
+        QCOMPARE(centred->at(1, 1, 1), small.at(0, 0, 0));
+        QCOMPARE(centred->at(3, 2, 1), small.at(2, 1, 0));
+        QCOMPARE(centred->at(0, 1, 1), small.min);
+        QCOMPARE(centred->at(1, 1, 0), small.min);
+    }
+
+    void commandsGiveOriginDetailsAndStats() {
+        QTemporaryDir dir;
+        QByteArray bytes = nifti(false);
+        putQform(bytes, 5, 6, 7);
+        QVERIFY(write(dir.path() + "/scan.nii", bytes));
+        QVERIFY(write(dir.path() + "/bare.nii", nifti(false)));
+
+        QByteArray out, errors;
+        QCOMPARE(runOmari({"info", dir.path() + "/scan.nii", "--json"}, &out), 0);
+        QJsonObject info = QJsonDocument::fromJson(out).object();
+        QCOMPARE(info["origin_mm"].toArray(), QJsonArray({-8.0, -10.0, 7.0}));
+        QCOMPARE(info["details"].toObject()["data-type"].toString(), QString("int16"));
+        QCOMPARE(info["details"].toObject()["description"].toString(), QString("T1 phantom"));
+        QCOMPARE(runOmari({"info", dir.path() + "/bare.nii", "--json"}, &out), 0);
+        info = QJsonDocument::fromJson(out).object();
+        QVERIFY(info["origin_mm"].isNull());
+        QCOMPARE(runOmari({"info", dir.path() + "/scan.nii"}, &out), 0);
+        QVERIFY2(out.contains("\ndata-type: int16\n"), out.constData());
+        QVERIFY2(out.contains("Voxel 0,0,0 at -8, -10, 7 mm"), out.constData());
+
+        // The same numbers the window gets, for the slice counted from 1.
+        QCOMPARE(runOmari({"stats", dir.path() + "/scan.nii", "--plane", "coronal", "--slice", "2", "--center",
+                           "2,1", "--radius", "1.5,1", "--json"},
+                          &out),
+                 0);
+        const QJsonObject stats = QJsonDocument::fromJson(out).object();
+        const scan::RegionStats expected = scan::ellipseStats(*loadScan(dir.path() + "/scan.nii").volume, 1, 1, 0, 2, 1, 1.5, 1);
+        QVERIFY(expected.count > 0);
+        QCOMPARE(stats["count"].toInt(), int(expected.count));
+        QCOMPARE(stats["mean"].toDouble(), expected.mean);
+        QCOMPARE(stats["sd"].toDouble(), expected.sd);
+        QCOMPARE(stats["area_mm2"].toDouble(), expected.areaMm2);
+        QCOMPARE(stats["radius"].toArray(), QJsonArray({1.5, 1.0}));
+        QCOMPARE(runOmari({"stats", dir.path() + "/scan.nii", "--center", "2,1", "--radius", "1"}, &out), 0);
+        QVERIFY2(out.contains("voxels on axial slice 2"), out.constData());
+
+        QCOMPARE(runOmari({"stats", dir.path() + "/scan.nii", "--radius", "1"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("--center"), errors.constData());
+        QCOMPARE(runOmari({"stats", dir.path() + "/scan.nii", "--center", "1,1", "--radius", "1", "--slice", "9"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("--slice is 1 to 2"), errors.constData());
     }
 
     void backendWalksTheScan() {

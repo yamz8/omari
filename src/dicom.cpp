@@ -1,6 +1,7 @@
 // Reads uncompressed DICOM images and gathers the files of one series into a
 // volume. It parses only what a viewer needs: the image's size and encoding,
-// where the slice sits in the patient, and the pixels.
+// where the slice sits in the patient, the pixels, and the few details about
+// the patient and the acquisition that a viewer shows.
 
 #include "volume.h"
 
@@ -9,10 +10,13 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QDate>
 #include <QFileInfo>
 #include <QHash>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QStringDecoder>
+#include <QTime>
 #include <QtConcurrent>
 #include <QtEndian>
 
@@ -42,7 +46,27 @@ struct Slice {
     quint32 pixelLength = 0;
     // Where the slice sits along the series' normal, for sorting.
     double along = 0;
+    // The undecoded values of the elements behind Volume::details, by tag.
+    QHash<quint32, QByteArray> details;
 };
+
+// The elements the details come from. Group 0018 holds the acquisition, which
+// an enhanced multi-frame file keeps inside sequences, so those are also
+// taken from there when the top level doesn't have them.
+bool isDetail(quint32 tag) {
+    switch (tag) {
+    case 0x00080005: // SpecificCharacterSet
+    case 0x00080020: case 0x00080030: case 0x00080060: case 0x00080070: case 0x00080080:
+    case 0x00081030: case 0x0008103E: case 0x00081090:
+    case 0x00100010: case 0x00100020: case 0x00100030: case 0x00100040: case 0x00101010:
+    case 0x00180010: case 0x00180015: case 0x00180020: case 0x00180021: case 0x00180024:
+    case 0x00180050: case 0x00180080: case 0x00180081: case 0x00180082: case 0x00180083:
+    case 0x00180087: case 0x00180088: case 0x00180091: case 0x00180095: case 0x00181030:
+    case 0x00181250: case 0x00181314: case 0x00185100: case 0x00189082:
+        return true;
+    }
+    return false;
+}
 
 const quint32 undefinedLength = 0xFFFFFFFF;
 
@@ -185,6 +209,11 @@ private:
 
     void record(quint16 group, quint16 element, qint64 at, quint32 length, int depth) {
         const quint32 tag = (quint32(group) << 16) | element;
+        if (isDetail(tag) && (depth == 0 || (group == 0x0018 && !s->details.contains(tag)))) {
+            // EffectiveEchoTime is a binary double, which trimming would spoil.
+            s->details.insert(tag, tag == 0x00189082 ? QByteArray(reinterpret_cast<const char *>(d + at), length)
+                                                     : text(at, length));
+        }
         // An enhanced multi-frame file keeps its geometry inside sequences;
         // the first one found there stands for the file.
         if (depth > 0) {
@@ -548,6 +577,151 @@ Problem readPixels(const Slice &slice, Volume *volume, int z, const QString &ffm
     return {};
 }
 
+// Text in the character set the file names. Without one, DICOM means ASCII,
+// but files in the wild often carry UTF-8 or Latin-1 regardless.
+QString decodeText(const QByteArray &raw, const QByteArray &charset) {
+    if (charset.contains("ISO_IR 100") || charset.contains("ISO 2022 IR 100"))
+        return QString::fromLatin1(raw).trimmed();
+    QStringDecoder utf8(QStringDecoder::Utf8);
+    const QString text = utf8(raw);
+    return (utf8.hasError() ? QString::fromLatin1(raw) : text).trimmed();
+}
+
+// A person's name as DICOM writes it is family^given^middle^prefix^suffix,
+// perhaps followed by the same in other scripts after '='. The family name
+// stays first, as written, since which name comes first differs by culture.
+QString readableName(const QString &raw) {
+    const QStringList parts = raw.section('=', 0, 0).split('^');
+    auto part = [&](int i) { return parts.value(i).trimmed(); };
+    const QString given = QStringList{part(1), part(2)}.join(' ').trimmed();
+    QString name = part(0);
+    if (!given.isEmpty())
+        name = name.isEmpty() ? given : name + ", " + given;
+    if (!part(3).isEmpty())
+        name = part(3) + " " + name;
+    if (!part(4).isEmpty())
+        name += " " + part(4);
+    return name.trimmed();
+}
+
+// DICOM writes dates as yyyyMMdd, older files as yyyy.MM.dd.
+QString isoDate(const QByteArray &raw) {
+    QByteArray digits = raw;
+    digits.replace('.', "").replace('-', "");
+    const QDate date = QDate::fromString(QString::fromLatin1(digits.left(8)), "yyyyMMdd");
+    return date.isValid() ? date.toString(Qt::ISODate) : QString();
+}
+
+// DICOM writes times as HHmmss.ffffff, any part after the hour left off,
+// older files with colons.
+QString isoTime(const QByteArray &raw) {
+    QByteArray digits = raw.split('.').constFirst();
+    digits.replace(':', "");
+    if (digits.size() < 2 || digits.size() > 6)
+        return {};
+    const QTime time = QTime::fromString(QString::fromLatin1(digits.leftJustified(6, '0')), "HHmmss");
+    return time.isValid() ? time.toString("HH:mm:ss") : QString();
+}
+
+QString number(double value) {
+    return QString::number(value, 'g', 10);
+}
+
+// Each of an element's numbers.
+QList<double> decimals(const QByteArray &raw) {
+    QList<double> values;
+    for (const QByteArray &part : raw.split('\\')) {
+        bool ok = false;
+        const double value = part.trimmed().toDouble(&ok);
+        if (ok && std::isfinite(value))
+            values << value;
+    }
+    return values;
+}
+
+QString numbers(const QByteArray &raw) {
+    QStringList written;
+    for (double value : decimals(raw))
+        written << number(value);
+    return written.join(" / ");
+}
+
+// The details, in the order volume.h lists them.
+QList<Detail> details(const Slice &slice) {
+    const QHash<quint32, QByteArray> &raw = slice.details;
+    const QByteArray charset = raw.value(0x00080005);
+    QList<Detail> out;
+    auto add = [&](const char *key, const QString &value) {
+        if (!value.isEmpty())
+            out << Detail{key, value};
+    };
+    auto text = [&](quint32 tag) {
+        QStringList values = decodeText(raw.value(tag), charset).split('\\', Qt::SkipEmptyParts);
+        for (QString &value : values)
+            value = value.trimmed();
+        return values.join(" / ");
+    };
+
+    add("patient-name", readableName(decodeText(raw.value(0x00100010), charset)));
+    add("patient-id", text(0x00100020));
+    add("patient-sex", text(0x00100040));
+    // An age is three digits and a unit; the leading zeros say nothing.
+    QString age = text(0x00101010);
+    while (age.size() > 2 && age.startsWith('0'))
+        age.remove(0, 1);
+    add("patient-age", age);
+    add("patient-birth-date", isoDate(raw.value(0x00100030)));
+    add("study-date", isoDate(raw.value(0x00080020)));
+    add("study-time", isoTime(raw.value(0x00080030)));
+    add("study-description", text(0x00081030));
+    add("series-description", text(0x0008103E));
+    add("protocol", text(0x00181030));
+    add("modality", text(0x00080060));
+    QString sequence = text(0x00180024);
+    if (sequence.isEmpty()) {
+        // Without a name, the kind of sequence (spin echo, gradient echo,
+        // inversion recovery...) and its variants, as DICOM's codes.
+        const QString kind = QString::fromLatin1(raw.value(0x00180020)).split('\\', Qt::SkipEmptyParts).join('/');
+        QStringList variants = QString::fromLatin1(raw.value(0x00180021)).split('\\', Qt::SkipEmptyParts);
+        variants.removeAll("NONE");
+        sequence = (kind + " " + variants.join('/')).trimmed();
+    }
+    add("sequence", sequence);
+    add("tr", numbers(raw.value(0x00180080)));
+    QString te = numbers(raw.value(0x00180081));
+    const QByteArray effective = raw.value(0x00189082);
+    if (te.isEmpty() && effective.size() == 8) {
+        // A binary double, little-endian like everything this reader takes.
+        const double value = qFromLittleEndian<double>(effective.constData());
+        if (std::isfinite(value) && value > 0)
+            te = number(value);
+    }
+    add("te", te);
+    add("ti", numbers(raw.value(0x00180082)));
+    add("flip-angle", numbers(raw.value(0x00181314)));
+    add("echo-train", numbers(raw.value(0x00180091)));
+    add("averages", numbers(raw.value(0x00180083)));
+    add("pixel-bandwidth", numbers(raw.value(0x00180095)));
+    add("slice-thickness", numbers(raw.value(0x00180050)));
+    const QList<double> thickness = decimals(raw.value(0x00180050));
+    const QList<double> between = decimals(raw.value(0x00180088));
+    if (!thickness.isEmpty() && !between.isEmpty())
+        add("slice-gap", number(between.first() - thickness.first()));
+    // Some old scanners give the field in gauss rather than tesla.
+    QStringList field;
+    for (double tesla : decimals(raw.value(0x00180087)))
+        field << number(tesla > 100 ? tesla / 10000 : tesla);
+    add("field-strength", field.join(" / "));
+    add("coil", text(0x00181250));
+    add("contrast-agent", text(0x00180010));
+    add("body-part", text(0x00180015));
+    add("patient-position", text(0x00185100));
+    add("manufacturer", text(0x00080070));
+    add("model", text(0x00081090));
+    add("institution", text(0x00080080));
+    return out;
+}
+
 }
 
 namespace scan {
@@ -703,6 +877,14 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
     }
     volume.description = chosen.description;
     volume.modality = chosen.modality;
+    volume.details = details(chosen);
+    // The first slice along the normal is where voxel (0, 0, 0) lies. A
+    // multi-frame file gives its first frame's position, and its frames are
+    // taken to run along the normal, as the rest of this reader takes them.
+    const Slice &first = chosen.frames > 1 ? chosen : slices.first();
+    volume.located = first.hasPosition && (placed || chosen.frames > 1);
+    if (volume.located)
+        std::copy_n(first.position, 3, volume.origin);
     volume.voxels.resize(qsizetype(volume.nx) * volume.ny * volume.nz * volume.nt);
 
     // Each file fills its own slice, so they are read side by side: a

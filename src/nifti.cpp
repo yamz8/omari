@@ -4,6 +4,7 @@
 
 #include <QtEndian>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <zlib.h>
@@ -49,6 +50,38 @@ QByteArray gunzip(const QByteArray &bytes, qsizetype limit = -1) {
     if (status != Z_STREAM_END && limit < 0)
         return {};
     return out;
+}
+
+// A fixed-size text field of the header, which need not end in a zero.
+QString field(const QByteArray &bytes, qsizetype at, qsizetype size) {
+    const QByteArray raw = bytes.mid(at, size);
+    return QString::fromLatin1(raw.constData(), qstrnlen(raw.constData(), raw.size())).trimmed();
+}
+
+QString typeName(int type) {
+    switch (type) {
+    case 2: return "uint8";
+    case 256: return "int8";
+    case 4: return "int16";
+    case 512: return "uint16";
+    case 8: return "int32";
+    case 768: return "uint32";
+    case 16: return "float32";
+    case 64: return "float64";
+    }
+    return {};
+}
+
+// What the coordinates of a qform or sform code are relative to.
+QString spaceName(int code) {
+    switch (code) {
+    case 1: return "scanner";
+    case 2: return "aligned";
+    case 3: return "talairach";
+    case 4: return "mni";
+    case 5: return "template";
+    }
+    return {};
 }
 
 bool headerLooksLikeNifti(const QByteArray &header) {
@@ -134,8 +167,7 @@ LoadResult loadNifti(const QByteArray &file) {
     volume.sx = size(r.real(80));
     volume.sy = size(r.real(84));
     volume.sz = size(r.real(88));
-    const QByteArray description = bytes.mid(148, 80);
-    volume.description = QString::fromLatin1(description.constData(), qstrnlen(description.constData(), description.size())).trimmed();
+    volume.description = field(bytes, 148, 80);
 
     const int type = r.get<qint16>(70);
     int width = 0;
@@ -185,14 +217,19 @@ LoadResult loadNifti(const QByteArray &file) {
 
     // NIfTI's axes point right, anterior, superior; the viewer's point left,
     // posterior, superior, so the first two rows change sign.
+    // The origin is the last column of the same transform, and changes sign
+    // the same way.
     double directions[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     bool oriented = false;
-    if (r.get<qint16>(254) > 0) {
-        for (int row = 0; row < 3; ++row)
+    const int sform = r.get<qint16>(254), qform = r.get<qint16>(252);
+    if (sform > 0) {
+        for (int row = 0; row < 3; ++row) {
             for (int column = 0; column < 3; ++column)
                 directions[row][column] = r.real(280 + row * 16 + column * 4) * (row < 2 ? -1 : 1);
+            volume.origin[row] = r.real(280 + row * 16 + 12) * (row < 2 ? -1 : 1);
+        }
         oriented = true;
-    } else if (r.get<qint16>(252) > 0) {
+    } else if (qform > 0) {
         const double b = r.real(256), c = r.real(260), d = r.real(264);
         const double a = std::sqrt(std::max(0.0, 1.0 - (b * b + c * c + d * d)));
         const double qfac = r.real(76) < 0 ? -1 : 1;
@@ -203,8 +240,37 @@ LoadResult loadNifti(const QByteArray &file) {
         for (int row = 0; row < 3; ++row)
             for (int column = 0; column < 3; ++column)
                 directions[row][column] = rotation[row][column] * (column == 2 ? qfac : 1) * (row < 2 ? -1 : 1);
+        for (int row = 0; row < 3; ++row)
+            volume.origin[row] = r.real(268 + row * 4) * (row < 2 ? -1 : 1);
         oriented = true;
     }
+    volume.located = oriented && std::all_of(volume.origin, volume.origin + 3, [](double mm) { return std::isfinite(mm); });
+    if (!volume.located)
+        std::fill_n(volume.origin, 3, 0.0);
+
+    // NIfTI says little about how the scan was made, but what it does say is
+    // kept, in the order volume.h lists the keys.
+    auto detail = [&](const QString &key, const QString &value) {
+        if (!value.isEmpty())
+            volume.details << Detail{key, value};
+    };
+    detail("description", volume.description);
+    // The time between volumes is pixdim[4], in the unit the header names;
+    // one that names none is taken to be in seconds, as FSL and SPM write it.
+    const float step = r.real(92);
+    const int timeUnit = uchar(bytes[123]) & 0x38;
+    double toMs = timeUnit == 0 || timeUnit == 8 ? 1000 : timeUnit == 16 ? 1 : timeUnit == 24 ? 0.001 : 0;
+    // Some converters write milliseconds and name seconds. No scan waits
+    // minutes between volumes, so a step that long is taken as milliseconds.
+    if (toMs == 1000 && step > 100)
+        toMs = 1;
+    if (volume.nt > 1 && std::isfinite(step) && step > 0 && toMs > 0)
+        // A float holds about seven digits; more would print its rounding.
+        detail("tr", QString::number(step * toMs, 'g', 7));
+    detail("data-type", typeName(type));
+    detail("space", spaceName(sform > 0 ? sform : qform));
+    detail("intent", field(bytes, 328, 16));
+    detail("aux-file", field(bytes, 228, 24));
 
     LoadResult result;
     result.volume = finish(std::move(volume), directions, oriented);
