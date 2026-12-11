@@ -35,6 +35,17 @@ class Backend : public QObject {
     Q_PROPERTY(int seriesIndex READ seriesIndex NOTIFY scanChanged)
     // How many volumes a time series holds.
     Q_PROPERTY(int volumeCount READ volumeCount NOTIFY scanChanged)
+    // What the file says about the patient, the study and the acquisition:
+    // maps of key and value, in the order volume.h lists them. The window
+    // turns each key into a label and each value into the user's language.
+    Q_PROPERTY(QVariantList details READ details NOTIFY scanChanged)
+    // Where the centre of the first voxel lies in the patient, in millimeters
+    // along left, posterior and superior; only meaningful when located.
+    Q_PROPERTY(bool located READ located NOTIFY scanChanged)
+    Q_PROPERTY(QVariantList origin READ origin NOTIFY scanChanged)
+    // The lowest and highest value in the whole scan.
+    Q_PROPERTY(double valueMin READ valueMin NOTIFY scanChanged)
+    Q_PROPERTY(double valueMax READ valueMax NOTIFY scanChanged)
 
     Q_PROPERTY(bool loading READ loading NOTIFY statusChanged)
     // Why the last open failed, as a code Main.qml turns into a sentence, so
@@ -87,6 +98,11 @@ public:
     QVariantList series() const;
     int seriesIndex() const;
     int volumeCount() const { return m_volume ? m_volume->nt : 0; }
+    QVariantList details() const;
+    bool located() const { return m_volume && m_volume->located; }
+    QVariantList origin() const;
+    double valueMin() const { return m_volume ? m_volume->min : 0; }
+    double valueMax() const { return m_volume ? m_volume->max : 0; }
 
     bool loading() const { return m_loading; }
     QString error() const { return m_error; }

@@ -149,6 +149,7 @@ ApplicationWindow {
     Shortcut { sequence: "M"; enabled: win.viewing; onActivated: win.measuring = !win.measuring }
     Shortcut { sequence: "E"; enabled: win.viewing; onActivated: backend.exportSlice() }
     Shortcut { sequence: "S"; enabled: win.viewing && backend.series.length > 1; onActivated: seriesList.open() }
+    Shortcut { sequence: "I"; enabled: win.viewing; onActivated: details.open() }
     // Escape puts the ruler away, first the ruler and then the mode.
     Shortcut {
         sequence: "Escape"
@@ -506,6 +507,7 @@ ApplicationWindow {
                 model: [
                     { keys: "O", action: qsTr("Open a scan") },
                     { keys: "S", action: qsTr("Choose another series") },
+                    { keys: "I", action: qsTr("Details of the scan: patient, study, acquisition") },
                     { keys: "1  2  3", action: qsTr("Axial, coronal, sagittal") },
                     { keys: "Tab", action: qsTr("Next plane") },
                     { keys: "V", action: qsTr("One plane, or all three linked by a crosshair") },
@@ -615,4 +617,5 @@ ApplicationWindow {
             }
         }
     }
+    ScanDetails { id: details }
 }

@@ -2049,6 +2049,194 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+
+    void backendGivesTheScanDetails() {
+        Backend backend;
+        QVERIFY(backend.details().isEmpty());
+        QVERIFY(!backend.located());
+
+        // A DICOM series of two slices: its details in the order volume.h
+        // lists them, where its first voxel lies, and its values after the
+        // rescale (2x + 10).
+        QTemporaryDir dir;
+        DicomOptions o;
+        o.extra = {{0x0008, 0x0070, "LO", "Siemens"},
+                   {0x0010, 0x0010, "PN", "Doe^Jane"},
+                   {0x0010, 0x0040, "CS", "F"},
+                   {0x0018, 0x0080, "DS", "2300"}};
+        o.position = "-10\\-20\\9";
+        o.value = 9;
+        QVERIFY(write(dir.path() + "/2.dcm", dicom(o)));
+        o.position = "-10\\-20\\5";
+        o.value = 7;
+        QVERIFY(write(dir.path() + "/1.dcm", dicom(o)));
+        backend.openPath(dir.path() + "/1.dcm");
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(backend.depth(), 2);
+        QCOMPARE(backend.details(),
+                 QVariantList({QVariantMap{{"key", "patient-name"}, {"value", "Doe, Jane"}},
+                               QVariantMap{{"key", "patient-sex"}, {"value", "F"}},
+                               QVariantMap{{"key", "series-description"}, {"value", "T2 phantom"}},
+                               QVariantMap{{"key", "modality"}, {"value", "MR"}},
+                               QVariantMap{{"key", "tr"}, {"value", "2300"}},
+                               QVariantMap{{"key", "slice-thickness"}, {"value", "4"}},
+                               QVariantMap{{"key", "manufacturer"}, {"value", "Siemens"}}}));
+        QVERIFY(backend.located());
+        QCOMPARE(backend.origin(), QVariantList({-10.0, -20.0, 5.0}));
+        QCOMPARE(backend.valueMin(), 24.0);
+        QCOMPARE(backend.valueMax(), 28.0);
+
+        // A NIfTI file says less about the patient, and more about how it
+        // is stored. Its x and y run right and to the front, so the grid
+        // starts at the file's far corner.
+        QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
+        backend.openPath(dir.path() + "/scan.nii");
+        QTRY_COMPARE(backend.fileName(), QString("scan.nii"));
+        QCOMPARE(backend.details(),
+                 QVariantList({QVariantMap{{"key", "description"}, {"value", "T1 phantom"}},
+                               QVariantMap{{"key", "data-type"}, {"value", "int16"}},
+                               QVariantMap{{"key", "space"}, {"value", "scanner"}}}));
+        QVERIFY(backend.located());
+        QCOMPARE(backend.origin(), QVariantList({-3.0, -4.0, 0.0}));
+        QCOMPARE(backend.valueMin(), 0.0);
+        QCOMPARE(backend.valueMax(), 23.0);
+
+        // Without a position, the scan isn't placed.
+        QVERIFY(write(dir.path() + "/bare.nii", nifti(false)));
+        backend.openPath(dir.path() + "/bare.nii");
+        QTRY_COMPARE(backend.fileName(), QString("bare.nii"));
+        QVERIFY(!backend.located());
+    }
+
+    void detailsPanelSaysWhatTheFileSays() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        FakePicker picker;
+        Backend backend(&picker);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        auto *details = window->findChild<QObject *>("details");
+        QVERIFY(details);
+        auto text = [&](const QString &name) {
+            QQuickItem *found = item(window->contentItem(), name);
+            return found ? found->property("text").toString() : QString("(no %1)").arg(name);
+        };
+
+        // With nothing open there is nothing to tell.
+        QTest::keyClick(window, Qt::Key_I);
+        QTest::qWait(50);
+        QVERIFY(!details->property("visible").toBool());
+
+        // A NIfTI file: the grid, and the little its header says.
+        QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
+        emit picker.openSelected(QUrl::fromLocalFile(dir.path() + "/scan.nii"));
+        QTRY_VERIFY(backend.loaded());
+        QTest::keyClick(window, Qt::Key_I);
+        QTRY_VERIFY(details->property("opened").toBool());
+        QCOMPARE(text("detail-file"), QString("scan.nii"));
+        QCOMPARE(text("detail-size"), QString("4 × 3 × 2 voxels"));
+        QCOMPARE(text("detail-voxel-size"), QString("1 × 2 × 3 mm"));
+        QCOMPARE(text("detail-field-of-view"), QString("4 × 6 × 6 mm"));
+        QCOMPARE(text("detail-values"), QString("0 to 23"));
+        QCOMPARE(text("detail-first-voxel"), QString("-3, -4, 0 mm (left, posterior, superior)"));
+        QCOMPARE(text("detail-description"), QString("T1 phantom"));
+        QCOMPARE(text("detail-data-type"), QString("int16"));
+        QCOMPARE(text("detail-space-label"), QString("Coordinates relative to"));
+        QCOMPARE(text("detail-space"), QString("The scanner"));
+        // A single volume isn't counted, and sections with nothing in them
+        // aren't there at all.
+        QVERIFY(!item(window->contentItem(), "detail-volumes"));
+        QVERIFY(item(window->contentItem(), "section-study"));
+        QVERIFY(item(window->contentItem(), "section-scan"));
+        for (const char *empty : {"section-patient", "section-acquisition", "section-scanner"})
+            QVERIFY2(!item(window->contentItem(), empty), empty);
+        // The keys that walk the scan don't while it is open; Escape closes it.
+        const int slice = backend.slice();
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(backend.slice(), slice);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!details->property("visible").toBool());
+
+        // A DICOM image says much more, and each value is written for people.
+        DicomOptions o;
+        o.extra = {{0x0008, 0x0020, "DA", "20130717"},
+                   {0x0008, 0x0030, "TM", "141500"},
+                   {0x0008, 0x0070, "LO", "Siemens"},
+                   {0x0010, 0x0010, "PN", "Doe^Jane"},
+                   {0x0010, 0x0030, "DA", "19660101"},
+                   {0x0010, 0x0040, "CS", "F"},
+                   {0x0010, 0x1010, "AS", "042Y"},
+                   {0x0018, 0x0080, "DS", "2300"},
+                   {0x0018, 0x0081, "DS", "2.98"},
+                   {0x0018, 0x0087, "DS", "15000"},
+                   {0x0018, 0x0095, "DS", "130"},
+                   {0x0018, 0x1314, "DS", "9"},
+                   {0x0018, 0x5100, "CS", "HFS"}};
+        QVERIFY(write(dir.path() + "/1.dcm", dicom(o)));
+        emit picker.openSelected(QUrl::fromLocalFile(dir.path() + "/1.dcm"));
+        QTRY_COMPARE(backend.fileName(), QString("1.dcm"));
+        QTest::keyClick(window, Qt::Key_I);
+        QTRY_VERIFY(details->property("opened").toBool());
+        QCOMPARE(text("detail-patient-name"), QString("Doe, Jane"));
+        QCOMPARE(text("detail-patient-sex"), QString("Female"));
+        QCOMPARE(text("detail-patient-age"), QString("42 years"));
+        QCOMPARE(text("detail-patient-birth-date"), QString("1/1/1966"));
+        QCOMPARE(text("detail-study-date"), QString("7/17/2013"));
+        QVERIFY2(text("detail-study-time").startsWith("2:15"), qPrintable(text("detail-study-time")));
+        QCOMPARE(text("detail-modality"), QString("Magnetic resonance (MR)"));
+        QCOMPARE(text("detail-patient-position"), QString("Head first, supine"));
+        QCOMPARE(text("detail-tr-label"), QString("Repetition time (TR)"));
+        QCOMPARE(text("detail-tr"), QString("2,300 ms"));
+        QCOMPARE(text("detail-te"), QString("2.98 ms"));
+        QCOMPARE(text("detail-flip-angle"), QString("9°"));
+        QCOMPARE(text("detail-pixel-bandwidth"), QString("130 Hz/px"));
+        QCOMPARE(text("detail-field-strength"), QString("1.5 T"));
+        QCOMPARE(text("detail-slice-thickness"), QString("4 mm"));
+        QCOMPARE(text("detail-manufacturer"), QString("Siemens"));
+        for (const char *section : {"section-patient", "section-study", "section-acquisition", "section-scan", "section-scanner"})
+            QVERIFY2(item(window->contentItem(), section), section);
+        // The NIfTI file's own details are gone with it.
+        QVERIFY(!item(window->contentItem(), "detail-data-type"));
+        QTest::keyClick(window, Qt::Key_I);
+        QTRY_VERIFY(!details->property("visible").toBool());
+
+        // In the smallest window it scrolls, and the window's keys stay put.
+        window->resize(720, 600);
+        QTest::keyClick(window, Qt::Key_I);
+        QTRY_VERIFY(details->property("opened").toBool());
+        auto *view = item(window->contentItem(), "detailsView");
+        QVERIFY(view);
+        QTRY_VERIFY(view->property("contentHeight").toDouble() > view->height());
+        QCOMPARE(view->property("contentY").toDouble(), 0.0);
+        QTest::keyClick(window, Qt::Key_PageDown);
+        QVERIFY(view->property("contentY").toDouble() > 0);
+        QTest::keyClick(window, Qt::Key_End);
+        QCOMPARE(view->property("contentY").toDouble(), view->property("contentHeight").toDouble() - view->height());
+        QTest::keyClick(window, Qt::Key_K);
+        QVERIFY(view->property("contentY").toDouble() < view->property("contentHeight").toDouble() - view->height());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!details->property("visible").toBool());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
 };
 
 QTEST_MAIN(OmariTests)

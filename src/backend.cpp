@@ -263,3 +263,17 @@ void Backend::invalidateAll() {
     for (PlaneView *view : m_views)
         view->invalidate();
 }
+
+QVariantList Backend::details() const {
+    QVariantList list;
+    if (m_volume)
+        for (const Detail &detail : m_volume->details)
+            list << QVariantMap{{"key", detail.key}, {"value", detail.value}};
+    return list;
+}
+
+QVariantList Backend::origin() const {
+    if (!m_volume)
+        return {0.0, 0.0, 0.0};
+    return {m_volume->origin[0], m_volume->origin[1], m_volume->origin[2]};
+}
