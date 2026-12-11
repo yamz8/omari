@@ -1,8 +1,8 @@
 # Omari
 
-![Omari showing a sagittal slice of a T1 head scan](docs/screenshot.png)
+![Omari showing the three planes of a T1 head scan through a tumor, with the tumor's region measured beside normal white matter, a ruler across it and an angle](docs/screenshot.png)
 
-A viewer for MRI scans on [Omarchy](https://omarchy.org). It opens a scan, shows it in the axial, coronal, and sagittal planes, and lets you walk through the slices, adjust brightness and contrast, zoom in, measure distances, and save a slice as a picture, all from the keyboard. It only ever reads your scans.
+A viewer for MRI scans on [Omarchy](https://omarchy.org). It opens a scan and shows it in the axial, coronal and sagittal planes, one at a time or all three together, linked through one point. You walk through the slices, adjust brightness and contrast, zoom in, and read the value of any voxel. You measure distances, angles, and the values inside a region, and the measurements stay on the scan while you look around. A second scan of the same patient opens beside the first or over it, lined up through where each lies in the patient. `I` shows what the file says about the scan. Everything works from the keyboard, and Omari only ever reads your scans.
 
 Omari is for looking at scans, not for diagnosis.
 
@@ -10,7 +10,16 @@ Omari is for looking at scans, not for diagnosis.
 
 [![Omari on the Omarchy desktop, with a ruler across a brain tumor reading 46.9 mm](docs/demo/desktop.png)](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)
 
-**[Watch it on the desktop](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)** (one minute): finding a tumor in a head scan and measuring it in all three planes.
+**[Watch it on the desktop](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)** (one minute, recorded with version 0.2.1): finding a tumor in a head scan and measuring it in all three planes.
+
+## What it does
+
+- **One plane, or all three.** `1`, `2` and `3` show the axial, coronal and sagittal planes, and `V` shows all three at once. In the three, a click or a drag moves a crosshair, and the other two planes cut through the point you picked. `X` hides the crosshair.
+- **Measurements that stay.** `M` draws a ruler in millimeters, `A` an angle, and `G` an ellipse that gives the mean, standard deviation, range, area and voxel count of what is inside it. Draw as many as you like, on any plane: each stays on its slice, and you can select it, drag its handles, or remove it. `Ctrl+C` copies them all as a table for a spreadsheet.
+- **Two scans compared.** `Shift+O` opens a second scan (a T2 or FLAIR beside a T1, after contrast beside before), and `Shift+S` takes another series of the same study. `D` shows them side by side, the second over the first, or either alone. The overlay is in color or gray, stronger or fainter, and each scan has its own brightness and contrast. The pointer reads both scans' values at once, and a region gives both scans' numbers.
+- **Scan details.** `I` shows what the file says about the patient, the study, the acquisition (sequence, TR, TE, flip angle, field strength and so on), the grid and the scanner.
+- **A slice as a picture.** `E` saves the slice as you see it, overlay included, as a PNG with square pixels.
+- **In your language.** Omari follows the Omarchy language and theme.
 
 ## What it opens
 
@@ -19,48 +28,104 @@ Omari is for looking at scans, not for diagnosis.
 
 Scans are turned to the patient using the orientation in the file, and shown in radiological convention: the patient's right is on the left of the screen, and the letters at the edges say which side is which.
 
+A second scan is put on the first one's grid through where both lie in the patient, oblique scans included, so a slice and a voxel are the same place in both. Scans that don't say where they lie are lined up by their centers, and the window says so, since the centers may not be the same place. Scans that don't overlap at all aren't compared.
+
 Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't read; Omari says so in the window.
 
 ## Shortcuts
+
+`?` shows them all in the window, grouped as here.
+
+**Scan**
 
 | Key | Action |
 | --- | --- |
 | `O` | Open a scan |
 | `S` | Choose another series |
+| `I` | Scan details |
+| `E` | Save the slice as a picture |
+
+**Planes and slices**
+
+| Key | Action |
+| --- | --- |
 | `1` `2` `3` | Axial, coronal, sagittal |
 | `Tab` | Next plane |
-| `↑` `↓` (or `K` `J`, or the wheel) | Next or previous slice |
+| `V` | One plane, or all three |
+| `X` | Hide or show the crosshair (in the three planes) |
+| `↑` `↓` | Next or previous slice (also `K`, `J`, and the wheel) |
 | `PgUp` `PgDn` | Ten slices at a time |
 | `Home` `End` | First or last slice |
-| `[` `]` | Previous or next volume of a time series |
+| `[` `]` | Previous or next volume |
 | `Space` | Play through the slices, or pause |
-| `B` `Shift+B` (or drag up and down) | Brighter or darker |
-| `C` `Shift+C` (or drag sideways) | More or less contrast |
+
+**Picture**
+
+| Key | Action |
+| --- | --- |
+| `B` `Shift+B` | Brighter or darker |
+| `C` `Shift+C` | More or less contrast |
+| Drag (`Shift`+drag in the three planes) | Brightness up and down, contrast sideways |
 | `R` | Reset brightness and contrast |
-| `+` `-` `0` (or `Ctrl` and the wheel) | Zoom in, zoom out, fit |
-| `Shift` and the arrows (or drag with the right button) | Move a zoomed slice |
-| `M` | Measure a distance: drag a ruler (`Esc` to stop) |
-| `A` | Measure an angle: drag one arm to the vertex, then click the other |
-| `G` | Measure the values in an ellipse: drag across it (`Shift` for a circle) |
-| `Del` (or `Backspace`) `Shift+Del` | Remove the selected measurement, or all of them |
-| `Ctrl+C` | Copy the measurements as a table, for a spreadsheet |
-| `E` | Save the slice as a PNG |
+| `+` `-` `0` | Zoom in, zoom out, fit (or `Ctrl` and the wheel) |
+| `Shift+←↑↓→` | Move a zoomed slice (or drag with the right button) |
+
+**Compare**
+
+| Key | Action |
+| --- | --- |
+| `Shift+O` | Open a second scan to compare |
+| `Shift+S` | Compare with another series of the study |
+| `D` | Side by side, overlaid, or either scan alone (no side by side in the three planes) |
+| `,` `.` | Fainter or stronger overlay |
+| `Shift+H` | Overlay in color or in gray |
+| `Alt+B` `Alt+C` `Alt+R` | Brightness and contrast of the second scan (with `Shift` for darker and less) |
+| `Shift+D` | Close the second scan |
+
+**Measure**
+
+| Key | Action |
+| --- | --- |
+| `M` | Measure a distance with a ruler (`Esc` to stop) |
+| `A` | Measure an angle: drag one arm, then click the other |
+| `G` | Measure the values in an ellipse (`Shift` for a circle) |
+| `Del` `Shift+Del` | Remove the selected measurement, or all of them |
+| `Ctrl+C` | Copy the measurements as a table |
+
+**App**
+
+| Key | Action |
+| --- | --- |
 | `?` | Show or hide the shortcuts |
 | `Q` | Quit |
 
-Moving the pointer over the slice shows the voxel under it and its value.
+Moving the pointer over the slice shows the voxel under it and its value, and with a second scan open, the second's value there too.
 
-Measurements stay on the slice they were drawn on, in the single view and in the three planes, until they are removed or another scan opens; they aren't saved. A region shows the mean, standard deviation, range, area and voxel count of the voxels inside it, for the volume of a time series that is showing. With a tool on, a click on a measurement's label or handle selects it, and dragging a handle adjusts it.
+With a tool on, a click on a measurement's label or handle selects it, and dragging a handle adjusts it. A region's numbers are of the volume of a time series that is showing.
+
+## Limits
+
+- Measurements aren't saved with the scan: they last until they are removed or another scan opens. `Ctrl+C` copies them as a table to keep.
+- Regions are ellipses (or circles); there is no freehand outline.
+- A second scan that is a time series is compared by its first volume.
+- Scans are lined up through where their files say they lie, not registered: a patient who moved between two sessions stays moved.
+- The newest parts of the window (the three planes, the measurements, comparing, the details and the grouped shortcuts) are in English for now in the 49 other languages.
 
 ## From the terminal
 
-`omari scan.nii.gz` or `omari path/to/study/` opens the viewer on a scan. These commands need no display, take `--json`, and exit 0 or 1 with the reason on stderr:
+`omari scan.nii.gz` or `omari path/to/study/` opens the viewer on a scan, and `omari first second` opens it comparing the two.
+
+These commands need no display, take `--json`, and exit 0 or 1 with the reason on stderr:
 
 ```sh
-omari info study/                     # size, voxels, value range, every series
+omari info study/                     # size, voxels, values, where it lies, details, every series
 omari export study/ slice.png --plane sagittal --slice 40
+omari export t1.nii.gz overlay.png --overlay flair.nii.gz --opacity 40
+omari stats scan.nii.gz --slice 98 --center 61,168 --radius 19,23
 omari skill install                   # teach your coding agents to use them
 ```
+
+`info` gives where the first voxel lies in the patient and what the file says about the scan, the same details as `I`. `export --overlay` draws a second scan over the slice in color, lined up as in the window. `stats` measures the voxels inside an ellipse on a slice, given in the slice's pixels. `omari <command> --help` lists every option.
 
 ## Building
 

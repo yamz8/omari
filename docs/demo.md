@@ -2,15 +2,15 @@
 
 A walk through everything Omari does, on real scans. Every picture here is the real window, driven by `tools/demo.cpp`.
 
-![Omari walking through a head scan, changing planes, zooming, measuring, and stepping through a time series](demo/demo.gif)
+![Omari walking through a head scan, changing planes, zooming, measuring, stepping through a time series, showing a tumor in three planes with regions measured, and comparing two scans](demo/demo.gif)
 
-The scans are public: the T1 head series and the functional run are the [datalad example DICOMs](https://github.com/datalad/example-dicom-structural) (public domain, PDDL), and the two single images in the study are test files from [pydicom](https://github.com/pydicom/pydicom-data).
+The scans are public. The T1 head series and the functional run are the [datalad example DICOMs](https://github.com/datalad/example-dicom-structural) (public domain, PDDL), two scans from the studyforrest project, both of participant 02 as their files say; the two single images in the study are test files from [pydicom](https://github.com/pydicom/pydicom-data). The scan with a tumor is patient 3 of [BTC_preop](https://openneuro.org/datasets/ds001226) on OpenNeuro (Aerts and Marinazzo, CC0), a T1 NIfTI with the scanner's note cleared from its header.
 
 ## On the desktop
 
 [![Omari on the Omarchy desktop, with a ruler across a brain tumor reading 46.9 mm](demo/desktop.png)](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)
 
-**[A one-minute recording](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)** of the whole desktop: Omari opens a head scan with a meningioma, scrolls to it, compares its values with the tissue around it, zooms in, and measures it in all three planes. The scan is patient 3 of [BTC_preop](https://openneuro.org/datasets/ds001226) on OpenNeuro (Aerts and Marinazzo, CC0), with the scanner's note cleared from its header. The rulers were placed by eye; this is a demonstration, not a reading.
+**[A one-minute recording](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)** of the whole desktop, made with version 0.2.1: Omari opens a head scan with a meningioma, scrolls to it, compares its values with the tissue around it, zooms in, and measures it in all three planes. It is the same scan with a tumor as below. The rulers were placed by eye; this is a demonstration, not a reading.
 
 ## 1. Open a scan
 
@@ -69,7 +69,7 @@ Wherever the pointer is, the corner shows the voxel under it (its place along x,
 
 ## 6. Measure
 
-`M` turns measuring on. Drag from one point to another, and the ruler says how far apart they are in millimeters, in the patient, not on the screen. The ruler stays with its slice: walk away and come back, and it is still there. `Esc` puts it away, and `Esc` again leaves measuring.
+`M` turns measuring on. Drag from one point to another, and the ruler says how far apart they are in millimeters, in the patient, not on the screen. The ruler stays with its slice: walk away and come back, and it is still there. `Esc` leaves measuring and the ruler stays; `Del` removes it. Angles and regions come in [step 11](#11-measure-regions-and-angles).
 
 ![A ruler across the head, reading 148.8 mm](demo/07-measure.png)
 
@@ -95,29 +95,86 @@ A functional run or a diffusion set is many volumes of the same place. Omari kee
 
 ![A functional run, volume 1 of 156](demo/10-volumes.png)
 
-## 10. The shortcuts
+## 10. All three planes at once
 
-`?` shows every key.
+`V` shows the axial, coronal and sagittal planes together, with what is open in the fourth corner. They are linked through one point: click or drag in any of them, and the other two cut through the place you picked, where a crosshair marks it. Here a drag on the axial plane and one on the coronal put the point in the middle of a meningioma, and all three planes show it.
 
-![The shortcuts overlay](demo/11-shortcuts.png)
+![The three planes of a head scan, the crosshair through a tumor in each](demo/11-planes.png)
+
+The plane under the pointer is the one the keys act on, outlined in the accent. `X` hides the crosshair and shows it again, `Shift` and a drag change brightness and contrast here, and `V` goes back to one plane.
+
+## 11. Measure regions and angles
+
+`G` measures the values inside an ellipse: drag across it, holding `Shift` for a circle. Its label gives the mean and the standard deviation of the voxels inside, its area and how many voxels it holds, and the corner adds their range. Here one region lies inside the tumor and the other in the white matter across the midline from it, on the same slice:
+
+![Two regions on an axial slice: in the tumor, mean 197 and SD 12.2 over 13.6 cm²; in the white matter, mean 281 and SD 8.33 over 1.4 cm²](demo/12-regions.png)
+
+The tumor reads a mean of 197 (SD 12.2, over 1,365 voxels), darker than the white matter's 281 (SD 8.33, over 147 voxels), and about as even. These are the scanner's own units, which only compare within one scan.
+
+Measurements are kept together, on whichever planes they were drawn: here a ruler across the tumor in the coronal plane reads 51.7 mm, and an angle over it in the sagittal plane (`A`: drag one arm to the vertex, then click where the other ends) reads 55.9°. In the three planes each shows on its own plane, and the fourth cell lists what is on the slices showing and gives the selected one in full. The crosshair is hidden here with `X`, so that it doesn't run along the ruler.
+
+![The three planes zoomed in on the tumor: the two regions on the axial plane, the ruler on the coronal and the angle on the sagittal](demo/13-together.png)
+
+With a tool on, a click on a measurement's label or handle selects it, and its handles can be dragged. `Del` removes the selected one and `Shift+Del` all of them. They last until another scan opens and aren't saved with the scan, but `Ctrl+C` copies them as a table, ready to paste into a spreadsheet:
+
+| Kind | Plane | Slice | Volume | Length (mm) | Angle (°) | Mean | SD | Min | Max | Area (mm²) | Voxels |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| region | axial | 198 | 1 | | | 197.3545788 | 12.22475206 | 149 | 232 | 1362.97 | 1365 |
+| region | axial | 198 | 1 | | | 280.8707483 | 8.334013578 | 262 | 310 | 144.33 | 147 |
+| ruler | coronal | 168 | | 51.72 | | | | | | | |
+| angle | sagittal | 61 | | | 55.93 | | | | | | |
+
+## 12. Scan details
+
+`I` shows what the file says about the scan: for a DICOM series the patient, the study, the acquisition (sequence, repetition and echo times, flip angle, field strength and more) and the scanner; for any scan its size, voxels, field of view, values and where its first voxel lies in the patient. A NIfTI file says little, and this one says only how its values are stored and what its coordinates are relative to. `I` or `Esc` closes it.
+
+![The scan details of the NIfTI scan: file, size, voxel size, field of view, values, where the first voxel lies, how it is stored](demo/14-details.png)
+
+## 13. Compare two scans
+
+`Shift+O` opens a second scan to compare with the first, and `Shift+S` picks one from the first's own study; from a terminal, `omari first second` opens both. The second is put on the first one's grid through where each lies in the patient, so the same slice and the same voxel are the same place in both. Here the T1 is compared with the functional run of the same participant, from another session, with voxels over four times as wide and slices five times as thick:
+
+![The T1 and the functional run side by side on the same axial slice through the ventricles, a ring in the second marking where the pointer is in the first](demo/15-side-by-side.png)
+
+Side by side, the two panes zoom and move together, a ring marks in each where the pointer is in the other, and the corner gives both scans' values under it. `D` goes on to the second over the first, then to either alone. In the three planes the pair shows overlaid:
+
+![The functional run over the T1 in color, in all three planes](demo/16-overlay.png)
+
+`,` and `.` make the overlay fainter or stronger (40% here), and `Shift+H` turns it from color to gray. `Alt+B`, `Alt+C` and `Alt+R` (with `Shift` for darker and less) change the second scan's brightness and contrast alone; here it was darkened a little, so that its values spread from red to yellow rather than all showing yellow. A region measured with two scans open gives both scans' numbers. `Shift+D` closes the second.
+
+Scans that don't say where they lie are lined up by their centers, and the corner says so, since the centers may not be the same place. Of a time series, the second scan's first volume is compared.
+
+## 14. The shortcuts
+
+`?` shows every key, grouped by what it acts on.
+
+![The shortcuts overlay, in six groups](demo/17-shortcuts.png)
 
 `Q` quits.
 
 ## From the terminal
 
-Two commands need no window at all, for scripts and coding agents. Both take `--json`, and exit 1 with the reason on stderr when something can't be done.
+Four commands need no window at all, for scripts and coding agents. They take `--json`, and exit 1 with the reason on stderr when something can't be done.
 
-`omari info` describes a scan and the series beside it:
+`omari info` describes a scan and the series beside it: its size, values, how it is turned, where its first voxel lies in the patient, and then what the file says about the patient, the study, the acquisition and the scanner, as `key: value` lines (cut off here):
 
 ```console
-$ omari info study/
+$ omari info study/ | head -8
 anat-T1w
 274 x 384 x 384 voxels of 0.699988 x 0.666667 x 0.666667 mm
 Values 0 to 271
 Turned to the patient: x to the left, y to the back, z to the head
+Voxel 0,0,0 at -91.4496, -160.06, -142.505 mm
   series 1  -  1 images  1024 x 1024  1.3.6.1.4.1.5962.1.3.5.1.20040826185059.5457
   series 18  marked lesion<MPR Collection>  1 images  484 x 484  1.3.12.2.1107.5.2.30.25641.30010005113009191059300000190
 * series 401  anat-T1w  384 images  274 x 384  1.2.826.0.1.3680043.2.1143.515404396022363061013111326823367652
+$ omari info tumor.nii.gz
+160 x 256 x 256 voxels of 1 x 1 x 1 mm
+Values 0 to 1076
+Turned to the patient: x to the left, y to the back, z to the head
+Voxel 0,0,0 at -74.9216, -147.823, -135.547 mm
+data-type: int16
+space: scanner
 ```
 
 `omari export` saves any slice as a PNG:
@@ -129,7 +186,27 @@ Wrote coronal.png: coronal slice 200 of 384, 288 x 384
 
 ![The coronal slice that command wrote](demo/cli-coronal.png)
 
-`--series <id>` picks another series, `--volume` a volume of a time series, and `--window` and `--level` set the range of values shown. `omari skill install` teaches your coding agents these commands.
+`--series <id>` picks another series, `--volume` a volume of a time series, and `--window` and `--level` set the range of values shown. `--overlay` draws a second scan over the slice in color, lined up as the window lines it up, and `--opacity` says how strongly (`run/` is the functional run):
+
+```console
+$ omari export study/ overlay.png --slice 270 --overlay run/ --opacity 40
+Wrote overlay.png: axial slice 270 of 384, 288 x 384
+```
+
+![The functional run over the T1, written by that command](demo/cli-overlay.png)
+
+`omari stats` measures the voxels inside an ellipse on a slice, as `G` does. Its centre and radii are in the slice's pixels as `export` lays them out, one per voxel. These are the two regions of step 11 drawn again from the terminal, by their boxes, which the mouse placed a little differently:
+
+```console
+$ omari stats tumor.nii.gz --slice 198 --center 61,168 --radius 19,23
+1372 voxels on axial slice 198, 1372.88 mm2
+Mean 197.318, sd 12.2883, min 149, max 232
+$ omari stats tumor.nii.gz --slice 198 --center 98,156 --radius 5,9
+144 voxels on axial slice 198, 141.372 mm2
+Mean 280.854, sd 8.30786, min 262, max 310
+```
+
+`omari skill install` teaches your coding agents these commands.
 
 ## What it reads
 

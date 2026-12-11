@@ -1,8 +1,21 @@
 // Drives the real window through every feature and saves what it shows, for
-// docs/demo.md and the animation beside it. Not installed and not a test:
-//   build/omari_demo <study folder> <time series> <output folder>
-// The study folder holds DICOM series; the time series is a scan with
-// several volumes.
+// docs/demo.md, docs/screenshot.png and the animation beside them. Not
+// installed and not a test:
+//   cmake --build build --target omari_demo
+//   build/omari_demo <study folder> <time series> <tumor scan> <output folder>
+// The study folder holds DICOM series, the largest a T1 head scan; the time
+// series is a functional run of the same head, which is also compared with
+// the T1; the tumor scan is a T1 NIfTI with a tumor where its step below
+// says, in voxels.
+// The demo used the datalad example DICOMs (the T1 with two pydicom test
+// files beside it, and the functional run) and sub-PAT03_T1w.nii.gz of
+// OpenNeuro ds001226. It runs offscreen and quits by itself.
+//
+// The frames in <output folder>/frames make the animation:
+//   ffmpeg -framerate 12 -i frames/%04d.png -vf "fps=6,scale=480:-1:flags=area,split[a][b];
+//     [a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" demo.gif
+// <output folder>/screenshot.png is docs/screenshot.png, and measurements.tsv
+// is what Ctrl+C copies, for the table in docs/demo.md.
 
 #include <QDir>
 #include <QGuiApplication>
@@ -47,11 +60,11 @@ int main(int argc, char *argv[]) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_QUICK_BACKEND", "software");
     QGuiApplication app(argc, argv);
-    if (argc != 4) {
-        fputs("Usage: omari_demo <study folder> <time series> <output folder>\n", stderr);
+    if (argc != 5) {
+        fputs("Usage: omari_demo <study folder> <time series> <tumor scan> <output folder>\n", stderr);
         return 1;
     }
-    const QString study = argv[1], series = argv[2], out = argv[3];
+    const QString study = argv[1], series = argv[2], tumor = argv[3], out = argv[4];
     QDir().mkpath(out + "/frames");
 
     // The fallback palette and English, whatever the desktop is set to.
@@ -101,20 +114,31 @@ int main(int argc, char *argv[]) {
     if (!wait([&] { return backend.loaded(); }))
         return 1;
     auto *view = item(window->contentItem(), "view");
-    auto at = [&](double column, double row) {
+    // Where a pixel of the slice a view shows is in the window.
+    auto in = [&](QQuickItem *on, double column, double row) {
         QPointF point;
-        QMetaObject::invokeMethod(view, "fromImage", Q_RETURN_ARG(QPointF, point), Q_ARG(double, column), Q_ARG(double, row));
-        return view->mapToScene(point).toPoint();
+        QMetaObject::invokeMethod(on, "fromImage", Q_RETURN_ARG(QPointF, point), Q_ARG(double, column), Q_ARG(double, row));
+        return on->mapToScene(point).toPoint();
+    };
+    auto at = [&](double column, double row) { return in(view, column, row); };
+    // A drag with the left button, filmed as it goes.
+    auto drag = [&](QPoint from, QPoint to, int steps = 8) {
+        QTest::mousePress(window, Qt::LeftButton, {}, from);
+        for (int i = 1; i <= steps; ++i) {
+            QTest::mouseMove(window, from + (to - from) * i / steps);
+            film();
+        }
+        QTest::mouseRelease(window, Qt::LeftButton, {}, to);
     };
     still("02-axial");
 
     // Walking the slices.
-    for (int i = 0; i < 24; ++i) {
-        backend.step(4);
+    for (int i = 0; i < 12; ++i) {
+        backend.step(8);
         film();
     }
-    for (int i = 0; i < 24; ++i) {
-        backend.step(-4);
+    for (int i = 0; i < 12; ++i) {
+        backend.step(-8);
         film();
     }
 
@@ -122,12 +146,12 @@ int main(int argc, char *argv[]) {
     still("03-coronal");
     key(Qt::Key_3);
     still("04-sagittal");
-    for (int i = 0; i < 16; ++i) {
-        backend.step(3);
+    for (int i = 0; i < 8; ++i) {
+        backend.step(6);
         film();
     }
-    for (int i = 0; i < 16; ++i) {
-        backend.step(-3);
+    for (int i = 0; i < 8; ++i) {
+        backend.step(-6);
         film();
     }
 
@@ -204,8 +228,141 @@ int main(int argc, char *argv[]) {
         film();
     }
 
+    // A scan with a tumor, in the three planes at once. Where it is in
+    // sub-PAT03_T1w, in voxels: its middle at x 61, y 168, z 196, so on the
+    // axial slice it fills the box from 42,145 to 80,191; normal white
+    // matter lies across the midline from it, at 98,156.
+    backend.openPath(tumor);
+    if (!wait([&] { return !backend.loading() && backend.loaded() && backend.volumeCount() == 1; }))
+        return 1;
+    QTest::qWait(300);
+    film(4);
+    key(Qt::Key_V);
+    QTest::qWait(400);
+    film(4);
+    auto *axial = item(window->contentItem(), "pane0.view");
+    auto *coronal = item(window->contentItem(), "pane1.view");
+    auto *sagittal = item(window->contentItem(), "pane2.view");
+    const int nz = backend.depth();
+    // A drag in the axial plane points the other two through the tumor, and
+    // one in the coronal plane brings the axial up to its middle.
+    drag(in(axial, 80, 128), in(axial, 61, 168), 10);
+    drag(in(coronal, 61, nz - 1 - 127), in(coronal, 61, nz - 1 - 196), 10);
+    QTest::mouseMove(window, in(axial, 62, 166));
+    QTest::mouseMove(window, in(axial, 61, 168));
+    still("11-planes");
+
+    // Two regions in the one plane: the tumor, and white matter across the
+    // midline from it.
+    key(Qt::Key_V);
+    key(Qt::Key_1);
+    QTest::qWait(400);
+    film(4);
+    // Closer, about the two.
+    const QPointF middle = view->mapFromScene(at(70, 165));
+    QMetaObject::invokeMethod(view, "zoomBy", Q_ARG(double, 1.7), Q_ARG(double, middle.x()), Q_ARG(double, middle.y()));
+    film(4);
+    key(Qt::Key_G);
+    drag(at(42, 145), at(80, 191));
+    film(4);
+    drag(at(93, 147), at(103, 165));
+    QTest::mouseMove(window, at(112, 120));
+    still("12-regions");
+    key(Qt::Key_Escape);
+
+    // A ruler in the coronal plane and an angle in the sagittal, kept with
+    // the regions, all three planes through the tumor.
+    key(Qt::Key_V);
+    QTest::qWait(400);
+    film(4);
+    // Each plane closer about the tumor.
+    for (auto *pane : {axial, coronal, sagittal}) {
+        const QPointF tumorAt = pane == axial      ? QPointF(70, 165)
+                                : pane == coronal  ? QPointF(61, nz - 1 - 196)
+                                                   : QPointF(168, nz - 1 - 196);
+        QPointF point;
+        QMetaObject::invokeMethod(pane, "fromImage", Q_RETURN_ARG(QPointF, point), Q_ARG(double, tumorAt.x()), Q_ARG(double, tumorAt.y()));
+        QMetaObject::invokeMethod(pane, "zoomBy", Q_ARG(double, 1.8), Q_ARG(double, point.x()), Q_ARG(double, point.y()));
+        film(2);
+    }
+    key(Qt::Key_M);
+    drag(in(coronal, 33, 52), in(coronal, 85, 52), 10);
+    film(4);
+    key(Qt::Key_A);
+    drag(in(sagittal, 140, 36), in(sagittal, 166, 86), 8);
+    for (int i = 1; i <= 6; ++i) {
+        QTest::mouseMove(window, in(sagittal, 166 + (193 - 166) * i / 6.0, 86 - 50 * i / 6.0));
+        film();
+    }
+    QTest::mouseClick(window, Qt::LeftButton, {}, in(sagittal, 193, 36));
+    key(Qt::Key_Escape);
+    // The tumor's region selected, so that the panel gives its numbers.
+    backend.measurements()->select(0);
+    QTest::mouseMove(window, in(axial, 62, 166));
+    QTest::mouseMove(window, in(axial, 61, 168));
+    // Without the crosshair, which would hide the ruler.
+    key(Qt::Key_X);
+    still("13-together");
+    key(Qt::Key_X);
+    // What Ctrl+C copies, for the walkthrough.
+    QFile table(out + "/measurements.tsv");
+    if (table.open(QIODevice::WriteOnly))
+        table.write(backend.measurements()->table().toUtf8());
+
+    // The README's picture, larger.
+    window->resize(1280, 860);
+    QTest::qWait(600);
+    QTest::mouseMove(window, in(axial, 62, 166));
+    QTest::mouseMove(window, in(axial, 61, 168));
+    QTest::qWait(300);
+    window->grabWindow().save(out + "/screenshot.png");
+    window->resize(960, 720);
+    QTest::qWait(600);
+
+    // What the file says about the scan.
+    key(Qt::Key_I);
+    QTest::qWait(500);
+    still("14-details");
+    QMetaObject::invokeMethod(window->findChild<QObject *>("details"), "close");
+    QTest::qWait(300);
+
+    // Two scans of one head compared: the T1 of the study, and the
+    // functional run on its own, coarser grid.
+    key(Qt::Key_V);
+    backend.openPath(study);
+    if (!wait([&] { return !backend.loading() && backend.loaded(); }))
+        return 1;
+    // Through the ventricles, which both scans cover.
+    backend.setSlice(269);
+    backend.openSecondPath(series);
+    if (!wait([&] { return !backend.secondLoading() && backend.secondLoaded(); }))
+        return 1;
+    QTest::qWait(500);
+    film(4);
+    const QImage pair = backend.image();
+    QTest::mouseMove(window, at(pair.width() * 0.46, pair.height() * 0.40));
+    QTest::mouseMove(window, at(pair.width() * 0.47, pair.height() * 0.42));
+    still("15-side-by-side");
+
+    // Overlaid, in the three planes.
+    key(Qt::Key_V);
+    QTest::qWait(500);
+    film(4);
+    // The crosshair through the same place as the slice beside, and the
+    // second scan a little fainter and darker, so that its brightest shows.
+    drag(in(coronal, pair.width() / 2.0, 383 - 191), in(coronal, pair.width() * 0.47, 383 - 269), 8);
+    key(Qt::Key_Comma);
+    film(3);
+    for (int i = 0; i < 4; ++i) {
+        key(Qt::Key_B, Qt::AltModifier | Qt::ShiftModifier);
+        film(2);
+    }
+    QTest::mouseMove(window, in(axial, pair.width() * 0.46, pair.height() * 0.40));
+    QTest::mouseMove(window, in(axial, pair.width() * 0.47, pair.height() * 0.42));
+    still("16-overlay");
+
     key(Qt::Key_Question);
     QTest::qWait(500);
-    still("11-shortcuts");
+    still("17-shortcuts");
     return 0;
 }
