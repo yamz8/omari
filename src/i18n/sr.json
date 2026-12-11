@@ -20,8 +20,6 @@
   "Couldn't save %1.": "Није могуће сачувати %1.",
   "First or last slice": "Први или последњи пресек",
   "MRI scans": "МР снимци",
-  "Measure: drag a ruler, Esc to put it away": "Мерење: превуците лењир, Esc га склања",
-  "Measuring: drag to draw a ruler": "Мерење: превуците да нацртате лењир",
   "More or less contrast (or drag sideways)": "Више или мање контраста (или превуците у страну)",
   "Move a zoomed slice (or drag with the right button)": "Помери увећани пресек (или превуците десним тастером)",
   "Next or previous slice (also K, J, and the wheel)": "Следећи или претходни пресек (такође K, J и точкић)",

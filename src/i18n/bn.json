@@ -19,8 +19,6 @@
   "Couldn't save %1.": "%1 সংরক্ষণ করা যায়নি।",
   "First or last slice": "প্রথম বা শেষ স্লাইস",
   "MRI scans": "এমআরআই স্ক্যান",
-  "Measure: drag a ruler, Esc to put it away": "মাপুন: রুলার টানুন, Esc চাপলে সরে যাবে",
-  "Measuring: drag to draw a ruler": "মাপা হচ্ছে: রুলার আঁকতে টানুন",
   "More or less contrast (or drag sideways)": "কনট্রাস্ট বেশি বা কম (অথবা পাশাপাশি টানুন)",
   "Move a zoomed slice (or drag with the right button)": "জুম করা স্লাইস সরান (অথবা ডান বোতাম দিয়ে টানুন)",
   "Next or previous slice (also K, J, and the wheel)": "পরের বা আগের স্লাইস (K, J এবং চাকাও)",

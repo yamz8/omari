@@ -19,8 +19,6 @@
   "Couldn't save %1.": "ذخیره %1 ممکن نشد.",
   "First or last slice": "اولین یا آخرین برش",
   "MRI scans": "اسکن‌های MRI",
-  "Measure: drag a ruler, Esc to put it away": "اندازه‌گیری: خط‌کش بکشید، Esc آن را کنار می‌گذارد",
-  "Measuring: drag to draw a ruler": "در حال اندازه‌گیری: برای رسم خط‌کش بکشید",
   "More or less contrast (or drag sideways)": "کنتراست بیشتر یا کمتر (یا به چپ و راست بکشید)",
   "Move a zoomed slice (or drag with the right button)": "جابه‌جایی برش بزرگ‌شده (یا با دکمه راست بکشید)",
   "Next or previous slice (also K, J, and the wheel)": "برش بعدی یا قبلی (همچنین K، J و چرخ ماوس)",

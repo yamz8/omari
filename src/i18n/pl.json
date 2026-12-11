@@ -21,8 +21,6 @@
   "Couldn't save %1.": "Nie udało się zapisać %1.",
   "First or last slice": "Pierwsza lub ostatnia warstwa",
   "MRI scans": "Badania MR",
-  "Measure: drag a ruler, Esc to put it away": "Pomiar: przeciągnij linijkę, Esc ją chowa",
-  "Measuring: drag to draw a ruler": "Pomiar: przeciągnij, aby narysować linijkę",
   "More or less contrast (or drag sideways)": "Większy lub mniejszy kontrast (albo przeciągnij w bok)",
   "Move a zoomed slice (or drag with the right button)": "Przesuń powiększoną warstwę (albo przeciągnij prawym przyciskiem)",
   "Next or previous slice (also K, J, and the wheel)": "Następna lub poprzednia warstwa (także K, J i kółko)",

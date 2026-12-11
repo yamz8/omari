@@ -18,8 +18,6 @@
   "Couldn't save %1.": "บันทึก %1 ไม่ได้",
   "First or last slice": "ภาพตัดแรกหรือสุดท้าย",
   "MRI scans": "ภาพสแกน MRI",
-  "Measure: drag a ruler, Esc to put it away": "วัด: ลากไม้บรรทัด กด Esc เพื่อเก็บ",
-  "Measuring: drag to draw a ruler": "กำลังวัด: ลากเพื่อวาดไม้บรรทัด",
   "More or less contrast (or drag sideways)": "เพิ่มหรือลดคอนทราสต์ (หรือลากไปด้านข้าง)",
   "Move a zoomed slice (or drag with the right button)": "เลื่อนภาพตัดที่ซูมอยู่ (หรือลากด้วยปุ่มขวา)",
   "Next or previous slice (also K, J, and the wheel)": "ภาพตัดถัดไปหรือก่อนหน้า (รวมถึง K, J และล้อเมาส์)",

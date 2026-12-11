@@ -18,8 +18,6 @@
   "Couldn't save %1.": "%1 を保存できませんでした。",
   "First or last slice": "最初または最後のスライス",
   "MRI scans": "MRI 画像",
-  "Measure: drag a ruler, Esc to put it away": "計測: ドラッグで定規を引く、Esc で片付ける",
-  "Measuring: drag to draw a ruler": "計測中: ドラッグして定規を引きます",
   "More or less contrast (or drag sideways)": "コントラストを強く、または弱く (左右にドラッグでも可)",
   "Move a zoomed slice (or drag with the right button)": "拡大したスライスを動かす (右ボタンでドラッグでも可)",
   "Next or previous slice (also K, J, and the wheel)": "次または前のスライス (K、J、ホイールでも可)",

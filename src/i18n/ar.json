@@ -23,8 +23,6 @@
   "Couldn't save %1.": "تعذّر حفظ %1.",
   "First or last slice": "أول أو آخر شريحة",
   "MRI scans": "صور الرنين المغناطيسي",
-  "Measure: drag a ruler, Esc to put it away": "قياس: اسحب مسطرة، Esc لإبعادها",
-  "Measuring: drag to draw a ruler": "جارٍ القياس: اسحب لرسم مسطرة",
   "More or less contrast (or drag sideways)": "تباين أكثر أو أقل (أو اسحب جانبيًا)",
   "Move a zoomed slice (or drag with the right button)": "حرّك شريحة مكبّرة (أو اسحب بالزر الأيمن)",
   "Next or previous slice (also K, J, and the wheel)": "الشريحة التالية أو السابقة (وأيضًا K و J والعجلة)",

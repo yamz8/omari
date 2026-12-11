@@ -19,8 +19,6 @@
   "Couldn't save %1.": "%1 kaydedilemedi.",
   "First or last slice": "İlk veya son kesit",
   "MRI scans": "MR taramaları",
-  "Measure: drag a ruler, Esc to put it away": "Ölç: bir cetvel sürükleyin, Esc kaldırır",
-  "Measuring: drag to draw a ruler": "Ölçüm: cetvel çizmek için sürükleyin",
   "More or less contrast (or drag sideways)": "Daha fazla veya daha az kontrast (ya da yana sürükleyin)",
   "Move a zoomed slice (or drag with the right button)": "Yakınlaştırılmış kesiti taşı (ya da sağ düğmeyle sürükleyin)",
   "Next or previous slice (also K, J, and the wheel)": "Sonraki veya önceki kesit (ayrıca K, J ve tekerlek)",

@@ -19,8 +19,6 @@
   "Couldn't save %1.": "%1 සුරැකිය නොහැකි විය.",
   "First or last slice": "පළමු හෝ අවසන් පෙත්ත",
   "MRI scans": "MRI ස්කෑන්",
-  "Measure: drag a ruler, Esc to put it away": "මැනීම: රූලක් අදින්න, ඉවත් කිරීමට Esc",
-  "Measuring: drag to draw a ruler": "මනිමින්: රූලක් ඇඳීමට අදින්න",
   "More or less contrast (or drag sideways)": "වැඩි හෝ අඩු ප්‍රතිවිරුද්ධතාව (හෝ හරහට අදින්න)",
   "Move a zoomed slice (or drag with the right button)": "විශාලනය කළ පෙත්ත ගෙන යන්න (හෝ දකුණු බොත්තමෙන් අදින්න)",
   "Next or previous slice (also K, J, and the wheel)": "ඊළඟ හෝ පෙර පෙත්ත (K, J සහ රෝදය ද)",

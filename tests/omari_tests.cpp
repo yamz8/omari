@@ -20,6 +20,8 @@
 #include <QJsonArray>
 #include <QProcess>
 #include <QSignalSpy>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QtEndian>
 #include <zlib.h>
 #include "theme.h"
@@ -342,6 +344,28 @@ Volume grid(int nx, int ny, int nz, double sx, double sy, double sz, int nt = 1)
                     v.voxels << float(x + 10 * y + 100 * z + 1000 * t);
     scan::measureRange(v);
     return v;
+}
+
+// The volume as a NIfTI-1 file of 32-bit floats that says nothing of how it
+// lies, so that it opens with its axes and values as they are.
+QByteArray niftiOf(const Volume &v) {
+    QByteArray bytes(352, '\0');
+    put<qint32>(bytes, 0, 348);
+    const qint16 dim[5] = {qint16(v.nt > 1 ? 4 : 3), qint16(v.nx), qint16(v.ny), qint16(v.nz), qint16(v.nt)};
+    for (int i = 0; i < 5; ++i)
+        put<qint16>(bytes, 40 + i * 2, dim[i]);
+    put<qint16>(bytes, 70, 16);
+    put<qint16>(bytes, 72, 32);
+    const float pixdim[4] = {1, float(v.sx), float(v.sy), float(v.sz)};
+    for (int i = 0; i < 4; ++i)
+        putFloat(bytes, 76 + i * 4, pixdim[i]);
+    putFloat(bytes, 108, 352);
+    std::memcpy(bytes.data() + 344, "n+1", 4);
+    for (float value : v.voxels) {
+        bytes.append(4, '\0');
+        putFloat(bytes, bytes.size() - 4, value);
+    }
+    return bytes;
 }
 
 QMap<QString, QString> detailMap(const Volume &v) {
@@ -1265,13 +1289,17 @@ private slots:
         QCOMPARE(QList<int>({at["x"].toInt(), at["y"].toInt(), at["z"].toInt()}), QList<int>({3, 2, 1}));
         QCOMPARE(at["value"].toDouble(), 12.0);
 
-        // Voxels are 1 by 2 by 3 mm: distances are in the patient, not pixels.
-        backend.setPlane(0);
-        QCOMPARE(backend.distance(0, 0, 3, 0), 3.0);
-        QCOMPARE(backend.distance(0, 0, 0, 2), 4.0);
-        QCOMPARE(backend.distance(0, 0, 3, 2), 5.0);
-        backend.setPlane(1);
-        QCOMPARE(backend.distance(0, 0, 0, 1), 3.0);
+        // Voxels are 1 by 2 by 3 mm: a ruler measures in the patient, not in
+        // pixels.
+        Measurements &m = *backend.measurements();
+        auto ruler = [&](int plane, QPointF a, QPointF b) {
+            const int index = m.add("ruler", plane, 0, {a, b});
+            return m.items().value(index).toMap().value("length").toDouble();
+        };
+        QCOMPARE(ruler(0, {0, 0}, {3, 0}), 3.0);
+        QCOMPARE(ruler(0, {0, 0}, {0, 2}), 4.0);
+        QCOMPARE(ruler(0, {0, 0}, {3, 2}), 5.0);
+        QCOMPARE(ruler(1, {0, 0}, {0, 1}), 3.0);
     }
 
     void aSliceIsSavedWithSquarePixels() {
@@ -1674,13 +1702,14 @@ private slots:
         QTRY_VERIFY(probe->isVisible());
         QCOMPARE(probe->property("text").toString(), QString("Voxel 1, 1, 1 · Value 11"));
 
-        // A drag changes brightness and contrast; while measuring it draws a
-        // ruler instead, which Escape puts away.
+        // A drag changes brightness and contrast; with the ruler it draws a
+        // ruler instead, which stays when Escape puts the ruler away.
+        auto drawn = [&] { return view->property("annotations").toList(); };
         QTest::mousePress(window, Qt::LeftButton, {}, place(0.5, 0.5));
         QTest::mouseMove(window, place(0.5, 0.5) + QPoint(40, 0));
         QTest::mouseRelease(window, Qt::LeftButton, {}, place(0.5, 0.5) + QPoint(40, 0));
         QVERIFY(backend.windowWidth() < width);
-        QVERIFY(!view->property("rulerVisible").toBool());
+        QVERIFY(drawn().isEmpty());
         QTest::keyClick(window, Qt::Key_R);
 
         QTest::keyClick(window, Qt::Key_M);
@@ -1689,22 +1718,23 @@ private slots:
         QTest::mouseMove(window, place(2, 1));
         QTest::mouseMove(window, place(3.5, 2.5));
         QTest::mouseRelease(window, Qt::LeftButton, {}, place(3.5, 2.5));
-        QVERIFY(view->property("rulerVisible").toBool());
+        QCOMPARE(drawn().size(), 1);
         QCOMPARE(backend.windowWidth(), width);
         // Three voxels of 1 mm across and two of 2 mm down, give or take the
         // pixel the pointer lands on.
-        const double length = view->property("rulerLabel").toString().chopped(3).toDouble();
-        QVERIFY2(std::abs(length - 5.0) < 0.2, qPrintable(view->property("rulerLabel").toString()));
+        const QString label = drawn().constFirst().toMap().value("label").toStringList().value(0);
+        QVERIFY2(std::abs(label.chopped(3).toDouble() - 5.0) < 0.2, qPrintable(label));
         // The ruler belongs to its slice.
         QTest::keyClick(window, Qt::Key_Up);
-        QVERIFY(!view->property("rulerVisible").toBool());
+        QVERIFY(drawn().isEmpty());
         QTest::keyClick(window, Qt::Key_Down);
-        QVERIFY(view->property("rulerVisible").toBool());
+        QCOMPARE(drawn().size(), 1);
         QTest::keyClick(window, Qt::Key_Escape);
-        QVERIFY(!view->property("rulerVisible").toBool());
-        QVERIFY(window->property("measuring").toBool());
-        QTest::keyClick(window, Qt::Key_Escape);
-        QVERIFY(!window->property("measuring").toBool());
+        QCOMPARE(window->property("tool").toString(), QString());
+        QVERIFY(!item(window->contentItem(), "measuring")->isVisible());
+        QCOMPARE(drawn().size(), 1);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QVERIFY(drawn().isEmpty());
 
         // E asks where to save the slice, and the window says when it is saved.
         QTest::keyClick(window, Qt::Key_E);
@@ -1816,9 +1846,14 @@ private slots:
         backend.setPlane(2);
         QCOMPARE(backend.probe(1.5, 0.5), at);
         backend.setPlane(1);
-        QCOMPARE(backend.distance(0, 0, 0, 0, 2), 4.0);
-        QCOMPARE(backend.distance(2, 0, 0, 0, 1), 3.0);
-        QCOMPARE(backend.distance(0, 0, 0, 1), 3.0);
+        Measurements &m = *backend.measurements();
+        auto ruler = [&](int plane, QPointF a, QPointF b) {
+            const int index = m.add("ruler", plane, 0, {a, b});
+            return m.items().value(index).toMap().value("length").toDouble();
+        };
+        QCOMPARE(ruler(0, {0, 0}, {0, 2}), 4.0);
+        QCOMPARE(ruler(2, {0, 0}, {0, 1}), 3.0);
+        QCOMPARE(ruler(1, {0, 0}, {0, 1}), 3.0);
     }
 
     void backendDrawsOnlyThePlanesThatShow() {
@@ -2014,8 +2049,9 @@ private slots:
         QTest::keyClick(window, Qt::Key_X);
         QVERIFY(views[1]->property("crosshairVisible").toBool());
 
-        // Measuring, a drag draws the ruler in the pane it starts in and
+        // With the ruler, a drag draws a ruler in the pane it starts in and
         // points nowhere; the ruler shows on that plane only.
+        auto drawn = [&](int plane) { return int(views[plane]->property("annotations").toList().size()); };
         QTest::keyClick(window, Qt::Key_M);
         QVERIFY(item(root, "panel.measuring")->isVisible());
         QTest::mouseMove(window, place(1, 0.5, 0.5));
@@ -2024,19 +2060,22 @@ private slots:
         QTest::mouseMove(window, place(1, 3.5, 1.5));
         QTest::mouseRelease(window, Qt::LeftButton, {}, place(1, 3.5, 1.5));
         QCOMPARE(slices(), QList<int>({1, 0, 2}));
-        QVERIFY(views[1]->property("rulerVisible").toBool());
-        QVERIFY(!views[0]->property("rulerVisible").toBool());
-        QVERIFY(!views[2]->property("rulerVisible").toBool());
+        QCOMPARE(QList<int>({drawn(0), drawn(1), drawn(2)}), QList<int>({0, 1, 0}));
         // Three voxels of 1 mm across and one of 3 mm down.
-        const double length = views[1]->property("rulerLabel").toString().chopped(3).toDouble();
-        QVERIFY2(std::abs(length - std::hypot(3.0, 3.0)) < 0.2, qPrintable(views[1]->property("rulerLabel").toString()));
-        // It belongs to its slice: pointing elsewhere in another pane hides it.
+        const QString label = views[1]->property("annotations").toList().constFirst().toMap().value("label").toStringList().value(0);
+        QVERIFY2(std::abs(label.chopped(3).toDouble() - std::hypot(3.0, 3.0)) < 0.2, qPrintable(label));
+        // It belongs to its slice: pointing elsewhere in another pane hides
+        // it, and pointing back shows it again.
         QTest::keyClick(window, Qt::Key_M);
         QTest::mouseMove(window, place(0, 0.5, 1.5));
         QTest::mouseClick(window, Qt::LeftButton, {}, place(0, 0.5, 1.5));
         QCOMPARE(slices(), QList<int>({1, 1, 0}));
-        QVERIFY(!views[1]->property("rulerVisible").toBool());
-        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(drawn(1), 0);
+        QTest::mouseClick(window, Qt::LeftButton, {}, place(0, 0.5, 0.5));
+        QCOMPARE(slices(), QList<int>({1, 0, 0}));
+        QCOMPARE(drawn(1), 1);
+        QTest::keyClick(window, Qt::Key_Delete, Qt::ShiftModifier);
+        QCOMPARE(drawn(1), 0);
 
         // The three planes stay for the next scan.
         QSignalSpy scanned(&backend, &Backend::scanChanged);
@@ -2045,6 +2084,498 @@ private slots:
         QCOMPARE(backend.layout(), 1);
         QVERIFY(views[0]->isVisible());
         QVERIFY(!single->isVisible());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void measurementsKeepTheirNumbers() {
+        // Voxels of 1 by 2 by 3 mm holding x + 10y + 100z, and 1000 more in
+        // the second volume.
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/grid.nii", niftiOf(grid(8, 6, 4, 1, 2, 3, 2))));
+        Backend backend;
+        Measurements &m = *backend.measurements();
+        // Nothing can be measured with nothing open.
+        QCOMPARE(m.add("ruler", 0, 2, {QPointF(0, 0)}), -1);
+        backend.openPath(dir.path() + "/grid.nii");
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(backend.volumeCount(), 2);
+        QSignalSpy changed(&m, &Measurements::changed);
+        auto at = [&](int index) { return m.items().value(index).toMap(); };
+
+        // A ruler on axial slice 2: three pixels of 1 mm across and two of
+        // 2 mm down. The newest is the selected one.
+        QCOMPARE(m.add("ruler", 0, 2, {QPointF(0, 0), QPointF(3, 2)}), 0);
+        QCOMPARE(at(0)["kind"].toString(), QString("ruler"));
+        QCOMPARE(at(0)["plane"].toInt(), 0);
+        QCOMPARE(at(0)["slice"].toInt(), 2);
+        QCOMPARE(at(0)["length"].toDouble(), 5.0);
+        QCOMPARE(at(0)["handles"].toList(), QVariantList({QPointF(0, 0), QPointF(3, 2)}));
+        QVERIFY(at(0)["selected"].toBool());
+        QCOMPARE(m.selected(), 0);
+        // An angle on coronal slice 1, whose pixels are 1 mm across and 3 mm
+        // down: 45 degrees in pixels is more in the patient.
+        QCOMPARE(m.add("angle", 1, 1, {QPointF(1, 0), QPointF(0, 0), QPointF(1, 1)}), 1);
+        QCOMPARE(m.current()["degrees"].toDouble(), std::atan2(3.0, 1.0) * 180 / M_PI);
+        QVERIFY(!at(0)["selected"].toBool());
+        // A region on axial slice 2: a circle of a pixel's radius around the
+        // centre of pixel (2, 1) holds it and its four neighbours.
+        QCOMPARE(m.add("region", 0, 2, {QPointF(1.5, 0.5), QPointF(3.5, 2.5)}), 2);
+        QVariantMap region = m.current();
+        QCOMPARE(region["count"].toInt(), 5);
+        QCOMPARE(region["mean"].toDouble(), 212.0);
+        QCOMPARE(region["min"].toDouble(), 202.0);
+        QCOMPARE(region["max"].toDouble(), 222.0);
+        QCOMPARE(region["sd"].toDouble(), std::sqrt(202.0 / 4));
+        QCOMPARE(region["area"].toDouble(), M_PI * 2);
+        QCOMPARE(region["handles"].toList(),
+                 QVariantList({QPointF(1.5, 0.5), QPointF(3.5, 0.5), QPointF(3.5, 2.5), QPointF(1.5, 2.5)}));
+        QCOMPARE(m.count(), 3);
+        QCOMPARE(changed.size(), 3);
+        QCOMPARE(m.add("star", 0, 2, {QPointF(0, 0)}), -1);
+
+        // What is on a plane's slice, and only that.
+        QCOMPARE(m.on(0, 2).size(), 2);
+        QCOMPARE(m.on(1, 1).value(0).toMap()["kind"].toString(), QString("angle"));
+        QVERIFY(m.on(0, 1).isEmpty());
+
+        // The region's numbers are those of the volume that shows.
+        backend.setVolume(1);
+        QCOMPARE(changed.size(), 4);
+        QCOMPARE(m.current()["mean"].toDouble(), 1212.0);
+        QCOMPARE(m.current()["volume"].toInt(), 1);
+        backend.step(1);
+        QCOMPARE(changed.size(), 4);
+        backend.setVolume(0);
+        QCOMPARE(m.current()["mean"].toDouble(), 212.0);
+
+        // A point moves, and the numbers follow it.
+        m.movePoint(0, 1, QPointF(3, 0));
+        QCOMPARE(at(0)["length"].toDouble(), 3.0);
+        // A region's corner moves its two edges: corner 1 is the top right.
+        m.movePoint(2, 1, QPointF(4.5, -0.5));
+        QCOMPARE(m.list()[2].points, QList<QPointF>({QPointF(1.5, -0.5), QPointF(4.5, 2.5)}));
+
+        // With Shift, the box is as wide as it is tall in millimeters, by the
+        // longer side from the opposite corner: 4 pixels of 1 mm across, so
+        // 2 pixels of 2 mm down.
+        const int circle = m.add("region", 0, 2, {QPointF(1, 1)});
+        m.movePoint(circle, 2, QPointF(5, 2), true);
+        QCOMPARE(m.list()[circle].points[1], QPointF(5, 3));
+        QCOMPARE(m.current()["area"].toDouble(), M_PI * 2 * 2);
+        // Up and to the left, 4 pixels of 2 mm down make 8 across.
+        m.movePoint(circle, 2, QPointF(0, -3), true);
+        QCOMPARE(m.list()[circle].points[1], QPointF(-7, -3));
+        // The first corner is measured from the second.
+        m.movePoint(circle, 0, QPointF(-6, -2), true);
+        QCOMPARE(m.list()[circle].points[0], QPointF(-5, -2));
+
+        // Selecting, and removing: the one before the selected one is
+        // selected next, or the next one when it was the first.
+        QCOMPARE(m.count(), 4);
+        m.select(1);
+        QCOMPARE(m.selected(), 1);
+        QVERIFY(at(1)["selected"].toBool());
+        QVERIFY(!at(3)["selected"].toBool());
+        m.removeSelected();
+        QCOMPARE(m.count(), 3);
+        QCOMPARE(m.selected(), 0);
+        QCOMPARE(m.current()["kind"].toString(), QString("ruler"));
+        m.remove(0);
+        QCOMPARE(m.selected(), 0);
+        QCOMPARE(m.current()["kind"].toString(), QString("region"));
+        m.select(-1);
+        QVERIFY(m.current().isEmpty());
+        m.remove(1);
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.selected(), -1);
+        m.remove(5);
+        QCOMPARE(m.count(), 1);
+        m.clear();
+        QCOMPARE(m.count(), 0);
+        QVERIFY(m.items().isEmpty());
+
+        // An angle waiting for its second arm is the selected one, isn't
+        // copied, and is dropped by cancel. Only an angle can wait.
+        m.add("ruler", 0, 2, {QPointF(0, 0), QPointF(3, 2)});
+        const int open = m.add("angle", 0, 2, {QPointF(4, 0), QPointF(2, 0)});
+        QCOMPARE(m.list()[open].points[2], QPointF(2, 0));
+        m.select(0);
+        m.setUnfinished(open);
+        QCOMPARE(m.unfinished(), open);
+        QCOMPARE(m.selected(), open);
+        QCOMPARE(m.copy(), 1);
+        QCOMPARE(m.table().count('\n'), 2);
+        m.cancel();
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.unfinished(), -1);
+        QCOMPARE(m.selected(), 0);
+        m.setUnfinished(0);
+        QCOMPARE(m.unfinished(), -1);
+        // Selecting another finishes it where it is.
+        m.setUnfinished(m.add("angle", 0, 2, {QPointF(4, 0), QPointF(2, 0)}));
+        m.select(0);
+        QCOMPARE(m.unfinished(), -1);
+        QCOMPARE(m.count(), 2);
+
+        // Another scan, or the same one again, starts without any.
+        QSignalSpy scanned(&backend, &Backend::scanChanged);
+        backend.openPath(dir.path() + "/grid.nii");
+        QTRY_COMPARE(scanned.size(), 1);
+        QCOMPARE(m.count(), 0);
+        QCOMPARE(m.selected(), -1);
+    }
+
+    void measurementsAreCopiedAsATable() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/grid.nii", niftiOf(grid(8, 6, 4, 1, 2, 3, 2))));
+        Backend backend;
+        backend.openPath(dir.path() + "/grid.nii");
+        QTRY_VERIFY(backend.loaded());
+        backend.setVolume(1);
+        Measurements &m = *backend.measurements();
+        QCOMPARE(m.copy(), 0);
+        m.add("ruler", 0, 2, {QPointF(0, 0), QPointF(3, 2)});
+        m.add("angle", 1, 1, {QPointF(1, 0), QPointF(0, 0), QPointF(0, 1)});
+        // Sagittal slice x = 4 has y across and the head up, in pixels of 2
+        // by 3 mm: around (y 1, z 2) of the second volume.
+        m.add("region", 2, 4, {QPointF(0.5, 0.5), QPointF(2.5, 2.5)});
+        const QVariantMap region = m.current();
+        QCOMPARE(region["mean"].toDouble(), 1214.0);
+        QVERIFY(qFuzzyCompare(region["sd"].toDouble(), std::sqrt(20200.0 / 4)));
+
+        // Slices and volumes count from 1, numbers are C-locale whatever
+        // the language, and a cell that doesn't apply is empty.
+        const QString table = QString("Kind\tPlane\tSlice\tVolume\tLength (mm)\tAngle (°)\tMean\tSD\tMin\tMax\tArea (mm²)\tVoxels\n"
+                                      "ruler\taxial\t3\t\t5.00\t\t\t\t\t\t\t\n"
+                                      "angle\tcoronal\t2\t\t\t90.00\t\t\t\t\t\t\n"
+                                      "region\tsagittal\t5\t2\t\t\t1214\t%1\t1114\t1314\t18.85\t5\n")
+                                  .arg(QString::number(region["sd"].toDouble(), 'g', 10));
+        QCOMPARE(m.table(), table);
+        const QLocale before;
+        QLocale::setDefault(QLocale(QLocale::Danish));
+        QCOMPARE(m.table(), table);
+        QLocale::setDefault(before);
+        QCOMPARE(m.copy(), 3);
+        QCOMPARE(QGuiApplication::clipboard()->text(), table);
+    }
+
+    void windowKeepsMeasurements() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        // Voxels of 1 by 2 by 3 mm holding x + 10y + 100z.
+        QVERIFY(write(dir.path() + "/grid.nii", niftiOf(grid(8, 6, 4, 1, 2, 3))));
+        FakePicker picker;
+        Backend backend(&picker);
+        backend.openPath(dir.path() + "/grid.nii");
+        QTRY_VERIFY(backend.loaded());
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QQuickItem *root = window->contentItem();
+        auto *view = item(root, "view");
+        QVERIFY(view);
+        Measurements &m = *backend.measurements();
+
+        auto place = [&](double column, double row) {
+            QPointF at;
+            QMetaObject::invokeMethod(view, "fromImage", Q_RETURN_ARG(QPointF, at), Q_ARG(double, column), Q_ARG(double, row));
+            return view->mapToScene(at).toPoint();
+        };
+        auto drag = [&](QPoint from, QPoint to) {
+            QTest::mouseMove(window, from);
+            QTest::mousePress(window, Qt::LeftButton, {}, from);
+            QTest::mouseMove(window, (from + to) / 2);
+            QTest::mouseMove(window, to);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, to);
+        };
+        auto drawn = [&] { return view->property("annotations").toList(); };
+        auto text = [&](const QString &name) {
+            QQuickItem *line = item(root, name);
+            return line && line->isVisible() ? line->property("text").toString() : QString();
+        };
+        auto near = [](double value, double expected) { return std::abs(value - expected) < 0.5; };
+        // The middle axial slice, z = 2.
+        QCOMPARE(backend.slice(), 2);
+
+        // G draws a region from corner to corner: a circle a little more than
+        // a pixel round pixel (2, 1) holds it and its four neighbours.
+        QTest::keyClick(window, Qt::Key_G);
+        QCOMPARE(window->property("tool").toString(), QString("region"));
+        QCOMPARE(text("measuring"), QString("Region: drag across the ellipse, Shift for a circle"));
+        drag(place(1.4, 0.4), place(3.6, 2.6));
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.current()["count"].toInt(), 5);
+        QCOMPARE(m.current()["mean"].toDouble(), 212.0);
+        QCOMPARE(drawn().size(), 1);
+        QCOMPARE(drawn().value(0).toMap()["label"].toStringList(), QStringList({"Mean 212 · SD 7.11", "7.6 mm² · 5 voxels"}));
+        QCOMPARE(text("selection0"), QString("Region · Mean 212 · SD 7.11"));
+        QCOMPARE(text("selection1"), QString("Range 202–222 · 7.6 mm² · 5 voxels"));
+        // A click without a drag adds nothing.
+        QTest::mouseClick(window, Qt::LeftButton, {}, place(6.5, 4.5));
+        QCOMPARE(m.count(), 1);
+
+        // M draws a ruler, and the drag leaves the brightness alone.
+        const double width = backend.windowWidth();
+        QTest::keyClick(window, Qt::Key_M);
+        QCOMPARE(text("measuring"), QString("Ruler: drag from one end to the other"));
+        drag(place(0.5, 0.5), place(3.5, 2.5));
+        QCOMPARE(m.count(), 2);
+        QVERIFY2(near(m.current()["length"].toDouble(), 5), qPrintable(text("selection0")));
+        QCOMPARE(backend.windowWidth(), width);
+
+        // A draws an angle's first arm to the vertex; the second follows the
+        // pointer until a click places it. Three pixels across are 3 mm,
+        // three down 6 mm: a right angle in the patient.
+        QTest::keyClick(window, Qt::Key_A);
+        QCOMPARE(text("measuring"), QString("Angle: drag the first arm to the vertex, then click"));
+        drag(place(6.5, 1.5), place(3.5, 1.5));
+        QCOMPARE(m.count(), 3);
+        QCOMPARE(m.unfinished(), 2);
+        QCOMPARE(text("measuring"), QString("Angle: click to place the second arm, Esc to drop it"));
+        QTest::mouseMove(window, place(3.5, 3.5));
+        QTest::mouseMove(window, place(3.5, 4.5));
+        QVERIFY(near(m.current()["degrees"].toDouble(), 90));
+        QTest::mouseClick(window, Qt::LeftButton, {}, place(3.5, 4.5));
+        QCOMPARE(m.unfinished(), -1);
+        QCOMPARE(m.count(), 3);
+        QVERIFY(text("selection0").startsWith("Angle "));
+        QCOMPARE(drawn().size(), 3);
+        QVERIFY2(text("measured").startsWith("Measured here: Mean 212 · 5.0 mm · "), qPrintable(text("measured")));
+        // Moving on, nothing changes.
+        QTest::mouseMove(window, place(5.5, 5.5));
+        QVERIFY(near(m.current()["degrees"].toDouble(), 90));
+
+        // Escape drops an angle still waiting for its second arm, then puts
+        // the tool away; the measurements stay.
+        drag(place(6.5, 4.5), place(5.5, 3.5));
+        QCOMPARE(m.count(), 4);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(m.count(), 3);
+        QCOMPARE(m.unfinished(), -1);
+        QCOMPARE(window->property("tool").toString(), QString("angle"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(window->property("tool").toString(), QString());
+        QCOMPARE(text("measuring"), QString());
+        QCOMPARE(drawn().size(), 3);
+        // Without a tool, a drag over a measurement changes the brightness.
+        drag(place(0.5, 0.5), place(1.5, 0.5));
+        QVERIFY(backend.windowWidth() < width);
+        QCOMPARE(m.count(), 3);
+        QTest::keyClick(window, Qt::Key_R);
+
+        // They belong to their slice, and are listed as elsewhere meanwhile.
+        QTest::keyClick(window, Qt::Key_Up);
+        QVERIFY(drawn().isEmpty());
+        QCOMPARE(text("measured"), QString("3 on other slices"));
+        QVERIFY2(text("selection0").endsWith(" · Axial, slice 3"), qPrintable(text("selection0")));
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(drawn().size(), 3);
+        QVERIFY(!text("selection0").contains("slice"));
+        // Zoomed in, they follow the slice.
+        QTest::keyClick(window, Qt::Key_Plus);
+        QTest::keyClick(window, Qt::Key_Plus);
+        QCOMPARE(drawn().size(), 3);
+        QTest::keyClick(window, Qt::Key_0);
+
+        // With a tool, the ruler's end is picked up by its handle, which
+        // selects it, and dragged: three pixels of 1 mm across.
+        QTest::keyClick(window, Qt::Key_M);
+        drag(place(0.5, 0.5), place(0.5, 2.5));
+        QCOMPARE(m.count(), 3);
+        QCOMPARE(m.selected(), 1);
+        QVERIFY2(near(m.current()["length"].toDouble(), 3), qPrintable(text("selection0")));
+        // A click on the region's label selects it and draws nothing.
+        QPoint label;
+        for (int y = 0; y < view->height() && label.isNull(); y += 4) {
+            for (int x = 0; x < view->width() && label.isNull(); x += 4) {
+                QVariantMap hit;
+                QMetaObject::invokeMethod(view, "hit", Q_RETURN_ARG(QVariantMap, hit), Q_ARG(double, x), Q_ARG(double, y));
+                if (hit.value("index", -1).toInt() == 0 && hit.value("handle").toInt() == -1)
+                    label = view->mapToScene(QPointF(x, y)).toPoint();
+            }
+        }
+        QVERIFY(!label.isNull());
+        QTest::mouseMove(window, label);
+        QTest::mouseClick(window, Qt::LeftButton, {}, label);
+        QCOMPARE(m.selected(), 0);
+        QCOMPARE(m.count(), 3);
+        // Selected, the region's corners are handles: the bottom right one
+        // drawn two pixels further, and the numbers follow.
+        drag(place(3.6, 2.6), place(5.6, 2.6));
+        QCOMPARE(m.count(), 3);
+        QVERIFY(near(m.current()["points"].toList().value(1).toPointF().x(), 5.6));
+        QVERIFY(m.current()["count"].toInt() > 5);
+
+        // Ctrl+C copies them all as a table, and says so.
+        QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier);
+        QCOMPARE(text("error"), QString("Copied 3 measurements"));
+        QCOMPARE(QGuiApplication::clipboard()->text().count('\n'), 4);
+        QCOMPARE(QGuiApplication::clipboard()->text(), m.table());
+
+        // Delete removes the selected one, and Backspace too.
+        QTest::keyClick(window, Qt::Key_Delete);
+        QCOMPARE(m.count(), 2);
+        QCOMPARE(m.current()["kind"].toString(), QString("ruler"));
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.current()["kind"].toString(), QString("angle"));
+        QCOMPARE(drawn().size(), 1);
+        QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier);
+        QCOMPARE(text("error"), QString("Copied 1 measurement"));
+        // Shift+Delete removes them all.
+        drag(place(0.5, 4.5), place(2.5, 4.5));
+        QCOMPARE(m.count(), 2);
+        QTest::keyClick(window, Qt::Key_Delete, Qt::ShiftModifier);
+        QCOMPARE(m.count(), 0);
+        QVERIFY(drawn().isEmpty());
+        QCOMPARE(text("measured"), QString());
+        QCOMPARE(text("selection0"), QString());
+
+        // Another scan starts without any.
+        drag(place(0.5, 4.5), place(2.5, 4.5));
+        QCOMPARE(m.count(), 1);
+        emit picker.openSelected(QUrl::fromLocalFile(dir.path() + "/grid.nii"));
+        QTRY_COMPARE(m.count(), 0);
+        QVERIFY(drawn().isEmpty());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowMeasuresInTheGrid() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QVERIFY(write(dir.path() + "/grid.nii", niftiOf(grid(8, 6, 4, 1, 2, 3))));
+        FakePicker picker;
+        Backend backend(&picker);
+        backend.openPath(dir.path() + "/grid.nii");
+        QTRY_VERIFY(backend.loaded());
+        backend.setLayout(1);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QQuickItem *root = window->contentItem();
+        Measurements &m = *backend.measurements();
+
+        QQuickItem *views[3];
+        for (int plane = 0; plane < 3; ++plane) {
+            views[plane] = item(root, QString("pane%1.view").arg(plane));
+            QVERIFY(views[plane] && views[plane]->isVisible());
+        }
+        auto place = [&](int plane, double column, double row) {
+            QPointF at;
+            QMetaObject::invokeMethod(views[plane], "fromImage", Q_RETURN_ARG(QPointF, at), Q_ARG(double, column), Q_ARG(double, row));
+            return views[plane]->mapToScene(at).toPoint();
+        };
+        auto drag = [&](QPoint from, QPoint to) {
+            QTest::mouseMove(window, from);
+            QTest::mousePress(window, Qt::LeftButton, {}, from);
+            QTest::mouseMove(window, (from + to) / 2);
+            QTest::mouseMove(window, to);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, to);
+        };
+        auto drawn = [&] {
+            QList<int> counts;
+            for (auto *view : views)
+                counts << int(view->property("annotations").toList().size());
+            return counts;
+        };
+        auto slices = [&] {
+            return QList<int>({backend.planeView(0)->slice(), backend.planeView(1)->slice(), backend.planeView(2)->slice()});
+        };
+        auto text = [&](const QString &name) {
+            QQuickItem *line = item(root, name);
+            return line && line->isVisible() ? line->property("text").toString() : QString();
+        };
+        // The point is in the middle: x 4, y 3, z 2.
+        QCOMPARE(slices(), QList<int>({2, 3, 4}));
+
+        // With a tool, a drag in a pane draws in it rather than pointing.
+        // A region on the sagittal slice, whose pixels are 2 by 3 mm.
+        QTest::keyClick(window, Qt::Key_G);
+        QCOMPARE(text("panel.measuring"), QString("Region: drag across the ellipse, Shift for a circle"));
+        drag(place(2, 0.4, 0.4), place(2, 2.6, 2.6));
+        QCOMPARE(slices(), QList<int>({2, 3, 4}));
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.current()["plane"].toInt(), 2);
+        QCOMPARE(m.current()["slice"].toInt(), 4);
+        // Round (y 1, z 2) of x = 4: 214 and its neighbours.
+        QCOMPARE(m.current()["mean"].toDouble(), 214.0);
+        // An angle on the coronal slice.
+        QTest::keyClick(window, Qt::Key_A);
+        drag(place(1, 6.5, 1.5), place(1, 3.5, 1.5));
+        QCOMPARE(m.unfinished(), 1);
+        QTest::mouseMove(window, place(1, 3.5, 3.5));
+        QTest::mouseClick(window, Qt::LeftButton, {}, place(1, 3.5, 3.5));
+        QCOMPARE(m.unfinished(), -1);
+        // Three pixels of 1 mm across, two of 3 mm down.
+        QVERIFY(std::abs(m.current()["degrees"].toDouble() - 90) < 0.5);
+        // A ruler on the axial slice.
+        QTest::keyClick(window, Qt::Key_M);
+        drag(place(0, 0.5, 0.5), place(0, 3.5, 2.5));
+        QVERIFY(std::abs(m.current()["length"].toDouble() - 5) < 0.2);
+        QCOMPARE(slices(), QList<int>({2, 3, 4}));
+        QCOMPARE(drawn(), QList<int>({1, 1, 1}));
+        QVERIFY2(text("panel.measured").startsWith("Measured here: Mean 214 · "), qPrintable(text("panel.measured")));
+        QVERIFY(text("panel.selection0").startsWith("Ruler "));
+
+        // Its end is dragged by its handle, in its pane.
+        drag(place(0, 3.5, 2.5), place(0, 3.5, 0.5));
+        QCOMPARE(m.count(), 3);
+        QVERIFY(std::abs(m.current()["length"].toDouble() - 3) < 0.2);
+
+        // Pointing elsewhere moves the other two panes off their slices, and
+        // pointing back brings their measurements back.
+        QTest::keyClick(window, Qt::Key_M);
+        QTest::mouseMove(window, place(0, 0.5, 0.5));
+        QTest::mouseClick(window, Qt::LeftButton, {}, place(0, 0.5, 0.5));
+        QCOMPARE(slices(), QList<int>({2, 0, 0}));
+        QCOMPARE(drawn(), QList<int>({1, 0, 0}));
+        QVERIFY2(text("panel.measured").endsWith(" · 2 on other slices"), qPrintable(text("panel.measured")));
+        QTest::mouseClick(window, Qt::LeftButton, {}, place(0, 4.5, 3.5));
+        QCOMPARE(slices(), QList<int>({2, 3, 4}));
+        QCOMPARE(drawn(), QList<int>({1, 1, 1}));
+
+        // Delete removes the selected one; Shift+Delete the rest.
+        QTest::keyClick(window, Qt::Key_Delete);
+        QCOMPARE(drawn(), QList<int>({0, 1, 1}));
+        QCOMPARE(m.current()["kind"].toString(), QString("angle"));
+        QTest::keyClick(window, Qt::Key_Delete, Qt::ShiftModifier);
+        QCOMPARE(drawn(), QList<int>({0, 0, 0}));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

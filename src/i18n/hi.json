@@ -19,8 +19,6 @@
   "Couldn't save %1.": "%1 सहेजा नहीं जा सका।",
   "First or last slice": "पहला या आख़िरी स्लाइस",
   "MRI scans": "MRI स्कैन",
-  "Measure: drag a ruler, Esc to put it away": "मापें: रूलर खींचें, हटाने के लिए Esc",
-  "Measuring: drag to draw a ruler": "माप जारी: रूलर बनाने के लिए खींचें",
   "More or less contrast (or drag sideways)": "कंट्रास्ट ज़्यादा या कम (या दाएँ-बाएँ खींचें)",
   "Move a zoomed slice (or drag with the right button)": "ज़ूम किया हुआ स्लाइस खिसकाएँ (या दाएँ बटन से खींचें)",
   "Next or previous slice (also K, J, and the wheel)": "अगला या पिछला स्लाइस (K, J और व्हील से भी)",

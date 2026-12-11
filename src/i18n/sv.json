@@ -19,8 +19,6 @@
   "Couldn't save %1.": "Kunde inte spara %1.",
   "First or last slice": "Första eller sista snittet",
   "MRI scans": "MR-undersökningar",
-  "Measure: drag a ruler, Esc to put it away": "Mät: dra en linjal, Esc tar bort den",
-  "Measuring: drag to draw a ruler": "Mäter: dra för att rita en linjal",
   "More or less contrast (or drag sideways)": "Mer eller mindre kontrast (eller dra i sidled)",
   "Move a zoomed slice (or drag with the right button)": "Flytta ett zoomat snitt (eller dra med högerknappen)",
   "Next or previous slice (also K, J, and the wheel)": "Nästa eller föregående snitt (även K, J och hjulet)",

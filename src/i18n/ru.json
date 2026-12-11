@@ -21,8 +21,6 @@
   "Couldn't save %1.": "Не удалось сохранить %1.",
   "First or last slice": "Первый или последний срез",
   "MRI scans": "Снимки МРТ",
-  "Measure: drag a ruler, Esc to put it away": "Измерение: протяните линейку, Esc убирает её",
-  "Measuring: drag to draw a ruler": "Измерение: тяните, чтобы нарисовать линейку",
   "More or less contrast (or drag sideways)": "Больше или меньше контраста (или тяните в сторону)",
   "Move a zoomed slice (or drag with the right button)": "Сдвинуть увеличенный срез (или тяните правой кнопкой)",
   "Next or previous slice (also K, J, and the wheel)": "Следующий или предыдущий срез (также K, J и колесо)",

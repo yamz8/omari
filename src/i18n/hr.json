@@ -20,8 +20,6 @@
   "Couldn't save %1.": "Nije moguće spremiti %1.",
   "First or last slice": "Prvi ili zadnji presjek",
   "MRI scans": "MR snimke",
-  "Measure: drag a ruler, Esc to put it away": "Mjerenje: povucite ravnalo, Esc ga uklanja",
-  "Measuring: drag to draw a ruler": "Mjerenje: povucite za crtanje ravnala",
   "More or less contrast (or drag sideways)": "Više ili manje kontrasta (ili povucite u stranu)",
   "Move a zoomed slice (or drag with the right button)": "Pomakni uvećani presjek (ili povucite desnom tipkom)",
   "Next or previous slice (also K, J, and the wheel)": "Sljedeći ili prethodni presjek (također K, J i kotačić)",

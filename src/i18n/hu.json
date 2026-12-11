@@ -19,8 +19,6 @@
   "Couldn't save %1.": "Nem sikerült menteni: %1.",
   "First or last slice": "Első vagy utolsó szelet",
   "MRI scans": "MR-felvételek",
-  "Measure: drag a ruler, Esc to put it away": "Mérés: húzzon vonalzót, az Esc elteszi",
-  "Measuring: drag to draw a ruler": "Mérés folyamatban: húzással rajzolhat vonalzót",
   "More or less contrast (or drag sideways)": "Több vagy kevesebb kontraszt (vagy húzza oldalra)",
   "Move a zoomed slice (or drag with the right button)": "Nagyított szelet mozgatása (vagy húzza a jobb gombbal)",
   "Next or previous slice (also K, J, and the wheel)": "Következő vagy előző szelet (K, J és a görgő is)",
