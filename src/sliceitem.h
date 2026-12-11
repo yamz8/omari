@@ -8,7 +8,8 @@
 // Draws one slice as large as fits, keeping the shape the voxels have in the
 // patient rather than in the file: a slice of 1 by 3 mm voxels is drawn three
 // times as tall as its pixel count. It can be zoomed into and moved about,
-// and draws a ruler between two points of the slice.
+// draws a ruler between two points of the slice, and a crosshair through
+// one, so that both follow the zoom exactly.
 class SliceItem : public QQuickPaintedItem {
     Q_OBJECT
     Q_PROPERTY(QImage image READ image WRITE setImage NOTIFY imageChanged)
@@ -21,6 +22,10 @@ class SliceItem : public QQuickPaintedItem {
     Q_PROPERTY(QPointF rulerEnd MEMBER m_rulerEnd NOTIFY rulerChanged)
     Q_PROPERTY(QString rulerLabel MEMBER m_rulerLabel NOTIFY rulerChanged)
     Q_PROPERTY(QColor rulerColor MEMBER m_rulerColor NOTIFY rulerChanged)
+    // The crosshair's middle in the slice's pixels, and its color.
+    Q_PROPERTY(bool crosshairVisible MEMBER m_crosshairVisible NOTIFY crosshairChanged)
+    Q_PROPERTY(QPointF crosshair MEMBER m_crosshair NOTIFY crosshairChanged)
+    Q_PROPERTY(QColor crosshairColor MEMBER m_crosshairColor NOTIFY crosshairChanged)
 
 public:
     explicit SliceItem(QQuickItem *parent = nullptr);
@@ -47,10 +52,13 @@ signals:
     void aspectChanged();
     void zoomChanged();
     void rulerChanged();
+    void crosshairChanged();
 
 private:
     QRectF imageRect() const;
     void keepInView();
+    void paintCrosshair(QPainter *painter, const QRectF &rect);
+    void paintRuler(QPainter *painter);
 
     QImage m_image;
     // Width over height of the slice as it lies in the patient.
@@ -63,4 +71,7 @@ private:
     QPointF m_rulerEnd;
     QString m_rulerLabel;
     QColor m_rulerColor = Qt::yellow;
+    bool m_crosshairVisible = false;
+    QPointF m_crosshair;
+    QColor m_crosshairColor = Qt::yellow;
 };
