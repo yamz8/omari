@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "register.h"
 #include "volume.h"
 
 namespace {
@@ -42,6 +43,45 @@ QString reason(const LoadResult &result, const QString &path) {
            : e == "ffmpeg"       ? "Reading " + result.detail + " images needs ffmpeg"
            : e == "apart"        ? "The scans don't overlap: " + path + " lies wholly outside the first"
                                  : path + " isn't a NIfTI or DICOM scan";
+}
+
+// Why a fit couldn't be found, in English, as the window says it.
+QString fitReason(const QString &failure) {
+    return failure == "flat"        ? "one of the two scans is blank"
+           : failure == "overlap"   ? "too little of the two scans overlaps"
+           : failure == "bounds"    ? "no good fit within 50 mm and 30 degrees"
+           : failure == "unrelated" ? "the two pictures share too little"
+           : failure == "no-gain"   ? "nothing fits better than where the files place the second"
+                                    : failure;
+}
+
+// A fit as JSON: whether it fitted and why not, the movement from where the
+// files place the second, in millimeters and degrees along and about left,
+// posterior and superior, as a matrix taking a point of the first's patient
+// space to the second's, and how alike the two are before and after.
+QJsonObject fitJson(const scan::Fit &fit) {
+    const Rigid &m = fit.moved;
+    QJsonArray matrix;
+    for (int r = 0; r < 3; ++r) {
+        double offset = m.centre[r] + m.shift[r];
+        for (int c = 0; c < 3; ++c)
+            offset -= m.rotation[r][c] * m.centre[c];
+        matrix << QJsonArray{m.rotation[r][0], m.rotation[r][1], m.rotation[r][2], offset};
+    }
+    matrix << QJsonArray{0, 0, 0, 1};
+    QJsonObject json{{"fitted", fit.fitted()},
+                     {"shift_mm", QJsonArray{fit.shift[0], fit.shift[1], fit.shift[2]}},
+                     {"distance_mm", fit.distance},
+                     {"rotation_degrees", QJsonArray{fit.degrees[0], fit.degrees[1], fit.degrees[2]}},
+                     {"angle_degrees", fit.angle},
+                     {"centre_mm", QJsonArray{m.centre[0], m.centre[1], m.centre[2]}},
+                     {"matrix", matrix},
+                     {"score", QJsonObject{{"before", fit.before}, {"after", fit.after}}},
+                     {"overlap", fit.overlap},
+                     {"seconds", fit.seconds}};
+    if (!fit.fitted())
+        json.insert("reason", fit.failure);
+    return json;
 }
 
 const QStringList planes{"axial", "coronal", "sagittal"};
@@ -192,6 +232,7 @@ int exportSlice(const QStringList &arguments) {
     parser.addOption({"overlay", "A second scan to draw over the slice, lined up through where each lies in the patient", "scan"});
     parser.addOption({"overlay-series", "The second scan's DICOM series, by its id", "id"});
     parser.addOption({"opacity", "How strongly the overlay shows, 0 to 100", "percent", "50"});
+    parser.addOption({"register", "Fit the overlay to the scan by the pictures first, as F does in the window"});
     parser.addOption({"json", "Print JSON"});
     parser.process(QStringList{arguments[0] + " export"} + arguments.mid(2));
     if (parser.positionalArguments().size() != 2)
@@ -234,16 +275,34 @@ int exportSlice(const QStringList &arguments) {
             return fail(reason(read, second));
         const Volume &moving = *read.volume;
         qsizetype covered = 0;
-        const auto top = scan::resample(moving, v, 0, &covered);
+        auto top = scan::resample(moving, v, 0, &covered);
         if (covered == 0)
             return fail(reason(scan::failure("apart"), second));
+        QString linedUpBy = moving.located && v.located ? "position" : "centers";
+        QJsonValue fitted;
+        if (parser.isSet("register")) {
+            // As in the window: a fit that can't be found leaves the overlay
+            // where the files place it, and says so.
+            const scan::Fit fit = scan::fitRigid(moving, v);
+            if (fit.fitted()) {
+                top = scan::resample(moving, v, 0, nullptr, &fit.moved);
+                linedUpBy = "fit";
+            } else {
+                print(stderr, "omari: Couldn't fit " + second + ": " + fitReason(fit.failure)
+                                  + ". It is drawn where the files place it.");
+            }
+            fitted = fitJson(fit);
+        }
         const double topWidth = moving.high - moving.low;
         const double topLevel = (moving.high + moving.low) / 2.0;
         slicePicture = scan::overlay(slicePicture, *top, plane, slice - 1, topLevel, topWidth, opacity / 100.0, true);
-        overlay = QJsonObject{{"scan", QFileInfo(second).absoluteFilePath()},
-                              {"opacity", opacity},
-                              {"lined_up_by", moving.located && v.located ? "position" : "centers"},
-                              {"window", QJsonObject{{"width", topWidth}, {"level", topLevel}}}};
+        QJsonObject about{{"scan", QFileInfo(second).absoluteFilePath()},
+                          {"opacity", opacity},
+                          {"lined_up_by", linedUpBy},
+                          {"window", QJsonObject{{"width", topWidth}, {"level", topLevel}}}};
+        if (!fitted.isUndefined())
+            about.insert("fit", fitted);
+        overlay = about;
     }
 
     const QImage image = scan::squarePixels(v, plane, slicePicture);
@@ -260,7 +319,69 @@ int exportSlice(const QStringList &arguments) {
         print(stdout, QString("Wrote %1: %2 slice %3 of %4, %5 x %6").arg(output, planes[plane]).arg(slice).arg(count).arg(image.width()).arg(image.height()));
         if (!overlay.isUndefined() && overlay.toObject().value("lined_up_by") == "centers")
             print(stdout, "Lined up by their centers: the scans don't both say where they lie");
+        const QJsonObject fit = overlay.toObject().value("fit").toObject();
+        if (fit.value("fitted").toBool())
+            print(stdout, QString("Fitted by the pictures: moved %1 mm, turned %2 degrees")
+                              .arg(fit.value("distance_mm").toDouble(), 0, 'f', 1)
+                              .arg(fit.value("angle_degrees").toDouble(), 0, 'f', 1));
     }
+    return 0;
+}
+
+int registerScans(const QStringList &arguments) {
+    QCommandLineParser parser;
+    parser.setApplicationDescription(
+        "Fit a second scan to the first by the pictures: the rigid movement (three shifts, three turns) that lays it "
+        "best on the first, from where the files place it, for a patient who moved between the two.");
+    parser.addHelpOption();
+    parser.addPositionalArgument("first", "The scan to fit to");
+    parser.addPositionalArgument("second", "The scan to move; of a time series, its first volume");
+    parser.addOption({"series", "The first scan's DICOM series, by its id", "id"});
+    parser.addOption({"second-series", "The second scan's DICOM series, by its id", "id"});
+    parser.addOption({"json", "Print JSON"});
+    parser.process(QStringList{arguments[0] + " register"} + arguments.mid(2));
+    if (parser.positionalArguments().size() != 2)
+        return fail("register takes two scans. See omari register --help.");
+    const QString firstPath = parser.positionalArguments().at(0), secondPath = parser.positionalArguments().at(1);
+    const LoadResult first = loadScan(firstPath, parser.isSet("series") ? parser.value("series") : QString());
+    if (!first.volume)
+        return fail(reason(first, firstPath));
+    const LoadResult second = loadScan(secondPath, parser.isSet("second-series") ? parser.value("second-series") : QString());
+    if (!second.volume)
+        return fail(reason(second, secondPath));
+    qsizetype covered = 0;
+    scan::resample(*second.volume, *first.volume, 0, &covered);
+    if (covered == 0)
+        return fail(reason(scan::failure("apart"), secondPath));
+
+    const scan::Fit fit = scan::fitRigid(*second.volume, *first.volume);
+    const bool centred = !first.volume->located || !second.volume->located;
+    if (parser.isSet("json")) {
+        QJsonObject json = fitJson(fit);
+        json.insert("started_from", centred ? "centers" : "position");
+        print(json);
+    } else if (fit.fitted()) {
+        print(stdout, QString("Fitted: moved %1 mm (%2, %3, %4 along left, posterior, superior), turned %5 degrees "
+                              "(%6, %7, %8 about them)")
+                          .arg(fit.distance, 0, 'f', 2)
+                          .arg(fit.shift[0], 0, 'f', 2)
+                          .arg(fit.shift[1], 0, 'f', 2)
+                          .arg(fit.shift[2], 0, 'f', 2)
+                          .arg(fit.angle, 0, 'f', 2)
+                          .arg(fit.degrees[0], 0, 'f', 2)
+                          .arg(fit.degrees[1], 0, 'f', 2)
+                          .arg(fit.degrees[2], 0, 'f', 2));
+        print(stdout, QString("Alike %1 before, %2 after (normalized mutual information, 1 to 2); %3% of the first "
+                              "covered; %4 s")
+                          .arg(fit.before, 0, 'f', 3)
+                          .arg(fit.after, 0, 'f', 3)
+                          .arg(fit.overlap * 100, 0, 'f', 0)
+                          .arg(fit.seconds, 0, 'f', 2));
+        if (centred)
+            print(stdout, "Started from their centers: the scans don't both say where they lie");
+    }
+    if (!fit.fitted())
+        return fail("Couldn't fit " + secondPath + ": " + fitReason(fit.failure) + ".");
     return 0;
 }
 
@@ -307,13 +428,14 @@ QString cliSummary() {
            "  export <scan> <output.png>    Save one slice as a PNG, with --overlay <scan>\n"
            "                                drawn over it\n"
            "  stats <scan>                  Measure the voxels in an ellipse on a slice\n"
+           "  register <first> <second>     Fit the second scan to the first by the pictures\n"
            "  skill [install]               Print the skill for coding agents, or install it\n\n"
            "A scan is a NIfTI file (.nii, .nii.gz), a DICOM file with the rest of its\n"
            "series, or a folder holding DICOM series.";
 }
 
 bool isCliCommand(const QString &word) {
-    return QStringList{"info", "export", "stats", "skill", "help"}.contains(word);
+    return QStringList{"info", "export", "stats", "register", "skill", "help"}.contains(word);
 }
 
 int runCli(const QStringList &arguments) {
@@ -324,6 +446,8 @@ int runCli(const QStringList &arguments) {
         return exportSlice(arguments);
     if (command == "stats")
         return stats(arguments);
+    if (command == "register")
+        return registerScans(arguments);
     if (command == "skill")
         return skill(arguments);
     print(stdout, "Usage: omari [command] [options]\n\n" + cliSummary());

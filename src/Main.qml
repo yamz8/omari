@@ -165,6 +165,11 @@ ApplicationWindow {
         case "ffmpeg": return qsTr("Reading %1 images needs ffmpeg, which isn't installed.").arg(detail)
         case "save": return qsTr("Couldn't save %1.").arg(detail)
         case "apart": return qsTr("These scans don't overlap: the second lies wholly outside the first.")
+        case "fit-flat": return qsTr("Couldn't fit the second scan: one of the two is blank. It stays placed by position.")
+        case "fit-overlap": return qsTr("Couldn't fit the second scan: too little of the two overlaps. It stays placed by position.")
+        case "fit-bounds": return qsTr("Couldn't fit the second scan: no good fit within 50 mm and 30°. It stays placed by position.")
+        case "fit-unrelated": return qsTr("Couldn't fit the second scan: the two pictures share too little. It stays placed by position.")
+        case "fit-no-gain": return qsTr("Nothing fits better than where the files place the second scan. It stays placed by position.")
         case "picker": return detail
         default: return qsTr("That isn't a NIfTI or DICOM scan.")
         }
@@ -250,6 +255,13 @@ ApplicationWindow {
         sequence: "D"
         enabled: win.viewing
         onActivated: backend.secondLoaded ? backend.cycleCompare() : win.tell(qsTr("Shift+O opens a second scan to compare with this one"))
+    }
+    // Fits the second to the first by the pictures, only when asked, and
+    // goes back to placing it by position.
+    Shortcut {
+        sequence: "F"
+        enabled: win.viewing
+        onActivated: backend.secondLoaded ? backend.toggleFit() : win.tell(qsTr("Shift+O opens a second scan to compare with this one"))
     }
     Shortcut { sequence: ","; enabled: win.viewing && backend.secondLoaded; onActivated: backend.overlayOpacity = backend.overlayOpacity - 10 }
     Shortcut { sequence: "."; enabled: win.viewing && backend.secondLoaded; onActivated: backend.overlayOpacity = backend.overlayOpacity + 10 }
@@ -603,7 +615,7 @@ ApplicationWindow {
 
                 BusyIndicator {
                     anchors.centerIn: parent
-                    running: backend.loading || backend.secondLoading
+                    running: backend.loading || backend.secondLoading || backend.fitting
                     visible: running
                 }
 

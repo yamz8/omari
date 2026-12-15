@@ -1,6 +1,6 @@
 ---
 name: omari
-description: Inspect MRI scans (NIfTI .nii/.nii.gz, DICOM series) from the command line with omari, without a display. Describe a scan's size, voxel spacing, position, value range, acquisition details and DICOM series, measure the voxels in a region of a slice, and save any slice as a PNG to look at, alone or with a second scan drawn over it. Use when asked about an MRI scan, a NIfTI or DICOM file, or to show a slice of one.
+description: Inspect MRI scans (NIfTI .nii/.nii.gz, DICOM series) from the command line with omari, without a display. Describe a scan's size, voxel spacing, position, value range, acquisition details and DICOM series, measure the voxels in a region of a slice, save any slice as a PNG to look at, alone or with a second scan drawn over it, and fit a second scan to the first when the patient moved between them. Use when asked about an MRI scan, a NIfTI or DICOM file, or to show a slice of one.
 ---
 
 # Omari
@@ -41,6 +41,23 @@ omari export study/ overlay.png --series 1.2.840... --overlay study/ --overlay-s
 ```
 
 `--overlay` draws a second scan (T2 or FLAIR over T1, after contrast over before) over the slice: it is put on the first scan's grid through where each lies in the patient, oblique scans included, and drawn from black through red and yellow to white in its own default window, see-through where it is darker than that window. `--opacity` is 0 to 100 (default 50); `--overlay-series` picks the second scan's DICOM series. Of a time series, the second's first volume is used. `overlay.lined_up_by` is `position`, or `centers` when the two scans don't both say where they lie, and then they may not truly line up. Scans that don't overlap at all fail.
+
+`--register` fits the second to the first by the pictures before drawing it, as `register` below does; `overlay.lined_up_by` is then `fit` and `overlay.fit` holds the fit. When it can't fit them it says why on stderr, draws the second where the files place it, and still exits 0: check `lined_up_by`.
+
+## Fit a second scan to the first
+
+```sh
+omari register t1.nii.gz t2.nii.gz --json
+omari register study/ study/ --series 1.2.840... --second-series 1.2.840... --json
+```
+
+For a patient who moved between two scans: it finds the rigid movement (three shifts, three turns) of the second, from where the files place it (or from the centres, when they don't say where they lie, `started_from` `centers`), that lays it best on the first. It judges by normalized mutual information, so any two contrasts of the same head fit (T1, T2, FLAIR, a functional or diffusion run, whose first volume is used). It takes a second or two.
+
+Gives `fitted`, `shift_mm` (how far the first's centre moved, along left, posterior, superior), `distance_mm`, `rotation_degrees` (about those axes, applied about x then y then z, around `centre_mm`, the first's centre), `angle_degrees` (the whole turn), `matrix` (4 by 4, taking a point of the first in millimeters, LPS, to where the second's file places the same anatomy), `score.before` and `score.after` (1 when the two say nothing of each other, up to 2), `overlap` (the part of the first the second covers) and `seconds`.
+
+It exits 1, with `fitted` false, `reason`, and the movement all zero, when it can't fit them: `no-gain` (nothing fits better than where the files place it, as when the scans are already lined up), `overlap` (too little of the two overlaps), `bounds` (the best fit was at the edge of its search, 50 mm or 30 degrees), `unrelated` (the pictures share too little to place one on the other, as for noise) or `flat` (one is blank).
+
+The fit is rigid: it moves the head as one piece. It can't follow a brain that changed, a jaw or neck that moved apart from the skull, or the stretching of functional and diffusion scans along one direction, and then its best compromise can be millimeters off in places. Export an overlay with `--register` and look at it before relying on the fit.
 
 ## Measure a region
 
