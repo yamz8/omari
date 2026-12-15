@@ -1,4 +1,5 @@
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1272,43 +1273,234 @@ private slots:
         QCOMPARE(v.at(0, 0, 2), 14.0f);
     }
 
-    void aSeriesWithoutOneGridSaysWhy() {
+    void slicesLyingSeveralWaysAreSeveralSeries() {
+        // A localizer: two slices in each of three planes, frames of one
+        // file and separate files alike.
+        const QList<std::pair<QByteArray, QList<QByteArray>>> planes = {
+            {"1\\0\\0\\0\\1\\0", {"0\\0\\0", "0\\0\\5"}},
+            {"1\\0\\0\\0\\0\\-1", {"0\\0\\0", "0\\-5\\0"}},
+            {"0\\1\\0\\0\\0\\-1", {"0\\0\\0", "-5\\0\\0"}}};
+        auto check = [](const LoadResult &result) {
+            QVERIFY2(result.volume, qPrintable(result.error + " " + result.detail));
+            QCOMPARE(result.series.size(), 3);
+            QCOMPARE(result.series[0].id, QString("1.2.3"));
+            QCOMPARE(result.series[1].id, QString("1.2.3#2"));
+            QCOMPARE(result.series[2].id, QString("1.2.3#3"));
+            // Axial, coronal, sagittal, in the order they were taken; told
+            // apart by plane alone.
+            QCOMPARE(QList<int>({result.series[0].plane, result.series[1].plane, result.series[2].plane}),
+                     QList<int>({0, 1, 2}));
+            for (const SeriesInfo &info : result.series) {
+                QCOMPARE(info.part, 0);
+                QCOMPARE(info.images, 2);
+            }
+        };
+        QTemporaryDir frames;
+        EnhancedOptions o;
+        for (const auto &[orientation, positions] : planes) {
+            for (const QByteArray &position : positions) {
+                EnhancedFrame f;
+                f.position = position;
+                f.orientation = orientation;
+                f.value = quint16(o.frames.size() * 10);
+                o.frames << f;
+            }
+        }
+        QVERIFY(write(frames.path() + "/localizer.dcm", enhanced(o)));
+        LoadResult result = loadScan(frames.path() + "/localizer.dcm");
+        check(result);
+        QCOMPARE(QList<int>({result.volume->nx, result.volume->ny, result.volume->nz}), QList<int>({4, 3, 2}));
+        QCOMPARE(result.volume->sz, 5.0);
+        // The sagittal part on its own grid: slices from the right, at left
+        // -5, then 0.
+        result = loadScan(frames.path() + "/localizer.dcm", "1.2.3#3");
+        QVERIFY2(result.volume, qPrintable(result.error));
+        const Volume &sagittal = *result.volume;
+        QCOMPARE(QList<int>({sagittal.nx, sagittal.ny, sagittal.nz}), QList<int>({2, 4, 3}));
+        QCOMPARE(sagittal.sx, 5.0);
+        QCOMPARE(sagittal.origin[0], -5.0);
+        QCOMPARE(sagittal.at(0, 0, 2), 50.0f);
+        QCOMPARE(sagittal.at(1, 0, 2), 40.0f);
+
+        // Separate files, named against the order they were taken in: the
+        // ids hang on the images' numbers, so every file opens its own
+        // part, under the same id whichever file is opened.
+        QTemporaryDir files;
+        DicomOptions d;
+        int instance = 0;
+        for (const auto &[orientation, positions] : planes) {
+            for (const QByteArray &position : positions) {
+                d.orientation = orientation;
+                d.position = position;
+                d.instance = ++instance;
+                QVERIFY(write(files.path() + QString("/%1.dcm").arg(char('z' - instance)), dicom(d)));
+            }
+        }
+        result = loadScan(files.path());
+        check(result);
+        for (int i = 1; i <= 6; ++i) {
+            const LoadResult one = loadScan(files.path() + QString("/%1.dcm").arg(char('z' - i)));
+            QVERIFY2(one.volume, qPrintable(one.error));
+            QCOMPARE(one.seriesId, i <= 2 ? QString("1.2.3") : QString("1.2.3#%1").arg((i + 1) / 2));
+            QCOMPARE(one.series.size(), 3);
+            for (int k = 0; k < 3; ++k)
+                QCOMPARE(one.series[k].id, result.series[k].id);
+        }
+    }
+
+    void unevenlySpacedSlicesAreCutIntoEvenParts() {
         QTemporaryDir dir;
-        auto frame = [](const QByteArray &position, const QByteArray &orientation = {}) {
+        auto frame = [](double z, quint16 value = 0) {
             EnhancedFrame f;
-            f.position = position;
-            f.orientation = orientation;
+            f.position = "0\\0\\" + QByteArray::number(z);
+            f.value = value;
             return f;
         };
-        auto load = [&](const QList<EnhancedFrame> &frames) {
+        auto load = [&](const QList<EnhancedFrame> &frames, const QString &series = {}) {
             EnhancedOptions o;
             o.frames = frames;
             write(dir.path() + "/scan.dcm", enhanced(o));
-            return loadScan(dir.path() + "/scan.dcm");
+            return loadScan(dir.path() + "/scan.dcm", series);
         };
-        // A localizer: slices turned three ways.
-        LoadResult result = load({frame("0\\0\\0"), frame("0\\0\\0", "0\\1\\0\\0\\0\\-1"), frame("0\\0\\0", "1\\0\\0\\0\\0\\-1")});
+        // Two parallel slabs 4 mm apart within, far apart between.
+        LoadResult result = load({frame(30, 3), frame(0, 0), frame(34, 4), frame(4, 1), frame(38, 5), frame(8, 2)});
+        QVERIFY2(result.volume, qPrintable(result.error + " " + result.detail));
+        QCOMPARE(result.series.size(), 2);
+        QCOMPARE(QList<int>({result.series[0].plane, result.series[0].part, result.series[1].part}), QList<int>({-1, 1, 2}));
+        QCOMPARE(result.volume->nz, 3);
+        QCOMPARE(result.volume->sz, 4.0);
+        result = load({frame(30, 3), frame(0, 0), frame(34, 4), frame(4, 1), frame(38, 5), frame(8, 2)}, "1.2.3#2");
+        QVERIFY2(result.volume, qPrintable(result.error));
+        QCOMPARE(result.volume->nz, 3);
+        QCOMPARE(result.volume->sz, 4.0);
+        // The slab whose frame comes first in the file is the first part.
+        QCOMPARE(result.volume->origin[2], 0.0);
+        QCOMPARE(result.volume->at(0, 0, 2), 2.0f);
+
+        // A slice missing: the slices on either side of the gap, each part
+        // at its own spacing, never one stack 4 mm apart.
+        result = load({frame(0), frame(4), frame(12), frame(16), frame(20)});
+        QVERIFY2(result.volume, qPrintable(result.error));
+        QCOMPARE(result.series.size(), 2);
+        QCOMPARE(result.volume->nz, 2);
+        result = load({frame(0), frame(4), frame(12), frame(16), frame(20)}, "1.2.3#2");
+        QCOMPARE(result.volume->nz, 3);
+        QCOMPARE(result.volume->origin[2], 12.0);
+
+        // A folder opens the largest part; a file, the part it is in.
+        QTemporaryDir folder;
+        DicomOptions d;
+        const QList<double> places = {0, 4, 30, 33, 36, 39, 42};
+        for (int i = 0; i < places.size(); ++i) {
+            d.position = "0\\0\\" + QByteArray::number(places[i]);
+            d.instance = i + 1;
+            QVERIFY(write(folder.path() + QString("/%1.dcm").arg(i), dicom(d)));
+        }
+        result = loadScan(folder.path());
+        QVERIFY2(result.volume, qPrintable(result.error));
+        QCOMPARE(result.seriesId, QString("1.2.3#2"));
+        QCOMPARE(QList<int>({result.volume->nz, result.series[0].images, result.series[1].images}), QList<int>({5, 2, 5}));
+        QCOMPARE(result.volume->sz, 3.0);
+        result = loadScan(folder.path() + "/1.dcm");
+        QCOMPARE(result.seriesId, QString("1.2.3"));
+        QCOMPARE(result.volume->nz, 2);
+
+        // No sensible stack at all: said so.
+        result = load({frame(0), frame(1), frame(3), frame(6), frame(10)});
         QVERIFY(!result.volume);
         QCOMPARE(result.error, QString("unsupported"));
-        QCOMPARE(result.detail, QString("mixed-orientation DICOM"));
-        // Two images at one position and one at the other.
-        result = load({frame("0\\0\\0"), frame("0\\0\\0"), frame("0\\0\\4")});
-        QCOMPARE(result.error, QString("unsupported"));
-        QCOMPARE(result.detail, QString("uneven multi-volume DICOM"));
-        // A slice missing from the middle.
-        result = load({frame("0\\0\\0"), frame("0\\0\\4"), frame("0\\0\\12")});
-        QCOMPARE(result.error, QString("unsupported"));
         QCOMPARE(result.detail, QString("unevenly spaced DICOM"));
-        // The same holds for a series of separate files.
-        QTemporaryDir files;
-        DicomOptions o;
-        o.position = "0\\0\\0";
-        QVERIFY(write(files.path() + "/1.dcm", dicom(o)));
-        o.position = "0\\0\\5";
-        o.orientation = "0\\1\\0\\0\\0\\-1";
-        QVERIFY(write(files.path() + "/2.dcm", dicom(o)));
-        QCOMPARE(loadScan(files.path()).detail, QString("mixed-orientation DICOM"));
     }
+
+    void aCopyOfAnImageIsTakenOnce() {
+        QTemporaryDir dir;
+        DicomOptions o;
+        for (int i = 0; i < 3; ++i) {
+            o.position = "0\\0\\" + QByteArray::number(i * 4);
+            o.instance = i + 1;
+            o.extra = {{0x0008, 0x0018, "UI", "1.2.3.4." + QByteArray::number(i)}};
+            QVERIFY(write(dir.path() + QString("/%1.dcm").arg(i), dicom(o)));
+        }
+        // The middle image again, under another name.
+        QVERIFY(QFile::copy(dir.path() + "/1.dcm", dir.path() + "/copy of 1.dcm"));
+        LoadResult result = loadScan(dir.path());
+        QVERIFY2(result.volume, qPrintable(result.error + " " + result.detail));
+        QCOMPARE(QList<int>({result.volume->nz, result.volume->nt}), QList<int>({3, 1}));
+        QCOMPARE(result.series[0].images, 3);
+        result = loadScan(dir.path() + "/copy of 1.dcm");
+        QVERIFY2(result.volume, qPrintable(result.error));
+        QCOMPARE(result.volume->nz, 3);
+
+        // Without the ids, nothing is taken for a copy: two images at every
+        // place are two volumes.
+        QTemporaryDir bare;
+        o.extra.clear();
+        for (int i = 0; i < 6; ++i) {
+            o.position = "0\\0\\" + QByteArray::number(i % 3 * 4);
+            o.instance = i + 1;
+            QVERIFY(write(bare.path() + QString("/%1.dcm").arg(i), dicom(o)));
+        }
+        result = loadScan(bare.path());
+        QVERIFY2(result.volume, qPrintable(result.error));
+        QCOMPARE(QList<int>({result.volume->nz, result.volume->nt}), QList<int>({3, 2}));
+    }
+
+    void aTimeSeriesStoppedShortKeepsItsWholeVolumes() {
+        // Three positions and three volumes, numbered by acquisition, with
+        // the last volume stopped after its first slice.
+        auto write3 = [](const QString &folder, const QList<std::pair<int, int>> &skip) {
+            DicomOptions o;
+            int instance = 0;
+            for (int time = 0; time < 3; ++time) {
+                for (int position = 0; position < 3; ++position) {
+                    ++instance;
+                    if (skip.contains(std::make_pair(time, position)))
+                        continue;
+                    o.position = "0\\0\\" + QByteArray::number(position * 4);
+                    o.instance = instance;
+                    o.value = quint16(100 * time + position);
+                    o.extra = {{0x0020, 0x0012, "IS", QByteArray::number(time + 1)}};
+                    write(folder + QString("/%1.dcm").arg(instance), dicom(o));
+                }
+            }
+        };
+        QTemporaryDir stopped;
+        write3(stopped.path(), {{2, 1}, {2, 2}});
+        LoadResult result = loadScan(stopped.path());
+        QVERIFY2(result.volume, qPrintable(result.error + " " + result.detail));
+        QCOMPARE(QList<int>({result.volume->nz, result.volume->nt}), QList<int>({3, 2}));
+        QCOMPARE(result.volume->at(0, 0, 2, 1), 2.0f * 102 + 10);
+        // Said, not left out silently.
+        QCOMPARE(detailMap(*result.volume)["left-out"], QString("1"));
+
+        // An image missing from a volume before the last is no such thing.
+        QTemporaryDir holed;
+        write3(holed.path(), {{1, 1}});
+        result = loadScan(holed.path());
+        QVERIFY(!result.volume);
+        QCOMPARE(result.detail, QString("uneven multi-volume DICOM"));
+    }
+
+    void aHeaderClaimingBillionsOfFramesIsReportedNotAllocated() {
+        QTemporaryDir dir;
+        for (const QByteArray &syntax : {QByteArray("1.2.840.10008.1.2.1"), QByteArray("1.2.840.10008.1.2.5")}) {
+            DicomOptions o;
+            o.syntax = syntax;
+            o.extra = {{0x0028, 0x0008, "IS", "2000000000"}};
+            if (syntax.endsWith(".5")) {
+                o.columns = o.rows = 16;
+                o.packed = rle();
+            }
+            QVERIFY(write(dir.path() + "/huge.dcm", dicom(o)));
+            QElapsedTimer timer;
+            timer.start();
+            const LoadResult result = loadScan(dir.path() + "/huge.dcm");
+            QVERIFY(!result.volume);
+            QCOMPARE(result.error, QString("truncated"));
+            QVERIFY(timer.elapsed() < 5000);
+        }
+    }
+
 
     void niftiDetailsAreReadable() {
         QTemporaryDir dir;

@@ -194,9 +194,15 @@ ApplicationWindow {
         noticeTimer.restart()
     }
 
-    // A series' name: its description, or its number when it has none.
+    // A series' name: its description, or its number when it has none,
+    // and for a part of a series cut in parts, which part it is.
     function seriesName(series) {
-        return series.description !== "" ? series.description : qsTr("Series %1").arg(win.number(series.number, 0))
+        const parts = [series.description !== "" ? series.description : qsTr("Series %1").arg(win.number(series.number, 0))]
+        if (series.plane !== undefined && series.plane >= 0)
+            parts.push(win.planes[series.plane])
+        if (series.part !== undefined && series.part > 0)
+            parts.push(qsTr("Part %1").arg(win.number(series.part, 0)))
+        return parts.join(" · ")
     }
 
     // A number in the user's language, with as many decimals as it needs.

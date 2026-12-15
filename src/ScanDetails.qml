@@ -35,7 +35,7 @@ Popup {
                               "protocol", "modality", "body-part", "patient-position", "contrast-agent"] },
         { id: "acquisition", keys: ["sequence", "tr", "te", "ti", "flip-angle", "echo-train", "averages",
                                     "pixel-bandwidth", "slice-thickness", "slice-gap", "field-strength", "coil"] },
-        { id: "scan", keys: ["data-type", "space", "intent", "aux-file"] },
+        { id: "scan", keys: ["data-type", "space", "intent", "aux-file", "left-out"] },
         { id: "scanner", keys: ["manufacturer", "model", "institution"] }
     ]
 
@@ -190,6 +190,7 @@ Popup {
         case "space": return qsTr("Coordinates relative to")
         case "intent": return qsTr("Values mean")
         case "aux-file": return qsTr("Companion file")
+        case "left-out": return qsTr("Images left out")
         case "manufacturer": return qsTr("Manufacturer")
         case "model": return qsTr("Model")
         case "institution": return qsTr("Institution")

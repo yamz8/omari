@@ -49,7 +49,7 @@ QVariantList Backend::series() const {
     for (const SeriesInfo &info : m_series) {
         list << QVariantMap{{"id", info.id}, {"number", info.number}, {"description", info.description},
                             {"modality", info.modality}, {"images", info.images}, {"columns", info.columns},
-                            {"rows", info.rows}};
+                            {"rows", info.rows}, {"plane", info.plane}, {"part", info.part}};
     }
     return list;
 }

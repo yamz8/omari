@@ -47,6 +47,16 @@ QString reason(const LoadResult &result, const QString &path) {
 
 const QStringList planes{"axial", "coronal", "sagittal"};
 
+// A series' description, and for a part of a series cut in parts, which.
+QString seriesName(const SeriesInfo &s) {
+    QStringList name{s.description.isEmpty() ? "-" : s.description};
+    if (s.plane >= 0)
+        name << planes[s.plane];
+    if (s.part > 0)
+        name << QString("part %1").arg(s.part);
+    return name.join(", ");
+}
+
 // Where a scan's measurements are kept, as the window keeps them.
 QString sidecarOf(const LoadResult &result, const QString &path) {
     return sidecar::pathFor(QFileInfo(path).absoluteFilePath(), result.seriesFolder, result.seriesId);
@@ -89,7 +99,9 @@ int info(const QStringList &arguments) {
         for (const SeriesInfo &s : result.series) {
             series << QJsonObject{{"id", s.id}, {"number", s.number}, {"description", s.description},
                                   {"modality", s.modality}, {"images", s.images}, {"columns", s.columns},
-                                  {"rows", s.rows}, {"open", s.id == result.seriesId}};
+                                  {"rows", s.rows}, {"open", s.id == result.seriesId},
+                                  {"plane", s.plane >= 0 ? QJsonValue(planes[s.plane]) : QJsonValue(QJsonValue::Null)},
+                                  {"part", s.part > 0 ? QJsonValue(s.part) : QJsonValue(QJsonValue::Null)}};
         }
         print(QJsonObject{{"description", v.description},
                           {"modality", v.modality},
@@ -125,7 +137,7 @@ int info(const QStringList &arguments) {
         print(stdout, QString("%1 series %2  %3  %4 images  %5 x %6  %7")
                           .arg(s.id == result.seriesId ? "*" : " ")
                           .arg(s.number)
-                          .arg(s.description.isEmpty() ? "-" : s.description)
+                          .arg(seriesName(s))
                           .arg(s.images)
                           .arg(s.columns)
                           .arg(s.rows)
