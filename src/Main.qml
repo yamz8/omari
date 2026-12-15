@@ -221,6 +221,11 @@ ApplicationWindow {
         case "save": return qsTr("Couldn't save %1.").arg(detail)
         case "save-measurements": return qsTr("Couldn't save the measurements in %1. They are still here.").arg(detail)
         case "apart": return qsTr("These scans don't overlap: the second lies wholly outside the first.")
+        case "fit-flat": return qsTr("Couldn't fit the second scan: one of the two is blank. It stays placed by position.")
+        case "fit-overlap": return qsTr("Couldn't fit the second scan: too little of the two overlaps. It stays placed by position.")
+        case "fit-bounds": return qsTr("Couldn't fit the second scan: no good fit within 50 mm and 30°. It stays placed by position.")
+        case "fit-unrelated": return qsTr("Couldn't fit the second scan: the two pictures share too little. It stays placed by position.")
+        case "fit-no-gain": return qsTr("The second scan already lines up: nothing fits better than its position.")
         case "picker": return detail
         default: return qsTr("That isn't a NIfTI or DICOM scan.")
         }
@@ -329,6 +334,13 @@ ApplicationWindow {
         sequence: "D"
         enabled: win.viewing
         onActivated: backend.secondLoaded ? backend.cycleCompare() : win.tell(qsTr("Shift+O opens a second scan to compare with this one"))
+    }
+    // Fits the second to the first by the pictures, only when asked, and
+    // goes back to placing it by position.
+    Shortcut {
+        sequence: "F"
+        enabled: win.viewing
+        onActivated: backend.secondLoaded ? backend.toggleFit() : win.tell(qsTr("Shift+O opens a second scan to compare with this one"))
     }
     Shortcut { sequence: ","; enabled: win.viewing && backend.secondLoaded; onActivated: backend.overlayOpacity = backend.overlayOpacity - 10 }
     Shortcut { sequence: "."; enabled: win.viewing && backend.secondLoaded; onActivated: backend.overlayOpacity = backend.overlayOpacity + 10 }
@@ -787,7 +799,7 @@ ApplicationWindow {
 
                 BusyIndicator {
                     anchors.centerIn: parent
-                    running: backend.loading || backend.secondLoading
+                    running: backend.loading || backend.secondLoading || backend.fitting
                     visible: running
                 }
 
@@ -802,7 +814,8 @@ ApplicationWindow {
                     height: errorLabel.height + 20
                     radius: theme.radius
                     color: theme.background
-                    border.color: backend.error !== "" ? (theme.colors.red || theme.accent) : theme.colors.selection
+                    // Scans that already line up are good news, not an error.
+                    border.color: backend.error !== "" && backend.error !== "fit-no-gain" ? (theme.colors.red || theme.accent) : theme.colors.selection
 
                     Label {
                         id: errorLabel

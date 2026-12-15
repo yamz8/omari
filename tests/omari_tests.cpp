@@ -18,6 +18,11 @@
 #include "filepicker.h"
 #include "sliceitem.h"
 #include "volume.h"
+#include "register.h"
+#include <random>
+#include <QtConcurrent>
+#include <QElapsedTimer>
+#include <numeric>
 #include <QJsonArray>
 #include <QProcess>
 #include <QSignalSpy>
@@ -398,6 +403,161 @@ int runOmari(const QStringList &arguments, QByteArray *out, QByteArray *errors =
     if (errors)
         *errors = process.readAllStandardError();
     return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+}
+
+// A head to fit scans by, at a point in millimeters (left, posterior,
+// superior) from its centre: scalp, skull, gray and white matter,
+// ventricles, and two lesions placed off the middle, so that no turn or
+// shift of it looks like another. Its edges are soft over about a
+// millimeter, as a scan's partial volumes make them. `contrast` 0 is
+// T1-like; 1 is T2-like, with fluid bright and white matter dark, so that
+// no one mapping of values takes one to the other.
+double head(double x, double y, double z, int contrast) {
+    // Inside an ellipsoid, from 0 outside to 1 inside, over `edge` mm.
+    auto inside = [](double x, double y, double z, double cx, double cy, double cz, double rx, double ry, double rz) {
+        const double dx = (x - cx) / rx, dy = (y - cy) / ry, dz = (z - cz) / rz;
+        const double d = (std::sqrt(dx * dx + dy * dy + dz * dz) - 1) * std::min({rx, ry, rz});
+        return std::clamp(0.5 - d, 0.0, 1.0);
+    };
+    //                        scalp skull csf  gray white lesion cyst
+    const double t1[7] = {0.8, 0.1, 0.2, 0.5, 0.75, 0.95, 0.35};
+    const double t2[7] = {0.5, 0.05, 1.0, 0.6, 0.35, 0.3, 0.85};
+    const double *tissue = contrast == 1 ? t2 : t1;
+    double v = 0;
+    auto paint = [&](double weight, int t) { v += (tissue[t] - v) * weight; };
+    paint(inside(x, y, z, 0, 0, 0, 66, 82, 70), 0);
+    paint(inside(x, y, z, 0, 0, 0, 61, 77, 65), 1);
+    paint(inside(x, y, z, 0, 0, 2, 56, 72, 60), 2);
+    paint(inside(x, y, z, 0, 0, 2, 53, 69, 57), 3);
+    paint(inside(x, y, z, 2, 4, 6, 40, 54, 42), 4);
+    paint(inside(x, y, z, -9, -6, 10, 6, 20, 9), 2);
+    paint(inside(x, y, z, 8, -2, 8, 5, 24, 8), 2);
+    paint(inside(x, y, z, 24, -22, 18, 11, 11, 11), 5);
+    paint(inside(x, y, z, -30, 32, -24, 8, 6, 9), 6);
+    paint(inside(x, y, z, 0, -70, -30, 14, 10, 12), 6);
+    return v;
+}
+
+// Turns of `degrees` about x, then y, then z.
+void turnBy(const double degrees[3], double out[3][3]) {
+    double r[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (int axis = 0; axis < 3; ++axis) {
+        const double a = degrees[axis] * M_PI / 180, c = std::cos(a), s = std::sin(a);
+        double turn[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        const int i = (axis + 1) % 3, j = (axis + 2) % 3;
+        turn[i][i] = c, turn[i][j] = -s, turn[j][i] = s, turn[j][j] = c;
+        double next[3][3] = {};
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 3; ++col)
+                for (int k = 0; k < 3; ++k)
+                    next[row][col] += turn[row][k] * r[k][col];
+        std::copy_n(&next[0][0], 9, &r[0][0]);
+    }
+    std::copy_n(&r[0][0], 9, &out[0][0]);
+}
+
+// Where a rigid movement takes a point.
+std::array<double, 3> movedBy(const Rigid &m, const std::array<double, 3> &p) {
+    std::array<double, 3> q;
+    for (int b = 0; b < 3; ++b) {
+        q[b] = m.centre[b] + m.shift[b];
+        for (int c = 0; c < 3; ++c)
+            q[b] += m.rotation[b][c] * (p[c] - m.centre[c]);
+    }
+    return q;
+}
+
+// A scan of head(), nx by ny by nz voxels of sx by sy by sz mm, its axes
+// running along `axes` (the patient's own when null), its centre at `centre`
+// in the patient, with the head moved by `moved` (a point of the head at p
+// lies at movedBy(moved, p)), and Gaussian noise of `noise` added, the same
+// every run for a `seed`.
+Volume headScan(int nx, int ny, int nz, double sx, double sy, double sz, const double (*axes)[3],
+                std::array<double, 3> centre, const Rigid &moved, int contrast = 0, double noise = 0,
+                quint32 seed = 1) {
+    Volume v;
+    v.nx = nx, v.ny = ny, v.nz = nz;
+    v.sx = sx, v.sy = sy, v.sz = sz;
+    v.oriented = v.located = true;
+    if (axes)
+        std::copy_n(&axes[0][0], 9, &v.axes[0][0]);
+    const double spacing[3] = {sx, sy, sz};
+    const int size[3] = {nx, ny, nz};
+    for (int b = 0; b < 3; ++b) {
+        v.origin[b] = centre[b];
+        for (int a = 0; a < 3; ++a)
+            v.origin[b] -= v.axes[a][b] * spacing[a] * (size[a] - 1) / 2.0;
+    }
+    // Back from where the movement puts a point to where it was in the head.
+    double back[3][3];
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+            back[r][c] = moved.rotation[c][r];
+    // Each slice on its own, side by side; the noise of a voxel comes from
+    // its place and the seed, so it is the same however they ran.
+    v.voxels.resize(qsizetype(nx) * ny * nz);
+    QList<int> slices(nz);
+    std::iota(slices.begin(), slices.end(), 0);
+    QtConcurrent::blockingMap(slices, [&](int z) {
+        float *to = v.voxels.data() + qsizetype(z) * ny * nx;
+        std::mt19937 random(seed * 7919u + quint32(z));
+        std::normal_distribution<double> gauss(0, noise > 0 ? noise : 1);
+        for (int y = 0; y < ny; ++y)
+            for (int x = 0; x < nx; ++x) {
+                const auto q = scan::toPatient(v, x, y, z);
+                double p[3];
+                for (int r = 0; r < 3; ++r) {
+                    p[r] = moved.centre[r];
+                    for (int c = 0; c < 3; ++c)
+                        p[r] += back[r][c] * (q[c] - moved.centre[c] - moved.shift[c]);
+                }
+                *to++ = float(head(p[0], p[1], p[2], contrast) + (noise > 0 ? gauss(random) : 0));
+            }
+    });
+    scan::measureRange(v);
+    return v;
+}
+
+// The farthest, in millimeters, that two movements put any of a set of
+// points inside the head apart: how wrong a fit is where it matters.
+double worstError(const Rigid &found, const Rigid &truth) {
+    double worst = 0;
+    for (double x = -48; x <= 48; x += 12)
+        for (double y = -60; y <= 60; y += 12)
+            for (double z = -48; z <= 54; z += 12) {
+                if ((x / 52) * (x / 52) + (y / 66) * (y / 66) + ((z - 2) / 56) * ((z - 2) / 56) > 1)
+                    continue;
+                const auto a = movedBy(found, {x, y, z}), b = movedBy(truth, {x, y, z});
+                worst = std::max(worst, std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]));
+            }
+    return worst;
+}
+
+// A movement of `degrees` about the centre of a scan centred at the origin,
+// and a shift of `mm`.
+Rigid movement(std::array<double, 3> degrees, std::array<double, 3> mm) {
+    Rigid m;
+    turnBy(degrees.data(), m.rotation);
+    std::copy_n(mm.data(), 3, m.shift);
+    return m;
+}
+
+// The volume as a NIfTI-1 file of 32-bit floats whose sform places it where
+// it lies in the patient, its axes as they truly run.
+QByteArray placedNiftiOf(const Volume &v) {
+    QByteArray bytes = niftiOf(v);
+    const double spacing[3] = {v.sx, v.sy, v.sz};
+    // NIfTI's axes point right and anterior where the volume's point left
+    // and posterior.
+    const double sign[3] = {-1, -1, 1};
+    float rows[3][4];
+    for (int r = 0; r < 3; ++r) {
+        for (int a = 0; a < 3; ++a)
+            rows[r][a] = float(sign[r] * v.axes[a][r] * spacing[a]);
+        rows[r][3] = float(sign[r] * v.origin[r]);
+    }
+    putSform(bytes, rows);
+    return bytes;
 }
 
 // Stands in for the portal: counts how often the dialog was asked for.
@@ -4144,6 +4304,435 @@ private slots:
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void fitFindsHowTheHeadMoved() {
+        // The first scan: 2 mm voxels over the whole head, as a T1.
+        const Rigid still;
+        const Volume fixed = headScan(80, 96, 84, 2, 2, 2, nullptr, {0, 0, 0}, still);
+        const Volume noisyFixed = headScan(80, 96, 84, 2, 2, 2, nullptr, {0, 0, 0}, still, 0, 0.08, 7);
+        // Tilted 14 degrees about x and 8 about z, as an oblique slab is.
+        double oblique[3][3];
+        const double tilt[3] = {14, 0, 8};
+        turnBy(tilt, oblique);
+        double obliqueAxes[3][3];
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b)
+                obliqueAxes[a][b] = oblique[b][a];
+        struct Case {
+            const char *name;
+            Volume moving;
+            Rigid truth;
+            const Volume *fixed;
+        };
+        std::vector<Case> cases;
+        auto add = [&](const char *name, std::array<double, 3> degrees, std::array<double, 3> mm, auto make,
+                       const Volume *against) {
+            const Rigid truth = movement(degrees, mm);
+            cases.push_back({name, make(truth), truth, against});
+        };
+        add("shift", {0, 0, 0}, {7, -5, 9},
+            [&](const Rigid &m) { return headScan(80, 96, 84, 2, 2, 2, nullptr, {0, 0, 0}, m); }, &fixed);
+        add("rotation", {6, -5, 8}, {0, 0, 0},
+            [&](const Rigid &m) { return headScan(80, 96, 84, 2, 2, 2, nullptr, {0, 0, 0}, m); }, &fixed);
+        // Its grid centred elsewhere, as a second session's is.
+        add("both", {-7, 4, 6}, {-6, 8, -5},
+            [&](const Rigid &m) { return headScan(80, 96, 84, 2, 2, 2, nullptr, {10, -6, 4}, m); }, &fixed);
+        add("oblique", {4, -3, 5}, {5, 4, -6},
+            [&](const Rigid &m) { return headScan(80, 96, 84, 2, 2, 2, obliqueAxes, {0, 0, 0}, m); }, &fixed);
+        add("anisotropic", {5, 3, -4}, {-4, 6, 3},
+            [&](const Rigid &m) { return headScan(107, 128, 40, 1.5, 1.5, 4, nullptr, {0, 0, 0}, m); }, &fixed);
+        add("inverted contrast", {-5, 6, 3}, {6, -4, 7},
+            [&](const Rigid &m) { return headScan(80, 96, 84, 2, 2, 2, nullptr, {0, 0, 0}, m, 1); }, &fixed);
+        add("noise", {4, -6, 5}, {-5, -7, 4},
+            [&](const Rigid &m) { return headScan(80, 96, 84, 2, 2, 2, nullptr, {0, 0, 0}, m, 0, 0.08, 11); },
+            &noisyFixed);
+        // A slab of 56 mm across the middle of the head.
+        add("partial coverage", {5, -4, 3}, {4, 5, -6},
+            [&](const Rigid &m) { return headScan(80, 96, 28, 2, 2, 2, nullptr, {0, 0, 10}, m); }, &fixed);
+
+        // Within 1 mm everywhere in the brain: half the 2 mm voxels of the
+        // finest level and of these scans, which is as close as one can be
+        // told from the other by eye, and well inside what an overlay needs
+        // to read a region the same in both.
+        const double tolerance = 1.0;
+        QStringList problems;
+        for (const Case &c : cases) {
+            const scan::Fit fit = scan::fitRigid(c.moving, *c.fixed);
+            const double error = worstError(fit.moved, c.truth);
+            qInfo("%-18s error %.2f mm (was %.2f), score %.3f -> %.3f, overlap %.2f, %d evaluations, %.2f s", c.name,
+                  error, worstError(Rigid(), c.truth), fit.before, fit.after, fit.overlap, fit.evaluations,
+                  fit.seconds);
+            if (!fit.fitted())
+                problems << QString(c.name) + ": " + fit.failure;
+            else if (!(error < tolerance))
+                problems << QString("%1 is %2 mm off").arg(c.name).arg(error);
+            else if (!(fit.after > fit.before))
+                problems << QString(c.name) + " scored no better";
+        }
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+
+        // Scans that don't say where they lie start from their centres.
+        Volume first = fixed, second = cases[0].moving;
+        first.located = second.located = false;
+        const scan::Fit fit = scan::fitRigid(second, first);
+        qInfo("%-18s error %.2f mm", "unlocated", worstError(fit.moved, cases[0].truth));
+        QVERIFY2(fit.fitted(), qPrintable(fit.failure));
+        QVERIFY(worstError(fit.moved, cases[0].truth) < tolerance);
+        // What it reports is the movement itself.
+        QVERIFY(std::abs(fit.distance - std::sqrt(49.0 + 25 + 81)) < 1);
+        QVERIFY(std::abs(fit.angle) < 1);
+    }
+
+    void fitSaysWhenItCannot() {
+        const Rigid still;
+        const Volume fixed = headScan(44, 52, 44, 4, 4, 4, nullptr, {0, 0, 0}, still);
+        auto unmoved = [](const scan::Fit &fit) {
+            Rigid none;
+            return worstError(fit.moved, none) == 0 && fit.distance == 0 && fit.angle == 0;
+        };
+        // A blank scan has nothing to fit by.
+        Volume blank = fixed;
+        blank.voxels.fill(0);
+        scan::measureRange(blank);
+        scan::Fit fit = scan::fitRigid(blank, fixed);
+        QCOMPARE(fit.failure, QString("flat"));
+        QVERIFY(unmoved(fit));
+        QCOMPARE(scan::fitRigid(fixed, blank).failure, QString("flat"));
+
+        // Noise shares nothing with a head, wherever it is put.
+        Volume noise = fixed;
+        std::mt19937 random(3);
+        std::uniform_real_distribution<float> uniform(0, 1);
+        for (float &v : noise.voxels)
+            v = uniform(random);
+        scan::measureRange(noise);
+        fit = scan::fitRigid(noise, fixed);
+        qInfo("noise: %s, score %.4f -> %.4f", qPrintable(fit.failure), fit.before, fit.after);
+        QVERIFY(!fit.fitted());
+        QVERIFY(unmoved(fit));
+        fit = scan::fitRigid(fixed, noise);
+        QVERIFY(!fit.fitted());
+
+        // A head that lies mostly beside the first leaves too little to judge.
+        const Volume aside = headScan(44, 52, 44, 4, 4, 4, nullptr, {170, 0, 0}, movement({0, 0, 0}, {170, 0, 0}));
+        fit = scan::fitRigid(aside, fixed);
+        QCOMPARE(fit.failure, QString("overlap"));
+        QVERIFY(unmoved(fit));
+
+        // Scans already lined up have nothing better to fit to, which is said
+        // rather than passed off as a fit.
+        fit = scan::fitRigid(fixed, fixed);
+        QCOMPARE(fit.failure, QString("no-gain"));
+        QVERIFY(unmoved(fit));
+    }
+
+    void fitStopsWhenCancelled() {
+        const Rigid still;
+        const Volume fixed = headScan(88, 104, 88, 2, 2, 2, nullptr, {0, 0, 0}, still);
+        const Volume moving = headScan(88, 104, 88, 2, 2, 2, nullptr, {0, 0, 0}, movement({5, 0, 0}, {6, 0, 0}));
+        std::atomic_bool cancel = true;
+        scan::Fit fit = scan::fitRigid(moving, fixed, &cancel);
+        QCOMPARE(fit.failure, QString("cancelled"));
+        QVERIFY(fit.evaluations <= 1);
+
+        // Asked to stop partway, it stops at once, moving nothing.
+        cancel = false;
+        QElapsedTimer clock;
+        clock.start();
+        QFuture<scan::Fit> running = QtConcurrent::run([&] { return scan::fitRigid(moving, fixed, &cancel); });
+        QTest::qWait(100);
+        QVERIFY(!running.isFinished());
+        cancel = true;
+        const qint64 asked = clock.elapsed();
+        running.waitForFinished();
+        const qint64 stopped = clock.elapsed() - asked;
+        fit = running.result();
+        QCOMPARE(fit.failure, QString("cancelled"));
+        QVERIFY(worstError(fit.moved, Rigid()) == 0);
+        QVERIFY2(stopped < 250, qPrintable(QString("took %1 ms to stop").arg(stopped)));
+    }
+
+    void backendFitsTheSecondScanWhenAsked() {
+        QTemporaryDir dir;
+        const Rigid still, truth = movement({5, -3, 4}, {6, -4, 5});
+        const Volume first = headScan(44, 52, 44, 4, 4, 4, nullptr, {0, 0, 0}, still);
+        Volume blank = first;
+        blank.voxels.fill(0);
+        const QString t1 = dir.path() + "/t1.nii", t2 = dir.path() + "/t2.nii", empty = dir.path() + "/blank.nii";
+        QVERIFY(write(t1, placedNiftiOf(first)));
+        QVERIFY(write(t2, placedNiftiOf(headScan(44, 52, 44, 4, 4, 4, nullptr, {0, 0, 0}, truth, 1))));
+        QVERIFY(write(empty, placedNiftiOf(blank)));
+        Backend backend;
+        // Nothing to fit yet.
+        backend.toggleFit();
+        QVERIFY(!backend.fitting());
+        backend.openPath(t1);
+        QTRY_VERIFY(backend.loaded());
+        backend.toggleFit();
+        QVERIFY(!backend.fitting());
+        backend.openSecondPath(t2);
+        QTRY_VERIFY(backend.secondLoaded());
+        // Placed by position until asked, never fitted on its own.
+        QVERIFY(!backend.fitted() && !backend.fitting());
+        QCOMPARE(backend.fitShift(), 0.0);
+
+        // A region in the second, whose numbers follow it when it moves.
+        Measurements *measurements = backend.measurements();
+        measurements->add("region", 0, 24, {QPointF(14, 16), QPointF(30, 36)});
+        auto regionInSecond = [&] { return measurements->list().constFirst().second; };
+        const double placedMean = regionInSecond().mean;
+        const Volume *placed = backend.second();
+
+        QSignalSpy seconds(&backend, &Backend::secondChanged);
+        QSignalSpy changed(measurements, &Measurements::changed);
+        backend.toggleFit();
+        QVERIFY(backend.fitting());
+        QVERIFY(!backend.fitted());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.fitting(), 20000);
+        QVERIFY(backend.fitted());
+        QCOMPARE(backend.error(), QString());
+        QCOMPARE(seconds.size(), 1);
+        QVERIFY(changed.size() >= 1);
+        QVERIFY(backend.second() != placed);
+        // Within 2 mm, half a voxel of these 4 mm scans.
+        QVERIFY2(worstError(backend.fit().moved, truth) < 2,
+                 qPrintable(QString::number(worstError(backend.fit().moved, truth))));
+        QVERIFY(std::abs(backend.fitShift() - std::sqrt(36.0 + 16 + 25)) < 2);
+        QVERIFY(backend.fitAngle() > 4 && backend.fitAngle() < 10);
+        const scan::RegionStats moved = regionInSecond();
+        QVERIFY(moved.mean != placedMean);
+        const scan::RegionStats expected = scan::ellipseStats(*backend.second(), 0, 24, 0, 22, 26, 8, 10);
+        QCOMPARE(moved.mean, expected.mean);
+        QCOMPARE(moved.count, expected.count);
+
+        // F again goes back to where the files place it, and again to the
+        // fit, at once, without fitting again.
+        backend.toggleFit();
+        QVERIFY(!backend.fitting() && !backend.fitted());
+        QCOMPARE(backend.second(), placed);
+        QCOMPARE(regionInSecond().mean, placedMean);
+        QCOMPARE(backend.fitShift(), 0.0);
+        backend.toggleFit();
+        QVERIFY(!backend.fitting() && backend.fitted());
+        QCOMPARE(seconds.size(), 3);
+
+        // Pressed while it runs, F stops it, and nothing moves.
+        backend.openSecondPath(t2);
+        QTRY_VERIFY(!backend.secondLoading());
+        QVERIFY(!backend.fitted());
+        const Volume *again = backend.second();
+        backend.toggleFit();
+        QVERIFY(backend.fitting());
+        backend.toggleFit();
+        QVERIFY(!backend.fitting());
+        // Whatever it found is in by now, if it were to be used.
+        QThreadPool::globalInstance()->waitForDone();
+        QCoreApplication::processEvents();
+        QVERIFY(!backend.fitted());
+        QCOMPARE(backend.second(), again);
+
+        // A fit of a scan that has since closed, or been replaced, is dropped.
+        backend.toggleFit();
+        backend.closeSecond();
+        QVERIFY(!backend.fitting());
+        // Whatever it found is in by now, if it were to be used.
+        QThreadPool::globalInstance()->waitForDone();
+        QCoreApplication::processEvents();
+        QVERIFY(!backend.fitted() && !backend.secondLoaded());
+        backend.openSecondPath(t2);
+        QTRY_VERIFY(backend.secondLoaded());
+        backend.toggleFit();
+        backend.openPath(t1);
+        QTRY_VERIFY(!backend.loading());
+        QVERIFY(!backend.fitting() && !backend.secondLoaded());
+        // Whatever it found is in by now, if it were to be used.
+        QThreadPool::globalInstance()->waitForDone();
+        QCoreApplication::processEvents();
+        QVERIFY(!backend.fitted());
+
+        // One that can't be found says why, and leaves the second placed.
+        backend.openSecondPath(empty);
+        QTRY_VERIFY(backend.secondLoaded());
+        const Volume *blankPlaced = backend.second();
+        backend.toggleFit();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.fitting(), 20000);
+        QCOMPARE(backend.error(), QString("fit-flat"));
+        QVERIFY(!backend.fitted());
+        QCOMPARE(backend.second(), blankPlaced);
+        // Asked again, it tries again; closed, the reason goes with it.
+        backend.toggleFit();
+        QCOMPARE(backend.error(), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.fitting(), 20000);
+        QCOMPARE(backend.error(), QString("fit-flat"));
+        backend.closeSecond();
+        QCOMPARE(backend.error(), QString());
+
+        // Quitting while a fit runs stops it rather than waiting for it.
+        auto *leaving = new Backend;
+        leaving->openPath(t1);
+        QTRY_VERIFY(leaving->loaded());
+        leaving->openSecondPath(t2);
+        QTRY_VERIFY(leaving->secondLoaded());
+        leaving->toggleFit();
+        QElapsedTimer clock;
+        clock.start();
+        delete leaving;
+        QVERIFY2(clock.elapsed() < 500, qPrintable(QString::number(clock.elapsed())));
+    }
+
+    void windowFitsTheSecondScan() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "en\n"));
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        const Rigid still;
+        QVERIFY(write(dir.path() + "/t1.nii", placedNiftiOf(headScan(44, 52, 44, 4, 4, 4, nullptr, {0, 0, 0}, still))));
+        QVERIFY(write(dir.path() + "/t2.nii", placedNiftiOf(headScan(44, 52, 44, 4, 4, 4, nullptr, {0, 0, 0},
+                                                                      movement({4, 0, -5}, {5, 6, 0}), 1))));
+        FakePicker picker;
+        Backend backend(&picker);
+        backend.openPath(dir.path() + "/t1.nii");
+        QTRY_VERIFY(backend.loaded());
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QQuickItem *root = window->contentItem();
+        auto text = [&](const QString &name) { return item(root, name)->property("text").toString(); };
+
+        // F says how to open a second scan while there is none.
+        QVERIFY(!item(root, "fit")->isVisible());
+        QTest::keyClick(window, Qt::Key_F);
+        QCOMPARE(text("error"), QString("Shift+O opens a second scan to compare with this one"));
+        QVERIFY(!backend.fitting());
+
+        backend.openSecondPath(dir.path() + "/t2.nii");
+        QTRY_VERIFY(backend.secondLoaded());
+        QTRY_VERIFY(item(root, "fit")->isVisible());
+        QCOMPARE(text("fit"), QString("Placed by position · F to fit by the pictures"));
+
+        // F fits it, saying so while it works, and then how far it moved.
+        QTest::keyClick(window, Qt::Key_F);
+        QVERIFY(backend.fitting());
+        QCOMPARE(text("fit"), QString("Fitting to the first by the pictures · F to stop"));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.fitted(), 20000);
+        const QString fitted = QString("Fitted by the pictures: moved %1 mm, turned %2° · F to place by position")
+                                   .arg(backend.fitShift(), 0, 'f', 1)
+                                   .arg(backend.fitAngle(), 0, 'f', 1);
+        QCOMPARE(text("fit"), fitted);
+        QVERIFY(backend.fitShift() > 6 && backend.fitAngle() > 4);
+        // The three planes' panel says the same.
+        QTest::keyClick(window, Qt::Key_V);
+        QTRY_VERIFY(item(root, "panel.fit")->isVisible());
+        QCOMPARE(text("panel.fit"), fitted);
+        QTest::keyClick(window, Qt::Key_V);
+
+        // F again places it by position, and the line says so.
+        QTest::keyClick(window, Qt::Key_F);
+        QVERIFY(!backend.fitted());
+        QCOMPARE(text("fit"), QString("Placed by position · F to fit by the pictures"));
+
+        // A scan that doesn't say where it lies is lined up by its centre
+        // until fitted.
+        Volume unplaced = headScan(44, 52, 44, 4, 4, 4, nullptr, {0, 0, 0}, movement({0, 0, 0}, {4, 0, 0}));
+        QVERIFY(write(dir.path() + "/plain.nii", niftiOf(unplaced)));
+        backend.openSecondPath(dir.path() + "/plain.nii");
+        QTRY_VERIFY(item(root, "linedUp")->isVisible());
+        QCOMPARE(text("fit"), QString("F to fit by the pictures"));
+        QTest::keyClick(window, Qt::Key_F);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.fitted(), 20000);
+        QVERIFY(!item(root, "linedUp")->isVisible());
+        QVERIFY(text("fit").startsWith("Fitted by the pictures: moved "));
+
+        // The shortcuts list it.
+        QTest::keyClick(window, '?');
+        auto *help = window->findChild<QObject *>("help");
+        QTRY_VERIFY(help->property("opened").toBool());
+        std::function<bool(QQuickItem *)> lists = [&](QQuickItem *from) {
+            for (auto *child : from->childItems())
+                if (child->property("text").toString() == "Fit the second scan by the pictures, or place it by position"
+                    || lists(child))
+                    return true;
+            return false;
+        };
+        QVERIFY(lists(help->property("contentItem").value<QQuickItem *>()));
+        QTest::keyClick(window, '?');
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void registerFromTheTerminal() {
+        QTemporaryDir dir;
+        const Rigid still;
+        const Volume first = headScan(44, 52, 44, 4, 4, 4, nullptr, {0, 0, 0}, still);
+        Volume blank = first;
+        blank.voxels.fill(0);
+        const QString t1 = dir.path() + "/t1.nii", t2 = dir.path() + "/t2.nii", empty = dir.path() + "/blank.nii";
+        QVERIFY(write(t1, placedNiftiOf(first)));
+        QVERIFY(write(t2, placedNiftiOf(headScan(44, 52, 44, 4, 4, 4, nullptr, {0, 0, 0},
+                                                  movement({3, -4, 5}, {-5, 4, 6}), 1))));
+        QVERIFY(write(empty, placedNiftiOf(blank)));
+        QByteArray out, errors;
+
+        QCOMPARE(runOmari({"register", t1, t2, "--json"}, &out, &errors), 0);
+        const QJsonObject fit = QJsonDocument::fromJson(out).object();
+        QVERIFY(fit.value("fitted").toBool());
+        QVERIFY(!fit.contains("reason"));
+        QCOMPARE(fit.value("started_from").toString(), QString("position"));
+        QVERIFY(std::abs(fit.value("distance_mm").toDouble() - std::sqrt(25.0 + 16 + 36)) < 2);
+        QVERIFY(fit.value("angle_degrees").toDouble() > 5);
+        QCOMPARE(fit.value("shift_mm").toArray().size(), 3);
+        QCOMPARE(fit.value("rotation_degrees").toArray().size(), 3);
+        QCOMPARE(fit.value("matrix").toArray().size(), 4);
+        const QJsonObject score = fit.value("score").toObject();
+        QVERIFY(score.value("after").toDouble() > score.value("before").toDouble());
+        // The matrix takes the first's centre to where the second has it.
+        const QJsonArray matrix = fit.value("matrix").toArray();
+        for (int r = 0; r < 3; ++r) {
+            const QJsonArray row = matrix[r].toArray();
+            QVERIFY(std::abs(row[3].toDouble() - fit.value("shift_mm").toArray()[r].toDouble()) < 1e-6);
+        }
+        QCOMPARE(runOmari({"register", t1, t2}, &out), 0);
+        QVERIFY2(out.startsWith("Fitted: moved "), out.constData());
+
+        // One that can't be fitted fails, saying why.
+        QCOMPARE(runOmari({"register", t1, empty, "--json"}, &out, &errors), 1);
+        QCOMPARE(QJsonDocument::fromJson(out).object().value("reason").toString(), QString("flat"));
+        QVERIFY2(errors.contains("Couldn't fit") && errors.contains("blank"), errors.constData());
+        QCOMPARE(runOmari({"register", t1}, &out, &errors), 1);
+
+        // export draws the overlay fitted, and writes nothing when it can't
+        // be, unless it already lines up as well as it can.
+        QCOMPARE(runOmari({"export", t1, dir.path() + "/fitted.png", "--overlay", t2, "--register", "--json"}, &out), 0);
+        QJsonObject overlay = QJsonDocument::fromJson(out).object().value("overlay").toObject();
+        QCOMPARE(overlay.value("lined_up_by").toString(), QString("fit"));
+        QVERIFY(overlay.value("fit").toObject().value("fitted").toBool());
+        QCOMPARE(runOmari({"export", t1, dir.path() + "/placed.png", "--overlay", t2, "--json"}, &out), 0);
+        QVERIFY(QImage(dir.path() + "/fitted.png") != QImage(dir.path() + "/placed.png"));
+        QCOMPARE(runOmari({"export", t1, dir.path() + "/blank.png", "--overlay", empty, "--register", "--json"}, &out,
+                          &errors), 1);
+        QVERIFY2(errors.contains("Couldn't fit"), errors.constData());
+        QVERIFY(!QFile::exists(dir.path() + "/blank.png"));
+        QCOMPARE(runOmari({"export", t1, dir.path() + "/same.png", "--overlay", t1, "--register", "--json"}, &out), 0);
+        overlay = QJsonDocument::fromJson(out).object().value("overlay").toObject();
+        QCOMPARE(overlay.value("lined_up_by").toString(), QString("position"));
+        QCOMPARE(overlay.value("fit").toObject().value("reason").toString(), QString("no-gain"));
     }
 
     void savedMeasurementsAreReadWithCare() {

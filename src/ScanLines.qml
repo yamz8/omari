@@ -85,6 +85,22 @@ ColumnLayout {
         horizontalAlignment: lines.alignment
         wrapMode: Text.Wrap
     }
+    // Whether the second was moved by a fit, and how far, so that a picture
+    // moved from where the files place it never passes for one that wasn't.
+    Label {
+        objectName: lines.prefix + "fit"
+        Layout.fillWidth: true
+        // That it is where the files place it goes without saying where
+        // there is little room (? lists F); that it was moved never does.
+        visible: backend.secondLoaded && (!lines.brief || backend.fitted || backend.fitting)
+        text: backend.fitting ? qsTr("Fitting to the first by the pictures · F to stop")
+            : backend.fitted ? qsTr("Fitted by the pictures: moved %1 mm, turned %2° · F to place by position").arg(lines.number(backend.fitShift, 1)).arg(lines.number(backend.fitAngle, 1))
+            : backend.linedUpByCenters ? qsTr("F to fit by the pictures")
+            : qsTr("Placed by position · F to fit by the pictures")
+        color: backend.fitted ? "#e0e0e0" : "#a0a0a0"
+        horizontalAlignment: lines.alignment
+        wrapMode: Text.Wrap
+    }
     Label {
         objectName: lines.prefix + "volumeLine"
         Layout.fillWidth: true

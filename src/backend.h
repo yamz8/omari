@@ -8,9 +8,12 @@
 #include <QVariantMap>
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
 
 #include "measurements.h"
 #include "planeview.h"
+#include "register.h"
 #include "volume.h"
 
 class FilePicker;
@@ -97,6 +100,15 @@ class Backend : public QObject {
     // The two scans don't both say where they lie in the patient, so they
     // were lined up by their centres, which may not be the same place.
     Q_PROPERTY(bool linedUpByCenters READ linedUpByCenters NOTIFY secondChanged)
+    // The second is being fitted to the first, by its pictures, on a worker
+    // thread; toggleFit stops it.
+    Q_PROPERTY(bool fitting READ fitting NOTIFY statusChanged)
+    // The second shows where the fit moved it, rather than where the files
+    // place it; and how far that is, from the files' placement: the shift in
+    // millimeters and the turn in degrees. Only ever on when asked for.
+    Q_PROPERTY(bool fitted READ fitted NOTIFY secondChanged)
+    Q_PROPERTY(double fitShift READ fitShift NOTIFY secondChanged)
+    Q_PROPERTY(double fitAngle READ fitAngle NOTIFY secondChanged)
     // How the pair shows: 0 side by side (in the single layout only), 1 the
     // second over the first, 2 the second alone, 3 the first alone.
     Q_PROPERTY(int compareMode READ compareMode WRITE setCompareMode NOTIFY compareChanged)
@@ -173,7 +185,14 @@ public:
     bool secondLoading() const { return m_secondWatcher != nullptr || !m_queuedSecond.isNull(); }
     QString secondName() const { return m_secondName; }
     int secondSeriesIndex() const;
-    bool linedUpByCenters() const { return m_second && m_secondCentred; }
+    // Lined up by centres, as shown: a fit, once shown, lines them up instead.
+    bool linedUpByCenters() const { return m_second && m_secondCentred && !m_fitShown; }
+    bool fitting() const { return m_fitWatcher != nullptr; }
+    bool fitted() const { return m_second && m_fitShown; }
+    double fitShift() const { return fitted() ? m_fit.distance : 0; }
+    double fitAngle() const { return fitted() ? m_fit.angle : 0; }
+    // The last fit found, shown or not; meaningful once one fitted.
+    const scan::Fit &fit() const { return m_fit; }
     int compareMode() const { return m_compare; }
     void setCompareMode(int mode);
     int overlayOpacity() const { return m_opacity; }
@@ -219,6 +238,12 @@ public:
     // Opens another series of the first's study as the second scan.
     Q_INVOKABLE void chooseSecondSeries(int index);
     Q_INVOKABLE void closeSecond();
+    // Fits the second to the first, or while that runs, stops it; once
+    // fitted, goes between the fit and where the files place it. A fit is
+    // only ever started from here, and is kept until either scan changes.
+    // One that can't be found leaves the second where the files place it
+    // and says why in `error`.
+    Q_INVOKABLE void toggleFit();
     // The next way of showing the pair; side by side is skipped in the grid.
     Q_INVOKABLE void cycleCompare();
 
@@ -271,6 +296,12 @@ private:
     void finishSecond();
     // Forgets the second scan, and any still being read or waiting to be.
     void dropSecond();
+    void finishFit();
+    // Stops a fit that is running and forgets any found, showing the second
+    // where the files place it. Says whether one was running.
+    bool dropFit();
+    // Shows the second as fitted, or where the files place it.
+    void showFit(bool shown);
     // What every plane shows has changed (the window, the volume, the scan):
     // the shown ones are drawn again, the others once they are shown.
     void invalidateAll();
@@ -309,11 +340,30 @@ private:
         LoadResult read;
         std::shared_ptr<const Volume> resampled;
         bool centred = false;
+        // Its first volume as read, which a fit moves.
+        std::shared_ptr<const Volume> first;
+    };
+    // A fit as the worker hands it over: what it found, and the second as
+    // read moved there on the first's grid when it fitted.
+    struct FitJob {
+        scan::Fit fit;
+        std::shared_ptr<const Volume> resampled;
     };
     std::shared_ptr<const Volume> m_second;
     QString m_secondName;
     QString m_secondSeriesId;
     bool m_secondCentred = false;
+    // The second's first volume as read, and the second on the first's grid
+    // where the files place it; m_second is that or the fitted one.
+    std::shared_ptr<const Volume> m_secondRead;
+    std::shared_ptr<const Volume> m_secondPlaced;
+    std::shared_ptr<const Volume> m_secondFitted;
+    scan::Fit m_fit;
+    bool m_fitShown = false;
+    // The fit running, and how to stop it. A fit that is replaced or dropped
+    // is told to stop, and what it finds is never used.
+    QFutureWatcher<FitJob> *m_fitWatcher = nullptr;
+    std::shared_ptr<std::atomic_bool> m_fitCancel;
     int m_compare = SideBySide;
     int m_opacity = 50;
     bool m_colored = true;

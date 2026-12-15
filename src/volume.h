@@ -95,6 +95,18 @@ struct Volume {
     }
 };
 
+// A rigid movement of a second scan away from where the files place it, as
+// when the patient moved between two scans: the point p of the first scan's
+// patient space, in millimeters along left, posterior and superior, is found
+// in the second at rotation * (p - centre) + centre + shift, where the second
+// is placed by its file (or by the centres, for scans that don't say where
+// they lie). The default moves nothing.
+struct Rigid {
+    double rotation[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    double centre[3] = {0, 0, 0};
+    double shift[3] = {0, 0, 0};
+};
+
 // One series of a DICOM study, for choosing between them.
 struct SeriesInfo {
     QString id;
@@ -179,8 +191,16 @@ double angle(const Volume &volume, int plane, QPointF a, QPointF vertex, QPointF
 // display range, and reported as outside by the probe. `covered`, when given,
 // is set to how many voxels of `fixed` fall inside `moving`: none when the
 // two lie apart.
+// `moved`, when given, moves the second from where the files place it, as a
+// fit found (register.h).
 std::shared_ptr<const Volume> resample(const Volume &moving, const Volume &fixed, int time = 0,
-                                       qsizetype *covered = nullptr);
+                                       qsizetype *covered = nullptr, const Rigid *moved = nullptr);
+// Where a voxel of `fixed` falls in the voxels of `moving`, as resample puts
+// one on the other, moved by `moved` when given: voxel v of fixed is at
+// map[b][0] * v.x + map[b][1] * v.y + map[b][2] * v.z + map[b][3] along
+// moving's axis b.
+using Affine = std::array<std::array<double, 4>, 3>;
+Affine placement(const Volume &moving, const Volume &fixed, const Rigid *moved = nullptr);
 // A slice of `base` as renderSlice draws it, with the same slice of `top`
 // (on the same grid, its first volume) drawn over it, `opacity` from 0 to 1
 // strong, through top's own window. In colour, top runs from black through

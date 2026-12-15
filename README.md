@@ -2,7 +2,7 @@
 
 ![Omari showing the three planes of a T1 head scan through a tumor, with the tumor's region measured beside normal white matter, a ruler across it and an angle](docs/screenshot.png)
 
-A viewer for MRI scans on [Omarchy](https://omarchy.org). It opens a scan and shows it in the axial, coronal and sagittal planes, one at a time or all three together, linked through one point. You walk through the slices, adjust brightness and contrast, zoom in, and read the value of any voxel. You measure distances, angles, and the values inside a region, and the measurements stay on the scan while you look around. A second scan of the same patient opens beside the first or over it, lined up through where each lies in the patient. `I` shows what the file says about the scan. Everything works from the keyboard. Omari never changes your scans: the only file it writes beside one is its measurements, and only when you press `Ctrl+S`.
+A viewer for MRI scans on [Omarchy](https://omarchy.org). It opens a scan and shows it in the axial, coronal and sagittal planes, one at a time or all three together, linked through one point. You walk through the slices, adjust brightness and contrast, zoom in, and read the value of any voxel. You measure distances, angles, and the values inside a region, and the measurements stay on the scan while you look around. A second scan of the same patient opens beside the first or over it, lined up through where each lies in the patient, and `F` fits it to the first by the pictures when the patient moved between the two. `I` shows what the file says about the scan. Everything works from the keyboard. Omari never changes your scans: the only file it writes beside one is its measurements, and only when you press `Ctrl+S`.
 
 Omari is for looking at scans, not for diagnosis.
 
@@ -16,7 +16,7 @@ Omari is for looking at scans, not for diagnosis.
 
 - **One plane, or all three.** `1`, `2` and `3` show the axial, coronal and sagittal planes, and `V` shows all three at once. In the three, a click or a drag moves a crosshair, and the other two planes cut through the point you picked. `X` hides the crosshair.
 - **Measurements that stay.** `M` draws a ruler in millimeters, `A` an angle, and `G` an ellipse that gives the mean, standard deviation, range, area and voxel count of what is inside it. Draw as many as you like, on any plane: each stays on its slice, and you can select it, drag its handles, or remove it. `Ctrl+S` saves them beside the scan, and they are there again the next time it opens; the window says when some aren't saved, and asks before closing or opening another scan would lose them. `Ctrl+C` copies them all as a table for a spreadsheet.
-- **Two scans compared.** `Shift+O` opens a second scan (a T2 or FLAIR beside a T1, after contrast beside before), and `Shift+S` takes another series of the same study. `D` shows them side by side, the second over the first, or either alone. The overlay is in color or gray, stronger or fainter, and each scan has its own brightness and contrast. The pointer reads both scans' values at once, and a region gives both scans' numbers.
+- **Two scans compared.** `Shift+O` opens a second scan (a T2 or FLAIR beside a T1, after contrast beside before), and `Shift+S` takes another series of the same study. `D` shows them side by side, the second over the first, or either alone. The overlay is in color or gray, stronger or fainter, and each scan has its own brightness and contrast. The pointer reads both scans' values at once, and a region gives both scans' numbers. `F` fits the second to the first when the patient moved between them.
 - **Scan details.** `I` shows what the file says about the patient, the study, the acquisition (sequence, TR, TE, flip angle, field strength and so on), the grid and the scanner.
 - **A slice as a picture.** `E` saves the slice as you see it, overlay included, as a PNG with square pixels.
 - **In your language.** Omari follows the Omarchy language and theme.
@@ -29,6 +29,8 @@ Omari is for looking at scans, not for diagnosis.
 Scans are turned to the patient using the orientation in the file, and shown in radiological convention: the patient's right is on the left of the screen, and the letters at the edges say which side is which.
 
 A second scan is put on the first one's grid through where both lie in the patient, oblique scans included, so a slice and a voxel are the same place in both. Scans that don't say where they lie are lined up by their centers, and the window says so, since the centers may not be the same place. Scans that don't overlap at all aren't compared.
+
+If the patient moved between the two scans, `F` fits the second to the first by the pictures: it finds the turn and shift (three of each) that lay it best on the first, judged by how well the values of one predict the values of the other (normalized mutual information), so a T2, a FLAIR or a functional run fits a T1. It starts from where the files place the second, takes a second or two, and never runs by itself. The corner then says the second was fitted and how far it moved, in millimeters and degrees, and regions measured in it are measured again where it now lies. `F` again shows it where the files place it, and back. When no fit is clearly better than that placement, when too little of the two overlaps, or when the best fit is at the edge of what it searches (50 mm and 30°), Omari says it couldn't fit them and leaves the second where it was.
 
 Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't read; Omari says so in the window.
 
@@ -80,6 +82,7 @@ Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't r
 | `,` `.` | Fainter or stronger overlay |
 | `Shift+H` | Overlay in color or in gray |
 | `Alt+B` `Alt+C` `Alt+R` | Brightness and contrast of the second scan (with `Shift` for darker and less) |
+| `F` | Fit the second scan to the first by the pictures, or place it by position |
 | `Shift+D` | Close the second scan |
 
 **Measure**
@@ -109,7 +112,7 @@ With a tool on, a click on a measurement's label or handle selects it, and dragg
 - Measurements are saved as geometry, in a file beside the scan: `head.nii.gz.omari.json` beside `head.nii.gz`, and for a DICOM series a `series-<hash>.omari.json` in its folder, one per series. Their numbers are worked out again from the scan each time it opens. A file that doesn't fit the scan (another grid, damaged, or from a newer Omari) isn't shown, and is only replaced when you say so. Nothing about the patient goes in it.
 - Regions are ellipses (or circles); there is no freehand outline.
 - A second scan that is a time series is compared by its first volume.
-- Scans are lined up through where their files say they lie, not registered: a patient who moved between two sessions stays moved.
+- Scans are lined up through where their files say they lie until `F` fits them. The fit is rigid: it moves the second as one piece, so it takes the head to have moved without changing shape. It doesn't follow a brain that changed (swelling, surgery, a growing tumor), the jaw and neck moving apart from the skull, or the stretching that functional and diffusion scans carry along one direction; there it finds the best compromise, which can still be millimeters off in places. On synthetic heads it lands within 1 mm (0.1 to 0.7 mm); look at the overlay to check it before reading anything into the pair.
 - The newest parts of the window (the three planes, the measurements, comparing, the details and the grouped shortcuts) are in English for now in the 49 other languages.
 
 ## From the terminal
@@ -124,10 +127,11 @@ omari export study/ slice.png --plane sagittal --slice 40
 omari export t1.nii.gz overlay.png --overlay flair.nii.gz --opacity 40
 omari stats scan.nii.gz --slice 98 --center 61,168 --radius 19,23
 omari measurements scan.nii.gz        # the measurements saved beside it, with their numbers
+omari register t1.nii.gz flair.nii.gz # fit the second to the first by the pictures
 omari skill install                   # teach your coding agents to use them
 ```
 
-`info` gives where the first voxel lies in the patient and what the file says about the scan, the same details as `I`. `export --overlay` draws a second scan over the slice in color, lined up as in the window. `stats` measures the voxels inside an ellipse on a slice, given in the slice's pixels. `measurements` lists what was saved with `Ctrl+S`, its numbers worked out from the scan, and `info` says how many there are. `omari <command> --help` lists every option.
+`info` gives where the first voxel lies in the patient and what the file says about the scan, the same details as `I`. `export --overlay` draws a second scan over the slice in color, lined up as in the window, and `--register` fits it first, as `F` does. `register` gives the fit: the shift in millimeters and the turn in degrees, as a matrix too, and how alike the two are before and after; it exits 1 when it can't fit them. `stats` measures the voxels inside an ellipse on a slice, given in the slice's pixels. `measurements` lists what was saved with `Ctrl+S`, its numbers worked out from the scan, and `info` says how many there are. `omari <command> --help` lists every option.
 
 ## Building
 

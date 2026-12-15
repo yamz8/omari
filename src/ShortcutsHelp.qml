@@ -62,6 +62,7 @@ Popup {
             { keys: ",  .", action: qsTr("Fainter or stronger overlay") },
             { keys: "Shift+H", action: qsTr("Overlay in color or in gray") },
             { keys: "Alt+B/C/R", action: qsTr("Brightness and contrast of the second scan") },
+            { keys: "F", action: qsTr("Fit the second scan by the pictures, or place it by position") },
             { keys: "Shift+D", action: qsTr("Close the second scan") }
         ] },
         { title: qsTr("Measure"), rows: [

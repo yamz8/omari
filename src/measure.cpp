@@ -163,7 +163,68 @@ double angle(const Volume &volume, int plane, QPointF a, QPointF vertex, QPointF
     return std::atan2(std::abs(cross), dot) * 180 / M_PI;
 }
 
-std::shared_ptr<const Volume> resample(const Volume &moving, const Volume &fixed, int time, qsizetype *covered) {
+Affine placement(const Volume &moving, const Volume &fixed, const Rigid *moved) {
+    // Fixed voxel v falls at map * v in the moving scan's voxels. Placed in
+    // the patient, that follows both grids' true directions, so two scans tilted differently
+    // still meet where they should. Without both positions, the centres
+    // meet and the grids are taken to run the same way.
+    const int fixedSize[3] = {fixed.nx, fixed.ny, fixed.nz};
+    const int movingSize[3] = {moving.nx, moving.ny, moving.nz};
+    const double fixedSpacing[3] = {fixed.sx, fixed.sy, fixed.sz};
+    const double movingSpacing[3] = {moving.sx, moving.sy, moving.sz};
+    Affine map{};
+    Matrix toMoving;
+    if (fixed.located && moving.located && invert(voxelSteps(moving), &toMoving)) {
+        const Matrix across = voxelSteps(fixed);
+        for (int b = 0; b < 3; ++b) {
+            for (int c = 0; c < 3; ++c)
+                map[b][3] += toMoving[b][c] * (fixed.origin[c] - moving.origin[c]);
+            for (int a = 0; a < 3; ++a)
+                for (int c = 0; c < 3; ++c)
+                    map[b][a] += toMoving[b][c] * across[c][a];
+        }
+    } else {
+        for (int a = 0; a < 3; ++a) {
+            map[a][a] = fixedSpacing[a] / movingSpacing[a];
+            map[a][3] = (movingSize[a] - 1) / 2.0 - (fixedSize[a] - 1) / 2.0 * map[a][a];
+        }
+    }
+    Matrix toFixed;
+    if (!moved || !invert(voxelSteps(fixed), &toFixed))
+        return map;
+    // Moved, a fixed voxel goes to the patient, is moved there, comes back
+    // to the fixed grid where the files would have it, and is placed as
+    // above: map * toFixed * (moved * (steps * v + origin) - origin).
+    const Matrix steps = voxelSteps(fixed);
+    Affine inPatient{};
+    for (int b = 0; b < 3; ++b) {
+        for (int a = 0; a < 3; ++a)
+            for (int c = 0; c < 3; ++c)
+                inPatient[b][a] += moved->rotation[b][c] * steps[c][a];
+        // Where voxel 0 goes: rotation * (origin - centre) + centre + shift.
+        inPatient[b][3] = moved->centre[b] + moved->shift[b];
+        for (int c = 0; c < 3; ++c)
+            inPatient[b][3] += moved->rotation[b][c] * (fixed.origin[c] - moved->centre[c]);
+    }
+    Affine back{};
+    for (int b = 0; b < 3; ++b)
+        for (int a = 0; a < 4; ++a) {
+            for (int c = 0; c < 3; ++c)
+                back[b][a] += toFixed[b][c] * (inPatient[c][a] - (a == 3 ? fixed.origin[c] : 0));
+        }
+    Affine out{};
+    for (int b = 0; b < 3; ++b)
+        for (int a = 0; a < 4; ++a) {
+            for (int c = 0; c < 3; ++c)
+                out[b][a] += map[b][c] * back[c][a];
+            if (a == 3)
+                out[b][a] += map[b][3];
+        }
+    return out;
+}
+
+std::shared_ptr<const Volume> resample(const Volume &moving, const Volume &fixed, int time, qsizetype *covered,
+                                       const Rigid *moved) {
     auto out = std::make_shared<Volume>();
     out->nx = fixed.nx;
     out->ny = fixed.ny;
@@ -182,35 +243,14 @@ std::shared_ptr<const Volume> resample(const Volume &moving, const Volume &fixed
     if (covered)
         *covered = 0;
 
-    // Fixed voxel (x, y, z) falls at start + x * step[0] + y * step[1] +
-    // z * step[2] in the moving scan's voxels. Placed in the patient, that
-    // follows both grids' true directions, so two scans tilted differently
-    // still meet where they should. Without both positions, the centres
-    // meet and the grids are taken to run the same way.
-    const int fixedSize[3] = {fixed.nx, fixed.ny, fixed.nz};
     const int movingSize[3] = {moving.nx, moving.ny, moving.nz};
-    const double fixedSpacing[3] = {fixed.sx, fixed.sy, fixed.sz};
-    const double movingSpacing[3] = {moving.sx, moving.sy, moving.sz};
+    const Affine map = placement(moving, fixed, moved);
     double start[3];
-    double step[3][3] = {};
-    Matrix toMoving;
-    if (fixed.located && moving.located && invert(voxelSteps(moving), &toMoving)) {
-        const Matrix across = voxelSteps(fixed);
-        for (int b = 0; b < 3; ++b) {
-            start[b] = 0;
-            for (int c = 0; c < 3; ++c)
-                start[b] += toMoving[b][c] * (fixed.origin[c] - moving.origin[c]);
-            for (int a = 0; a < 3; ++a) {
-                step[a][b] = 0;
-                for (int c = 0; c < 3; ++c)
-                    step[a][b] += toMoving[b][c] * across[c][a];
-            }
-        }
-    } else {
-        for (int a = 0; a < 3; ++a) {
-            step[a][a] = fixedSpacing[a] / movingSpacing[a];
-            start[a] = (movingSize[a] - 1) / 2.0 - (fixedSize[a] - 1) / 2.0 * step[a][a];
-        }
+    double step[3][3];
+    for (int b = 0; b < 3; ++b) {
+        start[b] = map[b][3];
+        for (int a = 0; a < 3; ++a)
+            step[a][b] = map[b][a];
     }
 
     out->voxels.resize(qsizetype(out->nx) * out->ny * out->nz);

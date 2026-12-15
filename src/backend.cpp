@@ -33,6 +33,12 @@ Backend::~Backend() {
         m_watcher->waitForFinished();
     if (m_secondWatcher)
         m_secondWatcher->waitForFinished();
+    // A fit has nothing to keep either, and stops within milliseconds when
+    // told, so quitting never waits on one for long.
+    if (m_fitWatcher) {
+        m_fitCancel->store(true);
+        m_fitWatcher->waitForFinished();
+    }
 }
 
 void Backend::chooseScan() {
@@ -192,6 +198,17 @@ void Backend::startSecond(const QString &path, const QString &seriesId) {
         const Volume &moving = *load.read.volume;
         qsizetype covered = 0;
         load.resampled = scan::resample(moving, *fixed, 0, &covered);
+        // Only the first volume of a time series is compared, so only it is
+        // kept for a fit to move, not the whole series.
+        if (moving.nt == 1) {
+            load.first = load.read.volume;
+        } else {
+            auto first = std::make_shared<Volume>(moving);
+            first->voxels.resize(qsizetype(moving.nx) * moving.ny * moving.nz);
+            first->voxels.squeeze();
+            first->nt = 1;
+            load.first = first;
+        }
         load.centred = !moving.located || !fixed->located;
         // Two scans of different parts of the body would show the second as
         // nothing at all, which says less than saying so.
@@ -212,7 +229,10 @@ void Backend::finishSecond() {
     if (load.resampled) {
         const bool fresh = !m_second;
         const Volume &read = *load.read.volume;
-        m_second = load.resampled;
+        // A fit of the second that is going is no fit of this one.
+        dropFit();
+        m_second = m_secondPlaced = load.resampled;
+        m_secondRead = load.first;
         m_secondName = read.description.isEmpty() ? QFileInfo(m_secondLoadingPath).fileName() : read.description;
         // Only a series of the first's own study is one of `series`.
         m_secondSeriesId = m_secondLoadingPath == m_path ? load.read.seriesId : QString();
@@ -255,10 +275,103 @@ void Backend::dropSecond() {
     }
     m_queuedSecond = QString();
     m_queuedSecondSeries.clear();
+    dropFit();
+    // Why a fit of it couldn't be found no longer matters.
+    if (m_error.startsWith("fit-")) {
+        m_error.clear();
+        m_errorDetail.clear();
+    }
     m_second.reset();
+    m_secondPlaced.reset();
+    m_secondRead.reset();
     m_secondName.clear();
     m_secondSeriesId.clear();
     m_secondCentred = false;
+}
+
+void Backend::toggleFit() {
+    if (!m_second || !m_volume || !m_secondRead)
+        return;
+    if (m_fitWatcher) {
+        dropFit();
+        emit statusChanged();
+        return;
+    }
+    if (m_secondFitted) {
+        showFit(!m_fitShown);
+        return;
+    }
+    // A fit that couldn't be found is said until it is asked for again.
+    if (m_error.startsWith("fit-")) {
+        m_error.clear();
+        m_errorDetail.clear();
+    }
+    m_fitCancel = std::make_shared<std::atomic_bool>(false);
+    m_fitWatcher = new QFutureWatcher<FitJob>(this);
+    connect(m_fitWatcher, &QFutureWatcherBase::finished, this, &Backend::finishFit);
+    // The worker holds both scans as they were asked about, so that they
+    // stay whole if either is replaced meanwhile; what it finds then is
+    // dropped unused.
+    m_fitWatcher->setFuture(QtConcurrent::run([moving = m_secondRead, fixed = m_volume, cancel = m_fitCancel] {
+        FitJob job;
+        job.fit = scan::fitRigid(*moving, *fixed, cancel.get());
+        if (job.fit.fitted() && !cancel->load())
+            job.resampled = scan::resample(*moving, *fixed, 0, nullptr, &job.fit.moved);
+        return job;
+    }));
+    emit statusChanged();
+}
+
+void Backend::finishFit() {
+    const FitJob job = m_fitWatcher->result();
+    m_fitWatcher->deleteLater();
+    m_fitWatcher = nullptr;
+    m_fitCancel.reset();
+    if (job.fit.failure == "cancelled") {
+        emit statusChanged();
+        return;
+    }
+    if (!job.fit.fitted() || !job.resampled) {
+        // The second stays where the files place it, and the window says
+        // why it wasn't moved.
+        m_error = "fit-" + job.fit.failure;
+        m_errorDetail.clear();
+        emit statusChanged();
+        return;
+    }
+    m_fit = job.fit;
+    m_secondFitted = job.resampled;
+    emit statusChanged();
+    showFit(true);
+}
+
+bool Backend::dropFit() {
+    const bool running = m_fitWatcher != nullptr;
+    if (running) {
+        m_fitCancel->store(true);
+        m_fitWatcher->disconnect(this);
+        connect(m_fitWatcher, &QFutureWatcherBase::finished, m_fitWatcher, &QObject::deleteLater);
+        m_fitWatcher = nullptr;
+        m_fitCancel.reset();
+    }
+    m_secondFitted.reset();
+    m_fit = scan::Fit();
+    if (m_fitShown && m_secondPlaced)
+        m_second = m_secondPlaced;
+    m_fitShown = false;
+    return running;
+}
+
+void Backend::showFit(bool shown) {
+    shown = shown && m_secondFitted;
+    if (shown == m_fitShown)
+        return;
+    m_fitShown = shown;
+    m_second = shown ? m_secondFitted : m_secondPlaced;
+    // Every region's numbers in the second follow it, through secondChanged.
+    invalidateAll();
+    emit secondChanged();
+    emit viewChanged();
 }
 
 void Backend::setCompareMode(int mode) {
