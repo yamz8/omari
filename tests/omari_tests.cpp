@@ -266,6 +266,105 @@ QByteArray dicom(const DicomOptions &o) {
         + frame + QByteArray::fromHex("feffdde000000000");
 }
 
+// One item of a sequence, of defined length.
+QByteArray item(const QByteArray &content) {
+    QByteArray bytes = QByteArray::fromHex("feff00e000000000");
+    put<quint32>(bytes, 4, content.size());
+    return bytes + content;
+}
+
+QByteArray doubleValue(double value) {
+    QByteArray bytes(8, '\0');
+    qToLittleEndian(value, bytes.data());
+    return bytes;
+}
+
+QByteArray longs(const QList<quint32> &values) {
+    QByteArray bytes(values.size() * 4, '\0');
+    for (int i = 0; i < values.size(); ++i)
+        put<quint32>(bytes, i * 4, values[i]);
+    return bytes;
+}
+
+// An enhanced multi-frame DICOM file: what each frame is, in its per-frame
+// functional groups, and what they share in the shared ones.
+struct EnhancedFrame {
+    QByteArray position;
+    // Empty to take the shared orientation.
+    QByteArray orientation;
+    double slope = 1, intercept = 0;
+    QList<quint32> dimensions;
+    QByteArray stack = "1";
+    QByteArray type = "ORIGINAL\\PRIMARY\\M\\NONE";
+    // Negative for none.
+    double echo = -1;
+    // Pixel i of the frame stores value + i.
+    quint16 value = 0;
+};
+
+struct EnhancedOptions {
+    QByteArray syntax = "1.2.840.10008.1.2.1";
+    QByteArray series = "1.2.3";
+    QByteArray description = "T2 phantom";
+    int instance = 1;
+    QByteArray orientation = "1\\0\\0\\0\\1\\0";
+    int columns = 4, rows = 3;
+    QList<EnhancedFrame> frames;
+    // A vendor's private copy of the frame's position inside its per-frame
+    // groups, which a reader must not take for the real one.
+    bool decoy = true;
+};
+
+QByteArray enhanced(const EnhancedOptions &o) {
+    const bool e = o.syntax != "1.2.840.10008.1.2";
+    auto el = [&](quint16 group, quint16 number, const char *vr, const QByteArray &value) {
+        return element(group, number, vr, value, e);
+    };
+    QByteArray bytes(128, '\0');
+    bytes += "DICM";
+    bytes += element(0x0002, 0x0010, "UI", o.syntax);
+    bytes += el(0x0008, 0x0016, "UI", "1.2.840.10008.5.1.4.1.1.4.1");
+    bytes += el(0x0008, 0x0060, "CS", "MR");
+    bytes += el(0x0008, 0x103E, "LO", o.description);
+    bytes += el(0x0020, 0x000E, "UI", o.series);
+    bytes += el(0x0020, 0x0011, "IS", "1");
+    bytes += el(0x0020, 0x0013, "IS", QByteArray::number(o.instance));
+    bytes += el(0x0028, 0x0002, "US", word(1));
+    bytes += el(0x0028, 0x0004, "CS", "MONOCHROME2");
+    bytes += el(0x0028, 0x0008, "IS", QByteArray::number(o.frames.size()));
+    bytes += el(0x0028, 0x0010, "US", word(o.rows));
+    bytes += el(0x0028, 0x0011, "US", word(o.columns));
+    bytes += el(0x0028, 0x0100, "US", word(16));
+    bytes += el(0x0028, 0x0103, "US", word(0));
+    const QByteArray shared = el(0x0018, 0x9112, "SQ", item(el(0x0018, 0x0080, "DS", "600") + el(0x0018, 0x1314, "DS", "90")))
+        + el(0x0020, 0x9116, "SQ", item(el(0x0020, 0x0037, "DS", o.orientation)))
+        + el(0x0028, 0x9110, "SQ", item(el(0x0018, 0x0050, "DS", "4") + el(0x0028, 0x0030, "DS", "0.5\\0.75")));
+    bytes += el(0x5200, 0x9229, "SQ", item(shared));
+    QByteArray perFrame;
+    for (const EnhancedFrame &f : o.frames) {
+        QByteArray groups;
+        if (f.echo >= 0)
+            groups += el(0x0018, 0x9114, "SQ", item(el(0x0018, 0x9082, "FD", doubleValue(f.echo))));
+        groups += el(0x0018, 0x9226, "SQ", item(el(0x0008, 0x9007, "CS", f.type)));
+        groups += el(0x0020, 0x9111, "SQ", item(el(0x0020, 0x9056, "SH", f.stack) + el(0x0020, 0x9157, "UL", longs(f.dimensions))));
+        groups += el(0x0020, 0x9113, "SQ", item(el(0x0020, 0x0032, "DS", f.position)));
+        if (!f.orientation.isEmpty())
+            groups += el(0x0020, 0x9116, "SQ", item(el(0x0020, 0x0037, "DS", f.orientation)));
+        groups += el(0x0028, 0x9145, "SQ", item(el(0x0028, 0x1052, "DS", QByteArray::number(f.intercept))
+                                                + el(0x0028, 0x1053, "DS", QByteArray::number(f.slope))));
+        if (o.decoy)
+            groups += el(0x2005, 0x140F, "SQ", item(el(0x0020, 0x0032, "DS", "99\\99\\99") + el(0x0028, 0x1053, "DS", "7")));
+        perFrame += item(groups);
+    }
+    bytes += el(0x5200, 0x9230, "SQ", perFrame);
+    QByteArray pixels;
+    for (const EnhancedFrame &f : o.frames) {
+        for (int i = 0; i < o.rows * o.columns; ++i)
+            pixels += word(quint16(f.value + i));
+    }
+    return bytes + el(0x7FE0, 0x0010, "OW", pixels);
+}
+
 // The ramp as a lossless JPEG (process 14, predicting from the left), 16 bits
 // a sample: every difference is written with a 5-bit code for its size.
 QByteArray losslessJpeg() {
@@ -998,6 +1097,216 @@ private slots:
         o.extra = {{0x0018, 0x0024, "SH", "*tfl3d1_16ns"}, {0x0018, 0x0020, "CS", "GR"}};
         QVERIFY(write(dir.path() + "/1.dcm", dicom(o)));
         QCOMPARE(detailMap(*loadScan(dir.path() + "/1.dcm").volume)["sequence"], QString("*tfl3d1_16ns"));
+    }
+
+    void enhancedFramesArePlacedByTheirFunctionalGroups_data() {
+        QTest::addColumn<QByteArray>("syntax");
+        QTest::newRow("explicit") << QByteArray("1.2.840.10008.1.2.1");
+        // Without value representations, sequences of a defined length show
+        // themselves only by their tags.
+        QTest::newRow("implicit") << QByteArray("1.2.840.10008.1.2");
+    }
+
+    void enhancedFramesArePlacedByTheirFunctionalGroups() {
+        QFETCH(QByteArray, syntax);
+        QTemporaryDir dir;
+        // An oblique slab: rows run to the left, columns to the back and a
+        // little down, slices 5 mm apart up and a little back. Three
+        // positions, two volumes, the frames stored in no order at all, each
+        // with a rescale of its own.
+        EnhancedOptions o;
+        o.syntax = syntax;
+        o.orientation = "1\\0\\0\\0\\0.8\\-0.6";
+        const double normal[3] = {0, 0.6, 0.8};
+        auto slope = [](int k, int t) { return 1 + k + 2 * t; };
+        auto intercept = [](int k, int t) { return -10.0 * k + 1000 * t; };
+        for (const auto &[k, t] : QList<std::pair<int, int>>{{2, 1}, {0, 0}, {1, 1}, {2, 0}, {0, 1}, {1, 0}}) {
+            EnhancedFrame f;
+            f.position = QByteArray::number(-20) + "\\" + QByteArray::number(30 + 5 * k * normal[1]) + "\\"
+                + QByteArray::number(-40 + 5 * k * normal[2]);
+            f.dimensions = {1, quint32(k + 1), quint32(t + 1)};
+            f.slope = slope(k, t);
+            f.intercept = intercept(k, t);
+            f.value = quint16(100 * t + 20 * k);
+            o.frames << f;
+        }
+        QVERIFY(write(dir.path() + "/enhanced.dcm", enhanced(o)));
+        const LoadResult result = loadScan(dir.path() + "/enhanced.dcm");
+        QVERIFY2(result.volume, qPrintable(result.error + " " + result.detail));
+        const Volume &v = *result.volume;
+        QCOMPARE(QList<int>({v.nx, v.ny, v.nz, v.nt}), QList<int>({4, 3, 3, 2}));
+        QCOMPARE(v.sx, 0.75);
+        QCOMPARE(v.sy, 0.5);
+        QVERIFY(std::abs(v.sz - 5) < 1e-9);
+        QVERIFY(v.oriented && v.located);
+        QCOMPARE(result.series.size(), 1);
+        QCOMPARE(result.series[0].images, 6);
+        // Each voxel is its frame's stored value through its frame's rescale.
+        for (int t = 0; t < 2; ++t) {
+            for (int k = 0; k < 3; ++k) {
+                for (int i : {0, 5, 11}) {
+                    const double stored = 100 * t + 20 * k + i;
+                    QCOMPARE(v.at(i % 4, i / 4, k, t), float(stored * slope(k, t) + intercept(k, t)));
+                }
+            }
+        }
+        // The corners lie where the frames' positions and orientation put
+        // them, not where the vendor's private copy says.
+        const std::array<double, 3> start = scan::toPatient(v, 0, 0, 0);
+        QCOMPARE(QList<double>(start.begin(), start.end()), QList<double>({-20, 30, -40}));
+        const std::array<double, 3> far = scan::toPatient(v, 3, 2, 2);
+        const double expected[3] = {-20 + 3 * 0.75, 30 + 2 * 0.5 * 0.8 + 10 * normal[1], -40 - 2 * 0.5 * 0.6 + 10 * normal[2]};
+        for (int a = 0; a < 3; ++a)
+            QVERIFY2(std::abs(far[a] - expected[a]) < 1e-6, qPrintable(QString("axis %1: %2").arg(a).arg(far[a])));
+        QVERIFY(std::abs(v.axes[1][1] - 0.8) < 1e-9 && std::abs(v.axes[1][2] + 0.6) < 1e-9);
+        // The shared groups give the acquisition's details.
+        const QMap<QString, QString> details = detailMap(v);
+        QCOMPARE(details["tr"], QString("600"));
+        QCOMPARE(details["flip-angle"], QString("90"));
+        QCOMPARE(details["slice-thickness"], QString("4"));
+    }
+
+    void anEnhancedFileOfSeveralKindsIsSeveralSeries() {
+        QTemporaryDir dir;
+        // Magnitude and phase of two slices, each kind with its own rescale.
+        EnhancedOptions o;
+        for (const QByteArray &kind : {QByteArray("M"), QByteArray("P")}) {
+            for (int k = 0; k < 2; ++k) {
+                EnhancedFrame f;
+                f.position = "0\\0\\" + QByteArray::number(3 * k);
+                f.type = "ORIGINAL\\PRIMARY\\T1\\" + kind;
+                f.dimensions = {1, quint32(k + 1), kind == "M" ? 0u : 3u};
+                f.value = quint16(10 * k);
+                f.slope = kind == "M" ? 2 : 1.5;
+                f.intercept = kind == "M" ? 0 : -3000;
+                f.echo = 4.6;
+                o.frames << f;
+            }
+        }
+        QVERIFY(write(dir.path() + "/t1.dcm", enhanced(o)));
+        LoadResult result = loadScan(dir.path() + "/t1.dcm");
+        QVERIFY2(result.volume, qPrintable(result.error + " " + result.detail));
+        QCOMPARE(result.series.size(), 2);
+        QCOMPARE(result.series[0].id, QString("1.2.3"));
+        QCOMPARE(result.series[0].description, QString("T2 phantom (M)"));
+        QCOMPARE(result.series[0].images, 2);
+        QCOMPARE(result.series[1].id, QString("1.2.3#2"));
+        QCOMPARE(result.series[1].description, QString("T2 phantom (P)"));
+        QCOMPARE(result.seriesId, QString("1.2.3"));
+        QCOMPARE(QList<int>({result.volume->nz, result.volume->nt}), QList<int>({2, 1}));
+        QCOMPARE(result.volume->at(1, 0, 1), 22.0f);
+        QCOMPARE(detailMap(*result.volume)["te"], QString("4.6"));
+
+        result = loadScan(dir.path() + "/t1.dcm", "1.2.3#2");
+        QVERIFY2(result.volume, qPrintable(result.error));
+        QCOMPARE(result.seriesId, QString("1.2.3#2"));
+        QCOMPARE(result.volume->description, QString("T2 phantom (P)"));
+        QCOMPARE(QList<int>({result.volume->nz, result.volume->nt}), QList<int>({2, 1}));
+        QCOMPARE(result.volume->at(1, 0, 1), float(11 * 1.5 - 3000));
+    }
+
+    void enhancedFilesOfOneSeriesAreItsVolumes() {
+        QTemporaryDir dir;
+        // Two echoes, a file each, named in the opposite order to their
+        // instance numbers: two volumes of two slices.
+        for (int echo = 0; echo < 2; ++echo) {
+            EnhancedOptions o;
+            o.instance = echo + 1;
+            for (int k : {1, 0}) {
+                EnhancedFrame f;
+                f.position = "0\\0\\" + QByteArray::number(4 * k);
+                f.dimensions = {1, quint32(k + 1), 1};
+                f.echo = echo == 0 ? 10 : 12.46;
+                f.value = quint16(100 * echo + k);
+                o.frames << f;
+            }
+            QVERIFY(write(dir.path() + QString("/%1.dcm").arg(2 - echo), enhanced(o)));
+        }
+        const LoadResult result = loadScan(dir.path());
+        QVERIFY2(result.volume, qPrintable(result.error + " " + result.detail));
+        const Volume &v = *result.volume;
+        QCOMPARE(QList<int>({v.nx, v.ny, v.nz, v.nt}), QList<int>({4, 3, 2, 2}));
+        QCOMPARE(result.series.size(), 1);
+        QCOMPARE(result.series[0].images, 4);
+        QCOMPARE(v.at(0, 0, 0, 0), 0.0f);
+        QCOMPARE(v.at(0, 0, 1, 0), 1.0f);
+        QCOMPARE(v.at(0, 0, 0, 1), 100.0f);
+        QCOMPARE(v.at(1, 0, 1, 1), 102.0f);
+        // Each volume's echo time, in their order.
+        QCOMPARE(detailMap(v)["te"], QString("10 / 12.46"));
+
+        // A file named from the current folder is read once, not twice.
+        const QString current = QDir::currentPath();
+        QDir::setCurrent(dir.path());
+        const LoadResult relative = loadScan("1.dcm");
+        QDir::setCurrent(current);
+        QVERIFY2(relative.volume, qPrintable(relative.error + " " + relative.detail));
+        QCOMPARE(relative.volume->nt, 2);
+        QCOMPARE(relative.series[0].images, 4);
+    }
+
+    void anOlderMultiFrameFileRunsAlongItsNormal() {
+        QTemporaryDir dir;
+        // One position for the file and frames 2.5 mm apart, as files
+        // written before functional groups do.
+        DicomOptions o;
+        o.position = "1\\2\\3";
+        o.extra = {{0x0018, 0x0088, "DS", "2.5"}, {0x0028, 0x0008, "IS", "3"}};
+        QByteArray bytes = dicom(o);
+        // The flat frame of the helper, twice more.
+        const qsizetype pixels = bytes.size() - 4 * 3 * 2;
+        put<quint32>(bytes, pixels - 4, 4 * 3 * 2 * 3);
+        for (quint16 value : {1, 2}) {
+            for (int i = 0; i < 12; ++i)
+                bytes += word(value);
+        }
+        QVERIFY(write(dir.path() + "/frames.dcm", bytes));
+        const LoadResult result = loadScan(dir.path() + "/frames.dcm");
+        QVERIFY2(result.volume, qPrintable(result.error + " " + result.detail));
+        const Volume &v = *result.volume;
+        QCOMPARE(QList<int>({v.nx, v.ny, v.nz, v.nt}), QList<int>({4, 3, 3, 1}));
+        QCOMPARE(v.sz, 2.5);
+        QCOMPARE(QList<double>({v.origin[0], v.origin[1], v.origin[2]}), QList<double>({1, 2, 3}));
+        QCOMPARE(v.at(0, 0, 0), 10.0f);
+        QCOMPARE(v.at(0, 0, 2), 14.0f);
+    }
+
+    void aSeriesWithoutOneGridSaysWhy() {
+        QTemporaryDir dir;
+        auto frame = [](const QByteArray &position, const QByteArray &orientation = {}) {
+            EnhancedFrame f;
+            f.position = position;
+            f.orientation = orientation;
+            return f;
+        };
+        auto load = [&](const QList<EnhancedFrame> &frames) {
+            EnhancedOptions o;
+            o.frames = frames;
+            write(dir.path() + "/scan.dcm", enhanced(o));
+            return loadScan(dir.path() + "/scan.dcm");
+        };
+        // A localizer: slices turned three ways.
+        LoadResult result = load({frame("0\\0\\0"), frame("0\\0\\0", "0\\1\\0\\0\\0\\-1"), frame("0\\0\\0", "1\\0\\0\\0\\0\\-1")});
+        QVERIFY(!result.volume);
+        QCOMPARE(result.error, QString("unsupported"));
+        QCOMPARE(result.detail, QString("mixed-orientation DICOM"));
+        // Two images at one position and one at the other.
+        result = load({frame("0\\0\\0"), frame("0\\0\\0"), frame("0\\0\\4")});
+        QCOMPARE(result.error, QString("unsupported"));
+        QCOMPARE(result.detail, QString("uneven multi-volume DICOM"));
+        // A slice missing from the middle.
+        result = load({frame("0\\0\\0"), frame("0\\0\\4"), frame("0\\0\\12")});
+        QCOMPARE(result.error, QString("unsupported"));
+        QCOMPARE(result.detail, QString("unevenly spaced DICOM"));
+        // The same holds for a series of separate files.
+        QTemporaryDir files;
+        DicomOptions o;
+        o.position = "0\\0\\0";
+        QVERIFY(write(files.path() + "/1.dcm", dicom(o)));
+        o.position = "0\\0\\5";
+        o.orientation = "0\\1\\0\\0\\0\\-1";
+        QVERIFY(write(files.path() + "/2.dcm", dicom(o)));
+        QCOMPARE(loadScan(files.path()).detail, QString("mixed-orientation DICOM"));
     }
 
     void niftiDetailsAreReadable() {
