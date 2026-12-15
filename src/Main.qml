@@ -33,6 +33,12 @@ ApplicationWindow {
     property string notice: ""
     // Whether the three planes draw the crosshair through the shared point.
     property bool crosshair: true
+    // Set once the user has answered for the measurements, so that the
+    // window closes without asking again.
+    property bool leaving: false
+    // Why the measurements saved beside the scan couldn't be read, if they
+    // couldn't.
+    readonly property string fileProblem: win.fileProblemText(backend.measurements.problem, backend.measurements.skipped, translator.language)
     // The pane the keys act on: the single one, or the active plane's in the
     // grid.
     readonly property PlanePane activePane: backend.layout === 1 && panes.count === 3 ? panes.itemAt(backend.plane) as PlanePane : single
@@ -135,6 +141,53 @@ ApplicationWindow {
                                          .map(m => Object.assign(win.plate(m, scan), m))
     }
 
+    // Does what would replace or drop the measurements once they are saved,
+    // or the user has said to go ahead without; asks first only when some
+    // aren't saved.
+    function whenSaved(action) {
+        if (!backend.measurements.unsaved) {
+            action()
+            return
+        }
+        unsavedQuestion.action = action
+        unsavedQuestion.open()
+    }
+    // Saves the measurements beside the scan, and then does `then`, if
+    // given, unless saving failed. A file that couldn't be read is only
+    // replaced once the user says so.
+    function saveMeasurements(then) {
+        if (backend.measurements.guarded) {
+            replaceQuestion.action = then
+            replaceQuestion.open()
+            return
+        }
+        win.afterSave(backend.measurements.save(false), then)
+    }
+    function afterSave(outcome, then) {
+        const name = backend.measurements.file.substring(backend.measurements.file.lastIndexOf("/") + 1)
+        const saved = backend.measurements.count - (backend.measurements.unfinished >= 0 ? 1 : 0)
+        if (outcome === "saved")
+            win.tell(qsTr("Saved %Ln measurements in %1", "", saved).arg(name))
+        else if (outcome === "removed")
+            win.tell(qsTr("Removed the saved measurements"))
+        else if (outcome === "nothing")
+            win.tell(qsTr("No measurements to save"))
+        // A save that failed says why, and nothing goes ahead.
+        if (outcome !== "failed" && outcome !== "guarded" && then)
+            then()
+    }
+    function fileProblemText(code, skipped, language) {
+        switch (code) {
+        case "": return ""
+        case "unreadable": return qsTr("The saved measurements can't be read.")
+        case "too-large": return qsTr("The saved measurements file is too large to read.")
+        case "version": return qsTr("The saved measurements are from a newer Omari.")
+        case "grid": return qsTr("The saved measurements are of a scan with another grid.")
+        case "partial": return qsTr("%Ln saved measurements don't fit this scan and aren't shown.", "", skipped)
+        default: return qsTr("The saved measurements file is damaged.")
+        }
+    }
+
     // Says something for a few seconds, in the place a save is announced.
     function tell(text) {
         win.notice = text
@@ -164,6 +217,7 @@ ApplicationWindow {
         case "empty-folder": return qsTr("No DICOM images were found in %1.").arg(detail)
         case "ffmpeg": return qsTr("Reading %1 images needs ffmpeg, which isn't installed.").arg(detail)
         case "save": return qsTr("Couldn't save %1.").arg(detail)
+        case "save-measurements": return qsTr("Couldn't save the measurements in %1. They are still here.").arg(detail)
         case "apart": return qsTr("These scans don't overlap: the second lies wholly outside the first.")
         case "picker": return detail
         default: return qsTr("That isn't a NIfTI or DICOM scan.")
@@ -189,6 +243,28 @@ ApplicationWindow {
             win.probed = ({})
         }
     }
+    // What was saved beside the scan is said as it opens.
+    Connections {
+        target: backend.measurements
+        function onOpened(count, problem, skipped) {
+            if (problem !== "")
+                win.tell(win.fileProblemText(problem, skipped, translator.language))
+            else if (count > 0)
+                win.tell(qsTr("Showing %Ln saved measurements", "", count))
+        }
+    }
+
+    // Closing the window, by Q or by the desktop, asks first when there are
+    // measurements that aren't saved.
+    onClosing: close => {
+        if (win.leaving || !backend.measurements.unsaved)
+            return
+        close.accepted = false
+        win.whenSaved(() => {
+            win.leaving = true
+            win.close()
+        })
+    }
 
     Timer { id: noticeTimer; interval: 4000; onTriggered: win.notice = "" }
 
@@ -205,8 +281,9 @@ ApplicationWindow {
     readonly property bool viewing: backend.loaded
 
     Shortcut { sequence: "?"; onActivated: help.open() }
-    Shortcut { sequence: "Q"; onActivated: Qt.quit() }
-    Shortcut { sequence: "O"; onActivated: backend.chooseScan() }
+    Shortcut { sequence: "Q"; onActivated: win.close() }
+    Shortcut { sequence: "O"; onActivated: win.whenSaved(() => backend.chooseScan()) }
+    Shortcut { sequence: "Ctrl+S"; enabled: win.viewing; onActivated: win.saveMeasurements(null) }
     Shortcut {
         sequence: "Space"
         onActivated: backend.loaded ? win.playing = !win.playing : backend.chooseScan()
@@ -312,7 +389,12 @@ ApplicationWindow {
 
                 DropArea {
                     anchors.fill: parent
-                    onDropped: drop => { if (drop.hasUrls) backend.open(drop.urls[0]) }
+                    onDropped: drop => {
+                        if (!drop.hasUrls)
+                            return
+                        const url = drop.urls[0]
+                        win.whenSaved(() => backend.open(url))
+                    }
                 }
 
                 // The active plane alone, or the three planes in a grid,
@@ -450,6 +532,8 @@ ApplicationWindow {
                                 unfinished: backend.measurements.unfinished >= 0
                                 measured: win.measuredLine
                                 selection: win.selectionLines
+                                unsaved: backend.measurements.unsaved
+                                fileProblem: win.fileProblem
                             }
                         }
                     }
@@ -542,6 +626,8 @@ ApplicationWindow {
                                         unfinished: backend.measurements.unfinished >= 0
                                         measured: win.measuredLine
                                         selection: win.selectionLines
+                                        unsaved: backend.measurements.unsaved
+                                        fileProblem: win.fileProblem
                                     }
                                     Item { Layout.fillHeight: true }
                                     Label {
@@ -707,10 +793,12 @@ ApplicationWindow {
         property bool forSecond: false
         readonly property int chosen: forSecond ? backend.secondSeriesIndex : backend.seriesIndex
         function choose(index) {
+            // Another series of the first replaces its measurements; a
+            // second scan to compare with leaves them.
             if (seriesList.forSecond)
                 backend.chooseSecondSeries(index)
-            else
-                backend.chooseSeries(index)
+            else if (index !== backend.seriesIndex)
+                win.whenSaved(() => backend.chooseSeries(index))
             seriesList.close()
         }
         anchors.centerIn: Overlay.overlay
@@ -798,4 +886,29 @@ ApplicationWindow {
         }
     }
     ScanDetails { id: details }
+
+    QuestionPopup {
+        id: unsavedQuestion
+        objectName: "unsavedQuestion"
+        heading: qsTr("Save the measurements?")
+        body: qsTr("Some measurements on this scan aren't saved, and are lost if you go on without saving them.")
+        acceptText: qsTr("Save")
+        otherText: qsTr("Don't save")
+        onAnswered: (which, then) => {
+            if (which === 1)
+                win.saveMeasurements(then)
+            else if (then)
+                then()
+        }
+    }
+    QuestionPopup {
+        id: replaceQuestion
+        objectName: "replaceQuestion"
+        heading: qsTr("Replace the saved measurements?")
+        body: qsTr("%1 Saving replaces %2 with the measurements shown now.")
+              .arg(win.fileProblem)
+              .arg(backend.measurements.file.substring(backend.measurements.file.lastIndexOf("/") + 1))
+        acceptText: qsTr("Replace")
+        onAnswered: (which, then) => win.afterSave(backend.measurements.save(true), then)
+    }
 }

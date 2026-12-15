@@ -115,6 +115,10 @@ struct LoadResult {
     // was. Empty for a NIfTI file.
     QList<SeriesInfo> series;
     QString seriesId;
+    // The folder the open series' files are in, the first by name when
+    // they are spread over several; its measurements are kept there. Empty
+    // for a NIfTI file.
+    QString seriesFolder;
 };
 
 // Reads a NIfTI file (.nii, .nii.gz), a DICOM file together with the rest of

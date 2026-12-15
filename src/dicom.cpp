@@ -6,6 +6,7 @@
 #include "volume.h"
 
 #include "losslessjpeg.h"
+#include "sidecar.h"
 
 #include <QDir>
 #include <QDirIterator>
@@ -735,8 +736,10 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
         // levels down, so look through all of it, within reason.
         QDirIterator files(path, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
         for (int seen = 0; files.hasNext() && seen < 50000; ++seen) {
+            // The measurements Omari keeps beside a series are not part of it.
+            const QString file = files.next();
             Slice slice;
-            if (readHeader(files.next(), &slice, true))
+            if (!sidecar::isSidecar(file) && readHeader(file, &slice, true))
                 found << slice;
         }
         if (found.isEmpty())
@@ -746,7 +749,7 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
             return failure("unknown", QFileInfo(path).fileName());
         for (const QFileInfo &info : QDir(QFileInfo(path).absolutePath()).entryInfoList(QDir::Files | QDir::Readable)) {
             Slice slice;
-            if (readHeader(info.absoluteFilePath(), &slice, true))
+            if (!sidecar::isSidecar(info.fileName()) && readHeader(info.absoluteFilePath(), &slice, true))
                 found << slice;
         }
         // A file without the preamble isn't picked up by the scan above.
@@ -823,6 +826,10 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
     }
     if (chosen.frames > 1)
         slices = {chosen};
+    QString firstPath = slices.isEmpty() ? chosen.path : slices.first().path;
+    for (const Slice &slice : slices)
+        firstPath = std::min(firstPath, slice.path);
+    result.seriesFolder = QFileInfo(firstPath).absolutePath();
 
     // Slices are ordered by where they sit along the normal of the image
     // plane, which holds whatever order the files are named or numbered in.

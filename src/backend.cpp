@@ -99,6 +99,7 @@ void Backend::finishLoading() {
         m_fileName = QFileInfo(m_path).fileName();
         m_series = result.series;
         m_seriesId = result.seriesId;
+        m_seriesFolder = result.seriesFolder;
         m_time = 0;
         m_plane = 0;
         m_slice[0] = m_volume->nz / 2;

@@ -5,7 +5,7 @@ description: Inspect MRI scans (NIfTI .nii/.nii.gz, DICOM series) from the comma
 
 # Omari
 
-Omari is an MRI viewer. Its commands need no display, exit 0 or 1 with the reason on stderr, and take `--json`. They only read the scan.
+Omari is an MRI viewer. Its commands need no display, exit 0 or 1 with the reason on stderr, and take `--json`. They only read: the scan, and the measurements the viewer saved beside it.
 
 A scan is a NIfTI file (`.nii`, `.nii.gz`), any DICOM file of a series (the rest is gathered from its folder), or a folder holding DICOM series (searched through its subfolders).
 
@@ -50,6 +50,15 @@ omari stats scan.nii.gz --plane coronal --slice 128 --center 80,60 --radius 12,8
 ```
 
 `--center` and `--radius` are required; `--slice` defaults to the middle, `--series` picks a DICOM series. Gives `count`, `mean`, `sd`, `min` and `max` of the voxels whose centres lie inside the ellipse, and its `area_mm2`. `--center` is column,row and `--radius` is across,down (one number for both), in the slice's pixels as `export` lays it out before squaring them: one pixel per voxel, column 0 on the left, row 0 at the top, the head at the top of a coronal or sagittal slice. `--slice` and `--volume` count from 1.
+
+## Measurements saved in the viewer
+
+```sh
+omari measurements scan.nii.gz --json
+omari measurements study/ --series 1.2.840... --json
+```
+
+The viewer saves its rulers, angles and regions (on `Ctrl+S` only) in a file beside the scan: `<scan>.omari.json` for NIfTI, `series-<hash>.omari.json` in the series' folder for DICOM. `measurements` gives `file`, `exists`, and `measurements`, each with `kind` (`ruler`, `angle`, `region`), `plane`, `slice` (from 1) and `points` (`[column, row]` in the slice's pixels, as `stats` takes them: a ruler's two ends, an angle's end, vertex and end, a region's opposite corners), and its numbers worked out from the scan: `length_mm`, `degrees`, or a region's `count`, `mean`, `sd`, `min`, `max` and `area_mm2` in the first volume. `skipped` counts measurements in the file that don't fit the scan, which are left out. A damaged file, one from a newer omari, or one of a scan with another grid fails. `info --json` has `measurements` with the `file`, its `count`, and `error` (null, or `json`, `grid`, `version`, `too-large`, `unreadable`, `partial`).
 
 ## Limits
 

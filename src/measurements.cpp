@@ -49,8 +49,8 @@ QString cell(double value) {
 
 Measurements::Measurements(Backend *backend) : QObject(backend), m_backend(backend) {
     // A measurement is of the scan it was drawn on, so another scan or series
-    // starts without any.
-    connect(backend, &Backend::scanChanged, this, &Measurements::clear);
+    // starts with those saved beside it, or without any.
+    connect(backend, &Backend::scanChanged, this, &Measurements::reload);
     // A region shows what the volume on screen holds, so it follows [ and ].
     connect(backend, &Backend::viewChanged, this, [this] {
         dropStrayAngle();

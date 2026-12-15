@@ -285,6 +285,8 @@ private:
     QString m_path;
     QList<SeriesInfo> m_series;
     QString m_seriesId;
+    // The folder of the open DICOM series, which its measurements are kept in.
+    QString m_seriesFolder;
     int m_time = 0;
     bool m_loading = false;
     QString m_error;

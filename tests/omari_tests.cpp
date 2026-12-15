@@ -14,6 +14,7 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "sidecar.h"
 #include "filepicker.h"
 #include "sliceitem.h"
 #include "volume.h"
@@ -3908,6 +3909,590 @@ private slots:
         QCOMPARE(view->property("contentY").toDouble(), 0.0);
         close();
 
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void savedMeasurementsAreReadWithCare() {
+        const sidecar::Grid g{8, 6, 4, 1, 2, 3};
+        QList<sidecar::Entry> list{{0, 0, 1, {QPointF(0.5, 0.5), QPointF(3.5, 2.5)}},
+                                   {1, 2, 3, {QPointF(1, 1), QPointF(2, 2), QPointF(3, 1)}},
+                                   {2, 1, 0, {QPointF(0.1 + 0.2, 1.0 / 3), QPointF(7.9, 3.25)}}};
+        const QByteArray bytes = sidecar::format(list, g);
+        sidecar::Read read = sidecar::parse(bytes, g);
+        QCOMPARE(read.error, QString());
+        // Every point comes back exactly, so what was saved compares equal.
+        QCOMPARE(read.entries, list);
+        const QJsonObject object = QJsonDocument::fromJson(bytes).object();
+        QCOMPARE(object.keys(), QStringList({"grid", "measurements", "omari", "version"}));
+        QCOMPARE(object["version"].toInt(), 1);
+        QCOMPARE(object["measurements"].toArray()[0].toObject().keys(), QStringList({"kind", "plane", "points", "slice"}));
+        QCOMPARE(object["measurements"].toArray()[0].toObject()["slice"].toInt(), 2);
+
+        // Of another grid, damaged, or of a later version: nothing is read.
+        QCOMPARE(sidecar::parse(bytes, {8, 6, 5, 1, 2, 3}).error, QString("grid"));
+        QCOMPARE(sidecar::parse(bytes, {8, 6, 4, 1, 2, 3.1}).error, QString("grid"));
+        QCOMPARE(sidecar::parse(bytes, {8, 6, 4, 1, 2, 3.0000001}).error, QString());
+        QCOMPARE(sidecar::parse(bytes.left(bytes.size() / 2), g).error, QString("json"));
+        QCOMPARE(sidecar::parse("[]", g).error, QString("json"));
+        QCOMPARE(sidecar::parse("{\"omari\":\"measurements\",\"version\":1}", g).error, QString("json"));
+        QJsonObject edited = object;
+        edited["version"] = 2;
+        QCOMPARE(sidecar::parse(QJsonDocument(edited).toJson(), g).error, QString("version"));
+        edited["version"] = "1";
+        QCOMPARE(sidecar::parse(QJsonDocument(edited).toJson(), g).error, QString("json"));
+        edited = object;
+        edited["grid"] = QJsonObject{{"size", QJsonArray{8, 6, 4}}, {"voxel_mm", QJsonArray{1, 2, -3}}};
+        QCOMPARE(sidecar::parse(QJsonDocument(edited).toJson(), g).error, QString("json"));
+        QCOMPARE(sidecar::parse(QByteArray(sidecar::maxBytes + 1, ' '), g).error, QString("too-large"));
+        edited = object;
+        QJsonArray many;
+        for (int i = 0; i <= sidecar::maxMeasurements; ++i)
+            many << object["measurements"].toArray()[0];
+        edited["measurements"] = many;
+        QCOMPARE(sidecar::parse(QJsonDocument(edited).toJson(), g).error, QString("too-large"));
+
+        // A measurement that doesn't fit the scan is left out, and said to be.
+        auto with = [&](const QJsonObject &bad) {
+            QJsonObject file = object;
+            QJsonArray measurements = object["measurements"].toArray();
+            measurements.insert(1, bad);
+            file["measurements"] = measurements;
+            return sidecar::parse(QJsonDocument(file).toJson(), g);
+        };
+        const QJsonArray two{QJsonArray{1, 1}, QJsonArray{2, 2}};
+        const QList<QJsonObject> misfits{
+            {{"kind", "freehand"}, {"plane", "axial"}, {"slice", 1}, {"points", two}},
+            {{"kind", "ruler"}, {"plane", "oblique"}, {"slice", 1}, {"points", two}},
+            {{"kind", "ruler"}, {"plane", "axial"}, {"slice", 0}, {"points", two}},
+            {{"kind", "ruler"}, {"plane", "axial"}, {"slice", 5}, {"points", two}},
+            {{"kind", "ruler"}, {"plane", "sagittal"}, {"slice", 9}, {"points", two}},
+            {{"kind", "ruler"}, {"plane", "axial"}, {"slice", 1.5}, {"points", two}},
+            {{"kind", "ruler"}, {"plane", "axial"}, {"slice", "1"}, {"points", two}},
+            {{"kind", "angle"}, {"plane", "axial"}, {"slice", 1}, {"points", two}},
+            {{"kind", "ruler"}, {"plane", "axial"}, {"slice", 1}, {"points", QJsonArray{QJsonArray{1, 1}, QJsonArray{"nan", 2}}}},
+            {{"kind", "ruler"}, {"plane", "axial"}, {"slice", 1}, {"points", QJsonArray{QJsonArray{1, 1}, QJsonArray{1e300, 2}}}},
+            {{"kind", "ruler"}, {"plane", "axial"}, {"slice", 1}, {"points", QJsonArray{QJsonArray{-8.5, 1}, QJsonArray{2, 2}}}},
+            {{"kind", "ruler"}, {"plane", "coronal"}, {"slice", 1}, {"points", QJsonArray{QJsonArray{1, 1}, QJsonArray{2, 8.5}}}},
+            {{"kind", "ruler"}, {"plane", "axial"}, {"slice", 1}, {"points", QJsonArray{QJsonArray{1, 1, 1}, QJsonArray{2, 2}}}},
+        };
+        for (const QJsonObject &bad : misfits) {
+            read = with(bad);
+            QVERIFY2(read.error == "partial", QJsonDocument(bad).toJson(QJsonDocument::Compact).constData());
+            QCOMPARE(read.skipped, 1);
+            QCOMPARE(read.entries, list);
+        }
+        // As far off the slice as a drag can go is kept.
+        read = with({{"kind", "ruler"}, {"plane", "axial"}, {"slice", 4}, {"points", QJsonArray{QJsonArray{-8, -6}, QJsonArray{16, 12}}}});
+        QCOMPARE(read.error, QString());
+        QCOMPARE(read.entries.size(), 4);
+
+        // Where they are kept: beside a NIfTI file, and for DICOM, a file per
+        // series in its folder, named without the series id.
+        QCOMPARE(sidecar::pathFor("/scans/head.nii.gz", {}, {}), QString("/scans/head.nii.gz.omari.json"));
+        const QString first = sidecar::pathFor("/scans/study", "/scans/study/MR1", "1.2.840.1");
+        const QString second = sidecar::pathFor("/scans/study", "/scans/study/MR1", "1.2.840.2");
+        QVERIFY(first != second);
+        QVERIFY(first.startsWith("/scans/study/MR1/series-"));
+        QVERIFY(!first.contains("1.2.840"));
+        QVERIFY(sidecar::isSidecar(first) && sidecar::isSidecar("/a/head.nii.omari.json"));
+        QVERIFY(!sidecar::isSidecar("/a/head.nii") && !sidecar::isSidecar("/a/IM0001"));
+
+        QTemporaryDir dir;
+        read = sidecar::read(dir.path() + "/none.omari.json", g);
+        QVERIFY(!read.exists);
+        QCOMPARE(read.error, QString());
+        QCOMPARE(sidecar::read(dir.path(), g).error, QString("unreadable"));
+    }
+
+    void measurementsAreSavedBesideTheScan() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/grid.nii";
+        const QByteArray scanBytes = niftiOf(grid(8, 6, 4, 1, 2, 3));
+        QVERIFY(write(path, scanBytes));
+        auto contents = [](const QString &name) {
+            QFile file(name);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        Backend backend;
+        Measurements &m = *backend.measurements();
+        QSignalSpy opened(&m, &Measurements::opened);
+        backend.openPath(path);
+        QTRY_COMPARE(opened.count(), 1);
+        const QString file = path + ".omari.json";
+        QCOMPARE(m.file(), file);
+        QCOMPARE(opened[0][0].toInt(), 0);
+        QVERIFY(!m.unsaved() && !m.guarded());
+
+        // Nothing is written until asked to be.
+        m.add("ruler", 0, 2, {QPointF(0.5, 0.5), QPointF(3.5, 2.5)});
+        m.add("region", 1, 1, {QPointF(1.4, 0.4), QPointF(3.6, 2.6)});
+        m.add("angle", 2, 3, {QPointF(1, 1), QPointF(2, 2), QPointF(3, 1)});
+        QVERIFY(m.unsaved());
+        QVERIFY(!QFile::exists(file));
+        // An angle still being drawn isn't one yet.
+        m.setUnfinished(m.add("angle", 0, 2, {QPointF(1, 1)}));
+        QCOMPARE(m.save(), QString("saved"));
+        QVERIFY(!m.unsaved());
+        m.cancel();
+        QVERIFY(!m.unsaved());
+        QCOMPARE(contents(path), scanBytes);
+        const QJsonObject saved = QJsonDocument::fromJson(contents(file)).object();
+        QCOMPARE(saved["measurements"].toArray().size(), 3);
+        QCOMPARE(saved["grid"].toObject()["size"].toArray(), QJsonArray({8, 6, 4}));
+        QVERIFY(!saved["measurements"].toArray()[0].toObject().contains("length"));
+
+        // Unsaved is a difference from what was saved: moved back, it is none.
+        m.movePoint(0, 1, QPointF(4.5, 2.5));
+        QVERIFY(m.unsaved());
+        m.movePoint(0, 1, QPointF(3.5, 2.5));
+        QVERIFY(!m.unsaved());
+
+        // Opened again, they are there, their numbers worked out from the
+        // scan rather than taken from the file.
+        const double length = m.list()[0].length;
+        const scan::RegionStats stats = m.list()[1].stats;
+        QJsonObject tampered = saved;
+        QJsonArray list = saved["measurements"].toArray();
+        QJsonObject ruler = list[0].toObject();
+        ruler["length"] = 999;
+        list[0] = ruler;
+        tampered["measurements"] = list;
+        QVERIFY(write(file, QJsonDocument(tampered).toJson()));
+        m.add("ruler", 0, 0, {QPointF(1, 1), QPointF(2, 2)});
+        backend.openPath(path);
+        QTRY_COMPARE(opened.count(), 2);
+        QCOMPARE(opened[1][0].toInt(), 3);
+        QCOMPARE(m.count(), 3);
+        QVERIFY(!m.unsaved());
+        QCOMPARE(m.list()[0].length, length);
+        QCOMPARE(m.list()[1].stats.count, stats.count);
+        QCOMPARE(m.list()[1].stats.mean, stats.mean);
+        QCOMPARE(m.list()[2].kind, Measurements::Kind::Angle);
+        QCOMPARE(m.list()[2].plane, 2);
+        QCOMPARE(m.list()[2].slice, 3);
+
+        // All removed and saved, the file goes.
+        m.clear();
+        QVERIFY(m.unsaved());
+        QCOMPARE(m.save(), QString("removed"));
+        QVERIFY(!QFile::exists(file));
+        QVERIFY(!m.unsaved());
+        QCOMPARE(m.save(), QString("nothing"));
+        QCOMPARE(contents(path), scanBytes);
+    }
+
+    void aFileThatCantBeReadIsNeverReplacedUnasked() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/grid.nii";
+        QVERIFY(write(path, niftiOf(grid(8, 6, 4, 1, 2, 3))));
+        const QString file = path + ".omari.json";
+        auto contents = [&] {
+            QFile f(file);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        Backend backend;
+        Measurements &m = *backend.measurements();
+        QSignalSpy opened(&m, &Measurements::opened);
+
+        // Damaged: nothing shows, and saving leaves it alone unless told.
+        QVERIFY(write(file, "{ \"omari\": \"measurements\", "));
+        backend.openPath(path);
+        QTRY_COMPARE(opened.count(), 1);
+        QCOMPARE(opened[0][1].toString(), QString("json"));
+        QCOMPARE(m.problem(), QString("json"));
+        QVERIFY(m.guarded());
+        QCOMPARE(m.count(), 0);
+        QVERIFY(!m.unsaved());
+        m.add("ruler", 0, 2, {QPointF(0.5, 0.5), QPointF(3.5, 2.5)});
+        QCOMPARE(m.save(), QString("guarded"));
+        QCOMPARE(contents(), QByteArray("{ \"omari\": \"measurements\", "));
+        QVERIFY(m.unsaved());
+        QCOMPARE(m.save(true), QString("saved"));
+        QCOMPARE(m.problem(), QString());
+        QVERIFY(!m.guarded() && !m.unsaved());
+        QCOMPARE(sidecar::parse(contents(), sidecar::gridOf(*loadScan(path).volume)).entries.size(), 1);
+
+        // In part: what fits shows, and the file is kept until replaced on purpose.
+        QJsonObject object = QJsonDocument::fromJson(contents()).object();
+        QJsonArray list = object["measurements"].toArray();
+        list << QJsonObject{{"kind", "ruler"}, {"plane", "axial"}, {"slice", 99}, {"points", list[0].toObject()["points"]}};
+        object["measurements"] = list;
+        QVERIFY(write(file, QJsonDocument(object).toJson()));
+        backend.openPath(path);
+        QTRY_COMPARE(opened.count(), 2);
+        QCOMPARE(m.problem(), QString("partial"));
+        QCOMPARE(m.skipped(), 1);
+        QCOMPARE(m.count(), 1);
+        QVERIFY(!m.unsaved());
+        QCOMPARE(m.save(), QString("guarded"));
+
+        // Of a scan with another grid.
+        QVERIFY(write(path, niftiOf(grid(8, 6, 5, 1, 2, 3))));
+        backend.openPath(path);
+        QTRY_COMPARE(opened.count(), 3);
+        QCOMPARE(m.problem(), QString("grid"));
+        QCOMPARE(m.count(), 0);
+    }
+
+    void aFolderThatCantBeWrittenLosesNothing() {
+        QTemporaryDir dir;
+        const QString folder = dir.path() + "/scans";
+        QVERIFY(QDir().mkpath(folder));
+        const QString path = folder + "/grid.nii";
+        QVERIFY(write(path, niftiOf(grid(8, 6, 4, 1, 2, 3))));
+        Backend backend;
+        Measurements &m = *backend.measurements();
+        QSignalSpy opened(&m, &Measurements::opened);
+        backend.openPath(path);
+        QTRY_COMPARE(opened.count(), 1);
+        m.add("ruler", 0, 2, {QPointF(0.5, 0.5), QPointF(3.5, 2.5)});
+
+        // The folder gone: the save fails and says where, and nothing is lost.
+        QVERIFY(QDir(folder).removeRecursively());
+        QCOMPARE(m.save(), QString("failed"));
+        QCOMPARE(backend.error(), QString("save-measurements"));
+        QCOMPARE(backend.errorDetail(), folder);
+        QVERIFY(m.unsaved());
+        QCOMPARE(m.count(), 1);
+        // Back, it saves, and the error goes.
+        QVERIFY(QDir().mkpath(folder));
+        QCOMPARE(m.save(), QString("saved"));
+        QCOMPARE(backend.error(), QString());
+        const QString file = m.file();
+        QFile before(file);
+        QVERIFY(before.open(QIODevice::ReadOnly));
+        const QByteArray old = before.readAll();
+        before.close();
+
+        // A folder that can't be written in, though the file in it can: there
+        // is nowhere for the new file to be written whole, so it fails rather
+        // than write over the old one in place. Only checked where
+        // permissions stop the user, which they don't for root; the folder
+        // that's gone above fails for everyone.
+        m.movePoint(0, 1, QPointF(5.5, 2.5));
+        QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::ExeOwner));
+        QFile probe(folder + "/probe");
+        const bool enforced = !probe.open(QIODevice::WriteOnly);
+        if (!enforced)
+            probe.remove();
+        if (enforced) {
+            QCOMPARE(m.save(), QString("failed"));
+            QCOMPARE(backend.error(), QString("save-measurements"));
+            QVERIFY(m.unsaved());
+            QFile after(file);
+            QVERIFY(after.open(QIODevice::ReadOnly));
+            QCOMPARE(after.readAll(), old);
+        }
+        QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QCOMPARE(m.save(), QString("saved"));
+        QVERIFY(!m.unsaved());
+    }
+
+    void dicomSeriesKeepTheirOwnMeasurements() {
+        QTemporaryDir dir;
+        const QString study = dir.path() + "/study";
+        QVERIFY(QDir().mkpath(study + "/MR"));
+        DicomOptions o;
+        o.series = "1.1"; o.seriesNumber = 1; o.description = "T1"; o.value = 5;
+        QVERIFY(write(study + "/MR/a.dcm", dicom(o)));
+        QVERIFY(write(study + "/MR/b.dcm", [&] { o.position = "0\\0\\4"; return dicom(o); }()));
+        o.series = "2.2"; o.seriesNumber = 2; o.description = "FLAIR"; o.value = 9;
+        QVERIFY(write(study + "/MR/c.dcm", dicom(o)));
+
+        Backend backend;
+        Measurements &m = *backend.measurements();
+        QSignalSpy opened(&m, &Measurements::opened);
+        backend.openPath(study);
+        QTRY_COMPARE(opened.count(), 1);
+        QCOMPARE(backend.seriesIndex(), 0);
+        const QString first = m.file();
+        QVERIFY2(first.startsWith(study + "/MR/series-") && first.endsWith(".omari.json"), qPrintable(first));
+        m.add("ruler", 0, 1, {QPointF(0.5, 0.5), QPointF(3.5, 2.5)});
+        QCOMPARE(m.save(), QString("saved"));
+
+        // The reader passes over it: the series are as they were.
+        LoadResult result = loadScan(study);
+        QCOMPARE(result.series.size(), 2);
+        QCOMPARE(result.series[0].images, 2);
+        QCOMPARE(result.series[1].images, 1);
+        QCOMPARE(result.seriesFolder, study + "/MR");
+        QCOMPARE(loadScan(study + "/MR/c.dcm").series.size(), 2);
+
+        // The other series has its own, in the same folder.
+        backend.chooseSeries(1);
+        QTRY_COMPARE(opened.count(), 2);
+        QCOMPARE(m.count(), 0);
+        QVERIFY(m.file() != first);
+        m.add("region", 0, 0, {QPointF(0.5, 0.5), QPointF(2.5, 1.5)});
+        QCOMPARE(m.save(), QString("saved"));
+        QCOMPARE(QDir(study + "/MR").entryList({"*.omari.json"}).size(), 2);
+        backend.chooseSeries(0);
+        QTRY_COMPARE(opened.count(), 3);
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.list()[0].kind, Measurements::Kind::Ruler);
+        // A file of the series opens the same measurements.
+        backend.openPath(study + "/MR/b.dcm");
+        QTRY_COMPARE(opened.count(), 4);
+        QCOMPARE(m.file(), first);
+        QCOMPARE(m.count(), 1);
+        // Nothing about the patient or the study is written.
+        QFile file(first);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray bytes = file.readAll();
+        QVERIFY(!bytes.contains("T1") && !bytes.contains("1.1\""));
+    }
+
+    void commandsListSavedMeasurements() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/grid.nii";
+        QVERIFY(write(path, niftiOf(grid(8, 6, 4, 1, 2, 3))));
+        Backend backend;
+        Measurements &m = *backend.measurements();
+        QSignalSpy opened(&m, &Measurements::opened);
+        backend.openPath(path);
+        QTRY_COMPARE(opened.count(), 1);
+
+        QByteArray out, errors;
+        QCOMPARE(runOmari({"measurements", path, "--json"}, &out), 0);
+        QJsonObject listed = QJsonDocument::fromJson(out).object();
+        QVERIFY(!listed["exists"].toBool());
+        QCOMPARE(listed["file"].toString(), path + ".omari.json");
+        QVERIFY(listed["measurements"].toArray().isEmpty());
+
+        m.add("ruler", 0, 2, {QPointF(0.5, 0.5), QPointF(3.5, 2.5)});
+        m.add("region", 0, 2, {QPointF(1.4, 0.4), QPointF(3.6, 2.6)});
+        m.add("angle", 0, 1, {QPointF(6.5, 1.5), QPointF(3.5, 1.5), QPointF(3.5, 4.5)});
+        QCOMPARE(m.save(), QString("saved"));
+        QCOMPARE(runOmari({"measurements", path, "--json"}, &out), 0);
+        listed = QJsonDocument::fromJson(out).object();
+        const QJsonArray items = listed["measurements"].toArray();
+        QCOMPARE(items.size(), 3);
+        QCOMPARE(items[0].toObject()["kind"].toString(), QString("ruler"));
+        QCOMPARE(items[0].toObject()["slice"].toInt(), 3);
+        QCOMPARE(items[0].toObject()["length_mm"].toDouble(), m.list()[0].length);
+        QCOMPARE(items[1].toObject()["count"].toInt(), 5);
+        QCOMPARE(items[1].toObject()["mean"].toDouble(), 212.0);
+        QCOMPARE(items[2].toObject()["degrees"].toDouble(), m.list()[2].degrees);
+        QCOMPARE(runOmari({"measurements", path}, &out), 0);
+        QVERIFY2(out.contains("ruler on axial slice 3: ") && out.contains("region on axial slice 3: 5 voxels"), out.constData());
+        QCOMPARE(runOmari({"info", path, "--json"}, &out), 0);
+        const QJsonObject info = QJsonDocument::fromJson(out).object()["measurements"].toObject();
+        QCOMPARE(info["count"].toInt(), 3);
+        QCOMPARE(info["file"].toString(), path + ".omari.json");
+        QVERIFY(info["error"].isNull());
+        QCOMPARE(runOmari({"info", path}, &out), 0);
+        QVERIFY2(out.contains("3 saved measurements in "), out.constData());
+
+        // A damaged file is an error for the list, and a note for info.
+        QVERIFY(write(path + ".omari.json", "{"));
+        QCOMPARE(runOmari({"measurements", path, "--json"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("is damaged"), errors.constData());
+        QCOMPARE(runOmari({"info", path, "--json"}, &out), 0);
+        QCOMPARE(QJsonDocument::fromJson(out).object()["measurements"].toObject()["error"].toString(), QString("json"));
+    }
+
+    void windowAsksBeforeMeasurementsAreLost() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "en\n"));
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        const QString path = dir.path() + "/grid.nii";
+        QVERIFY(write(path, niftiOf(grid(8, 6, 4, 1, 2, 3))));
+        const QString file = path + ".omari.json";
+        // A study of two series, to switch between.
+        QVERIFY(QDir().mkpath(dir.path() + "/study"));
+        DicomOptions o;
+        o.series = "1.1"; o.seriesNumber = 1; o.description = "T1";
+        QVERIFY(write(dir.path() + "/study/a.dcm", dicom(o)));
+        QVERIFY(write(dir.path() + "/study/b.dcm", [&] { o.position = "0\\0\\4"; return dicom(o); }()));
+        o.series = "2.2"; o.seriesNumber = 2; o.description = "FLAIR";
+        QVERIFY(write(dir.path() + "/study/c.dcm", dicom(o)));
+
+        FakePicker picker;
+        Backend backend(&picker);
+        Measurements &m = *backend.measurements();
+        QSignalSpy opened(&m, &Measurements::opened);
+        backend.openPath(path);
+        QTRY_COMPARE(opened.count(), 1);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        // Closing the window here mustn't end the tests.
+        const bool quits = QGuiApplication::quitOnLastWindowClosed();
+        QGuiApplication::setQuitOnLastWindowClosed(false);
+        QQuickItem *root = window->contentItem();
+        auto text = [&](const QString &name) {
+            QQuickItem *line = item(root, name);
+            return line && line->isVisible() ? line->property("text").toString() : QString();
+        };
+        auto *unsavedQuestion = window->findChild<QObject *>("unsavedQuestion");
+        auto *replaceQuestion = window->findChild<QObject *>("replaceQuestion");
+        QVERIFY(unsavedQuestion && replaceQuestion);
+        auto press = [&](QObject *popup, const QString &name) {
+            auto *button = item(popup->property("contentItem").value<QQuickItem *>(), name);
+            QVERIFY(button && button->isVisible());
+            QTest::mouseClick(window, Qt::LeftButton, {}, button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint());
+        };
+        auto shut = [&](QObject *popup) {
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!popup->property("visible").toBool());
+        };
+
+        // Nothing drawn, nothing asked: O goes straight to the dialog.
+        QCOMPARE(text("unsaved"), QString());
+        QTest::keyClick(window, Qt::Key_O);
+        QCOMPARE(picker.asked, 1);
+
+        // Drawn, the window says they aren't saved, and Ctrl+S saves them.
+        m.add("ruler", 0, 2, {QPointF(0.5, 0.5), QPointF(3.5, 2.5)});
+        m.add("region", 0, 2, {QPointF(1.4, 0.4), QPointF(3.6, 2.6)});
+        QCOMPARE(text("unsaved"), QString("Measurements not saved · Ctrl+S to save"));
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QVERIFY(QFile::exists(file));
+        QCOMPARE(text("unsaved"), QString());
+        QCOMPARE(text("error"), QString("Saved 2 measurements in grid.nii.omari.json"));
+
+        // Another scan asked for with some unsaved: the question first, and
+        // Escape keeps everything.
+        m.add("ruler", 0, 2, {QPointF(1, 1), QPointF(2, 2)});
+        QTest::keyClick(window, Qt::Key_O);
+        QTRY_VERIFY(unsavedQuestion->property("opened").toBool());
+        QCOMPARE(picker.asked, 1);
+        shut(unsavedQuestion);
+        QCOMPARE(picker.asked, 1);
+        QCOMPARE(m.count(), 3);
+        QVERIFY(m.unsaved());
+        // Return saves, then goes on.
+        QTest::keyClick(window, Qt::Key_O);
+        QTRY_VERIFY(unsavedQuestion->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!unsavedQuestion->property("visible").toBool());
+        QCOMPARE(picker.asked, 2);
+        QVERIFY(!m.unsaved());
+        QCOMPARE(sidecar::read(file, sidecar::gridOf(*loadScan(path).volume)).entries.size(), 3);
+
+        // Opened again, they are there, and the window says so.
+        emit picker.openSelected(QUrl::fromLocalFile(path));
+        QTRY_COMPARE(opened.count(), 2);
+        QCOMPARE(m.count(), 3);
+        QCOMPARE(text("error"), QString("Showing 3 saved measurements"));
+        QCOMPARE(text("unsaved"), QString());
+
+        // Removed and saved, the file goes.
+        QTest::keyClick(window, Qt::Key_Delete, Qt::ShiftModifier);
+        QCOMPARE(text("unsaved"), QString("Measurements not saved · Ctrl+S to save"));
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QVERIFY(!QFile::exists(file));
+        QCOMPARE(text("error"), QString("Removed the saved measurements"));
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QCOMPARE(text("error"), QString("No measurements to save"));
+
+        // A file that couldn't be read says so, and is replaced only once
+        // the user says to.
+        QVERIFY(write(file, "not json"));
+        emit picker.openSelected(QUrl::fromLocalFile(path));
+        QTRY_COMPARE(opened.count(), 3);
+        QCOMPARE(text("fileProblem"), QString("The saved measurements file is damaged."));
+        m.add("ruler", 0, 2, {QPointF(0.5, 0.5), QPointF(3.5, 2.5)});
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(replaceQuestion->property("opened").toBool());
+        QCOMPARE(replaceQuestion->property("body").toString(),
+                 QString("The saved measurements file is damaged. Saving replaces grid.nii.omari.json with the measurements shown now."));
+        shut(replaceQuestion);
+        QFile damaged(file);
+        QVERIFY(damaged.open(QIODevice::ReadOnly));
+        QCOMPARE(damaged.readAll(), QByteArray("not json"));
+        damaged.close();
+        QVERIFY(m.unsaved());
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(replaceQuestion->property("opened").toBool());
+        press(replaceQuestion, "questionAccept");
+        QTRY_VERIFY(!replaceQuestion->property("visible").toBool());
+        QVERIFY(!m.unsaved());
+        QCOMPARE(text("fileProblem"), QString());
+        QCOMPARE(sidecar::read(file, sidecar::gridOf(*loadScan(path).volume)).entries.size(), 1);
+
+        // A folder that can't be written: said in the window, and nothing is lost.
+        const QString folder = dir.path() + "/gone";
+        QVERIFY(QDir().mkpath(folder));
+        QVERIFY(write(folder + "/grid.nii", niftiOf(grid(8, 6, 4, 1, 2, 3))));
+        emit picker.openSelected(QUrl::fromLocalFile(folder + "/grid.nii"));
+        QTRY_COMPARE(opened.count(), 4);
+        m.add("ruler", 0, 2, {QPointF(0.5, 0.5), QPointF(3.5, 2.5)});
+        QVERIFY(QDir(folder).removeRecursively());
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QCOMPARE(text("error"), QString("Couldn't save the measurements in %1. They are still here.").arg(folder));
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(text("unsaved"), QString("Measurements not saved · Ctrl+S to save"));
+        // Asked to save on the way to another scan, it stays when it can't.
+        QTest::keyClick(window, Qt::Key_O);
+        QTRY_VERIFY(unsavedQuestion->property("opened").toBool());
+        press(unsavedQuestion, "questionAccept");
+        QTRY_VERIFY(!unsavedQuestion->property("visible").toBool());
+        QCOMPARE(picker.asked, 2);
+        QCOMPARE(m.count(), 1);
+
+        // Another series of the study replaces them too, so it asks; Don't
+        // save goes on without.
+        backend.openPath(dir.path() + "/study");
+        QTRY_COMPARE(opened.count(), 5);
+        m.add("ruler", 0, 0, {QPointF(0.5, 0.5), QPointF(3.5, 2.5)});
+        auto *seriesList = window->findChild<QObject *>("seriesList");
+        QTest::keyClick(window, Qt::Key_S);
+        QTRY_VERIFY(seriesList->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(unsavedQuestion->property("opened").toBool());
+        shut(unsavedQuestion);
+        QCOMPARE(backend.seriesIndex(), 0);
+        QCOMPARE(m.count(), 1);
+        QTest::keyClick(window, Qt::Key_S);
+        QTRY_VERIFY(seriesList->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(unsavedQuestion->property("opened").toBool());
+        press(unsavedQuestion, "questionOther");
+        QTRY_VERIFY(!unsavedQuestion->property("visible").toBool());
+        QTRY_COMPARE(backend.seriesIndex(), 1);
+        QTRY_COMPARE(opened.count(), 6);
+        QCOMPARE(m.count(), 0);
+        QVERIFY(QDir(dir.path() + "/study").entryList({"*.omari.json"}).isEmpty());
+
+        // Q, and the window closed by the desktop, ask too; Escape stays.
+        m.add("ruler", 0, 0, {QPointF(0.5, 0.5), QPointF(3.5, 2.5)});
+        QTest::keyClick(window, Qt::Key_Q);
+        QTRY_VERIFY(unsavedQuestion->property("opened").toBool());
+        shut(unsavedQuestion);
+        QVERIFY(window->isVisible());
+        window->close();
+        QTRY_VERIFY(unsavedQuestion->property("opened").toBool());
+        QVERIFY(window->isVisible());
+        shut(unsavedQuestion);
+        QVERIFY(window->isVisible());
+        QCOMPARE(m.count(), 1);
+        QTest::keyClick(window, Qt::Key_Q);
+        QTRY_VERIFY(unsavedQuestion->property("opened").toBool());
+        press(unsavedQuestion, "questionOther");
+        QTRY_VERIFY(!window->isVisible());
+        QVERIFY(QDir(dir.path() + "/study").entryList({"*.omari.json"}).isEmpty());
+
+        QGuiApplication::setQuitOnLastWindowClosed(quits);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

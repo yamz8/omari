@@ -2,7 +2,7 @@
 
 ![Omari showing the three planes of a T1 head scan through a tumor, with the tumor's region measured beside normal white matter, a ruler across it and an angle](docs/screenshot.png)
 
-A viewer for MRI scans on [Omarchy](https://omarchy.org). It opens a scan and shows it in the axial, coronal and sagittal planes, one at a time or all three together, linked through one point. You walk through the slices, adjust brightness and contrast, zoom in, and read the value of any voxel. You measure distances, angles, and the values inside a region, and the measurements stay on the scan while you look around. A second scan of the same patient opens beside the first or over it, lined up through where each lies in the patient. `I` shows what the file says about the scan. Everything works from the keyboard, and Omari only ever reads your scans.
+A viewer for MRI scans on [Omarchy](https://omarchy.org). It opens a scan and shows it in the axial, coronal and sagittal planes, one at a time or all three together, linked through one point. You walk through the slices, adjust brightness and contrast, zoom in, and read the value of any voxel. You measure distances, angles, and the values inside a region, and the measurements stay on the scan while you look around. A second scan of the same patient opens beside the first or over it, lined up through where each lies in the patient. `I` shows what the file says about the scan. Everything works from the keyboard. Omari never changes your scans: the only file it writes beside one is its measurements, and only when you press `Ctrl+S`.
 
 Omari is for looking at scans, not for diagnosis.
 
@@ -15,7 +15,7 @@ Omari is for looking at scans, not for diagnosis.
 ## What it does
 
 - **One plane, or all three.** `1`, `2` and `3` show the axial, coronal and sagittal planes, and `V` shows all three at once. In the three, a click or a drag moves a crosshair, and the other two planes cut through the point you picked. `X` hides the crosshair.
-- **Measurements that stay.** `M` draws a ruler in millimeters, `A` an angle, and `G` an ellipse that gives the mean, standard deviation, range, area and voxel count of what is inside it. Draw as many as you like, on any plane: each stays on its slice, and you can select it, drag its handles, or remove it. `Ctrl+C` copies them all as a table for a spreadsheet.
+- **Measurements that stay.** `M` draws a ruler in millimeters, `A` an angle, and `G` an ellipse that gives the mean, standard deviation, range, area and voxel count of what is inside it. Draw as many as you like, on any plane: each stays on its slice, and you can select it, drag its handles, or remove it. `Ctrl+S` saves them beside the scan, and they are there again the next time it opens; the window says when some aren't saved, and asks before closing or opening another scan would lose them. `Ctrl+C` copies them all as a table for a spreadsheet.
 - **Two scans compared.** `Shift+O` opens a second scan (a T2 or FLAIR beside a T1, after contrast beside before), and `Shift+S` takes another series of the same study. `D` shows them side by side, the second over the first, or either alone. The overlay is in color or gray, stronger or fainter, and each scan has its own brightness and contrast. The pointer reads both scans' values at once, and a region gives both scans' numbers.
 - **Scan details.** `I` shows what the file says about the patient, the study, the acquisition (sequence, TR, TE, flip angle, field strength and so on), the grid and the scanner.
 - **A slice as a picture.** `E` saves the slice as you see it, overlay included, as a PNG with square pixels.
@@ -91,13 +91,14 @@ Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't r
 | `G` | Measure the values in an ellipse (`Shift` for a circle) |
 | `Del` `Shift+Del` | Remove the selected measurement, or all of them |
 | `Ctrl+C` | Copy the measurements as a table |
+| `Ctrl+S` | Save the measurements beside the scan |
 
 **App**
 
 | Key | Action |
 | --- | --- |
 | `?` | Show or hide the shortcuts |
-| `Q` | Quit |
+| `Q` | Quit (asking first when measurements aren't saved) |
 
 Moving the pointer over the slice shows the voxel under it and its value, and with a second scan open, the second's value there too.
 
@@ -105,7 +106,7 @@ With a tool on, a click on a measurement's label or handle selects it, and dragg
 
 ## Limits
 
-- Measurements aren't saved with the scan: they last until they are removed or another scan opens. `Ctrl+C` copies them as a table to keep.
+- Measurements are saved as geometry, in a file beside the scan: `head.nii.gz.omari.json` beside `head.nii.gz`, and for a DICOM series a `series-<hash>.omari.json` in its folder, one per series. Their numbers are worked out again from the scan each time it opens. A file that doesn't fit the scan (another grid, damaged, or from a newer Omari) isn't shown, and is only replaced when you say so. Nothing about the patient goes in it.
 - Regions are ellipses (or circles); there is no freehand outline.
 - A second scan that is a time series is compared by its first volume.
 - Scans are lined up through where their files say they lie, not registered: a patient who moved between two sessions stays moved.
@@ -122,10 +123,11 @@ omari info study/                     # size, voxels, values, where it lies, det
 omari export study/ slice.png --plane sagittal --slice 40
 omari export t1.nii.gz overlay.png --overlay flair.nii.gz --opacity 40
 omari stats scan.nii.gz --slice 98 --center 61,168 --radius 19,23
+omari measurements scan.nii.gz        # the measurements saved beside it, with their numbers
 omari skill install                   # teach your coding agents to use them
 ```
 
-`info` gives where the first voxel lies in the patient and what the file says about the scan, the same details as `I`. `export --overlay` draws a second scan over the slice in color, lined up as in the window. `stats` measures the voxels inside an ellipse on a slice, given in the slice's pixels. `omari <command> --help` lists every option.
+`info` gives where the first voxel lies in the patient and what the file says about the scan, the same details as `I`. `export --overlay` draws a second scan over the slice in color, lined up as in the window. `stats` measures the voxels inside an ellipse on a slice, given in the slice's pixels. `measurements` lists what was saved with `Ctrl+S`, its numbers worked out from the scan, and `info` says how many there are. `omari <command> --help` lists every option.
 
 ## Building
 
