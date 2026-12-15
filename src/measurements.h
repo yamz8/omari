@@ -7,6 +7,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include "sidecar.h"
 #include "volume.h"
 
 class Backend;
@@ -16,7 +17,9 @@ class Backend;
 // in that slice's pixels as renderSlice lays it out. They are geometry, so
 // with a second scan open (which lies on the first's grid) the same outline
 // is over the same place in both. They stay until they are removed or
-// another scan opens, and are never saved. A region's numbers are those of
+// another scan opens, and are saved beside the scan only when the user asks
+// (see sidecar.h), to be there again when it next opens; measurementsaving.cpp
+// does that. A region's numbers are those of
 // the volume of a time series that is showing, so they follow it, and with a
 // second scan open, the second's too.
 class Measurements : public QObject {
@@ -48,6 +51,20 @@ class Measurements : public QObject {
     // once its slice no longer shows, or the layout changes, since the
     // pointer can no longer be placing it.
     Q_PROPERTY(int unfinished READ unfinished WRITE setUnfinished NOTIFY changed)
+    // Whether the finished measurements differ from those last saved beside
+    // the scan, or read from there when it opened: by what they are, so
+    // that moving a handle and back leaves them saved.
+    Q_PROPERTY(bool unsaved READ unsaved NOTIFY changed)
+    // The file they are saved in, which may not exist yet; empty without a scan.
+    Q_PROPERTY(QString file READ file NOTIFY changed)
+    // Why the file couldn't be read when the scan opened, as a code of
+    // sidecar::Read, with how many measurements it skipped; empty when it
+    // was read or there was none.
+    Q_PROPERTY(QString problem READ problem NOTIFY changed)
+    Q_PROPERTY(int skipped READ skipped NOTIFY changed)
+    // Whether saving would replace a file that couldn't be read whole, which
+    // save only does when told to.
+    Q_PROPERTY(bool guarded READ guarded NOTIFY changed)
 
 public:
     enum class Kind { Ruler, Angle, Region };
@@ -72,6 +89,11 @@ public:
     int unfinished() const { return m_unfinished; }
     void setUnfinished(int index);
     const QList<Measurement> &list() const { return m_list; }
+    bool unsaved() const;
+    QString file() const { return m_file; }
+    QString problem() const { return m_problem; }
+    int skipped() const { return m_skipped; }
+    bool guarded() const { return !m_problem.isEmpty(); }
 
     // Adds a measurement of a kind on a plane's slice and selects it, and
     // returns its index, or -1 for a kind it doesn't know. Points missing
@@ -103,9 +125,19 @@ public:
     Q_INVOKABLE QString table() const;
     // Puts the table on the clipboard, and says how many measurements it holds.
     Q_INVOKABLE int copy() const;
+    // Saves the finished measurements beside the scan, all at once or not at
+    // all, and says how it went: "saved"; "removed" when there were none and
+    // the file was taken away; "nothing" when there were none and no file;
+    // "guarded" when the file couldn't be read when the scan opened and
+    // `replace` isn't given, which leaves it as it is; "failed" when it
+    // couldn't be written, which the backend's error says, and everything
+    // stays as it was.
+    Q_INVOKABLE QString save(bool replace = false);
 
 signals:
     void changed();
+    // The scan opened, with what was read from beside it.
+    void opened(int count, const QString &problem, int skipped);
 
 private:
     // Works out a measurement's numbers from its points.
@@ -117,6 +149,10 @@ private:
     void dropStrayAngle();
     QVariantMap map(int index) const;
     QSizeF pixelSize(int plane) const;
+    // Starts the scan that opened with what was saved beside it.
+    void reload();
+    // The finished measurements, as the file keeps them.
+    QList<sidecar::Entry> entries() const;
 
     Backend *m_backend;
     QList<Measurement> m_list;
@@ -124,4 +160,9 @@ private:
     int m_unfinished = -1;
     // The volume the regions' numbers are of.
     int m_time = 0;
+    // Where they are saved, and what was last saved there or read from it.
+    QString m_file;
+    QList<sidecar::Entry> m_saved;
+    QString m_problem;
+    int m_skipped = 0;
 };

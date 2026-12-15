@@ -26,6 +26,10 @@ ColumnLayout {
     // one's numbers in full, a line each.
     property string measured: ""
     property var selection: []
+    // Whether the measurements differ from those saved beside the scan, and
+    // why the saved ones couldn't be read, if they couldn't.
+    property bool unsaved: false
+    property string fileProblem: ""
     readonly property int elision: alignment === Text.AlignRight ? Text.ElideLeft : Text.ElideRight
 
     spacing: 2
@@ -128,6 +132,24 @@ ColumnLayout {
             // Numbers, wrapped rather than cut short, like the probe's.
             wrapMode: Text.Wrap
         }
+    }
+    Label {
+        objectName: lines.prefix + "fileProblem"
+        Layout.fillWidth: true
+        visible: text !== ""
+        text: lines.fileProblem
+        color: theme.colors.red || theme.accent
+        horizontalAlignment: lines.alignment
+        wrapMode: Text.Wrap
+    }
+    Label {
+        objectName: lines.prefix + "unsaved"
+        Layout.fillWidth: true
+        visible: lines.unsaved
+        text: qsTr("Measurements not saved · Ctrl+S to save")
+        color: theme.accent
+        horizontalAlignment: lines.alignment
+        wrapMode: Text.Wrap
     }
     Label {
         objectName: lines.prefix + "measuring"

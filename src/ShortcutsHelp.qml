@@ -66,7 +66,8 @@ Popup {
             { keys: "A", action: qsTr("Measure an angle: drag one arm, then click the other") },
             { keys: "G", action: qsTr("Measure the values in an ellipse (Shift for a circle)") },
             { keys: "Del  Shift+Del", action: qsTr("Remove the selected measurement, or all of them") },
-            { keys: "Ctrl+C", action: qsTr("Copy the measurements as a table") }
+            { keys: "Ctrl+C", action: qsTr("Copy the measurements as a table") },
+            { keys: "Ctrl+S", action: qsTr("Save the measurements beside the scan") }
         ] },
         { title: qsTr("App"), rows: [
             { keys: "?", action: qsTr("Show or hide the shortcuts") },

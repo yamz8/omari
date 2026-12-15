@@ -116,7 +116,9 @@ int main(int argc, char *argv[]) {
         QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, shot] {
             if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
                 window->grabWindow().save(shot);
-            QCoreApplication::quit();
+            // exit rather than quit, which asks the window to close, and a
+            // window with unsaved measurements would ask the user instead.
+            QCoreApplication::exit(0);
         });
     }
 

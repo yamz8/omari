@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "sidecar.h"
 #include "volume.h"
 
 namespace {
@@ -46,6 +47,22 @@ QString reason(const LoadResult &result, const QString &path) {
 
 const QStringList planes{"axial", "coronal", "sagittal"};
 
+// Where a scan's measurements are kept, as the window keeps them.
+QString sidecarOf(const LoadResult &result, const QString &path) {
+    return sidecar::pathFor(QFileInfo(path).absoluteFilePath(), result.seriesFolder, result.seriesId);
+}
+
+// The sentence for a file of measurements that couldn't be read.
+QString sidecarReason(const sidecar::Read &read, const QString &file) {
+    const QString &e = read.error;
+    return e == "unreadable"  ? "Can't read " + file
+           : e == "too-large" ? file + " is too large to be measurements"
+           : e == "version"   ? file + " was written by a later omari"
+           : e == "grid"      ? file + " holds measurements of a scan with another grid"
+           : e == "partial"   ? QString("%1 of the measurements in %2 don't fit the scan").arg(read.skipped).arg(file)
+                              : file + " is damaged";
+}
+
 int info(const QStringList &arguments) {
     QCommandLineParser parser;
     parser.setApplicationDescription("Describe a scan: its size, voxels, and the series beside it.");
@@ -61,6 +78,8 @@ int info(const QStringList &arguments) {
     if (!result.volume)
         return fail(reason(result, path));
     const Volume &v = *result.volume;
+    const QString file = sidecarOf(result, path);
+    const sidecar::Read saved = sidecar::read(file, sidecar::gridOf(v));
 
     if (parser.isSet("json")) {
         QJsonObject details;
@@ -85,7 +104,11 @@ int info(const QStringList &arguments) {
                           {"origin_mm", v.located ? QJsonValue(QJsonArray{v.origin[0], v.origin[1], v.origin[2]})
                                                   : QJsonValue(QJsonValue::Null)},
                           {"details", details},
-                          {"series", series}});
+                          {"series", series},
+                          {"measurements", QJsonObject{{"file", file},
+                                                       {"count", saved.entries.size()},
+                                                       {"error", saved.error.isEmpty() ? QJsonValue(QJsonValue::Null)
+                                                                                       : QJsonValue(saved.error)}}}});
         return 0;
     }
     if (!v.description.isEmpty())
@@ -108,8 +131,85 @@ int info(const QStringList &arguments) {
                           .arg(s.rows)
                           .arg(s.id));
     }
+    if (!saved.error.isEmpty())
+        print(stdout, "Saved measurements: " + sidecarReason(saved, file));
+    else if (saved.exists)
+        print(stdout, QString("%1 saved measurements in %2").arg(saved.entries.size()).arg(file));
     for (const Detail &detail : v.details)
         print(stdout, detail.key + ": " + detail.value);
+    return 0;
+}
+
+int measurements(const QStringList &arguments) {
+    QCommandLineParser parser;
+    parser.setApplicationDescription("List the measurements saved beside a scan in the viewer, with their numbers.");
+    parser.addHelpOption();
+    parser.addPositionalArgument("scan", "A NIfTI file, a DICOM file, or a folder of DICOM files");
+    parser.addOption({"series", "The DICOM series, by its id", "id"});
+    parser.addOption({"json", "Print JSON"});
+    parser.process(QStringList{arguments[0] + " measurements"} + arguments.mid(2));
+    if (parser.positionalArguments().size() != 1)
+        return fail("measurements takes one scan. See omari measurements --help.");
+    const QString path = parser.positionalArguments().constFirst();
+    const LoadResult result = loadScan(path, parser.isSet("series") ? parser.value("series") : QString());
+    if (!result.volume)
+        return fail(reason(result, path));
+    const Volume &v = *result.volume;
+    const QString file = sidecarOf(result, path);
+    const sidecar::Read saved = sidecar::read(file, sidecar::gridOf(v));
+    // A file that couldn't be read at all is an error; one read in part
+    // gives what it could, and says what it couldn't.
+    if (!saved.error.isEmpty() && saved.error != "partial")
+        return fail(sidecarReason(saved, file));
+    if (saved.error == "partial")
+        print(stderr, "omari: " + sidecarReason(saved, file));
+
+    // The numbers are worked out from the scan, as the window does, of its
+    // first volume.
+    QJsonArray list;
+    QStringList lines;
+    for (const sidecar::Entry &e : saved.entries) {
+        const QList<QPointF> &p = e.points;
+        QJsonArray points;
+        for (const QPointF &point : p)
+            points << QJsonArray{point.x(), point.y()};
+        QJsonObject item{{"kind", sidecar::kindName(e.kind)}, {"plane", planes[e.plane]}, {"slice", e.slice + 1},
+                         {"points", points}};
+        const QString where = QString("%1 slice %2").arg(planes[e.plane]).arg(e.slice + 1);
+        if (e.kind == 0) {
+            const double length = scan::distance(v, e.plane, p[0], p[1]);
+            item.insert("length_mm", length);
+            lines << QString("ruler on %1: %2 mm").arg(where).arg(length, 0, 'f', 2);
+        } else if (e.kind == 1) {
+            const double degrees = scan::angle(v, e.plane, p[0], p[1], p[2]);
+            item.insert("degrees", degrees);
+            lines << QString("angle on %1: %2 degrees").arg(where).arg(degrees, 0, 'f', 2);
+        } else {
+            const QPointF center = (p[0] + p[1]) / 2;
+            const double across = std::abs(p[1].x() - p[0].x()) / 2, down = std::abs(p[1].y() - p[0].y()) / 2;
+            const scan::RegionStats s = scan::ellipseStats(v, e.plane, e.slice, 0, center.x(), center.y(), across, down);
+            item.insert("count", double(s.count));
+            item.insert("mean", s.mean);
+            item.insert("sd", s.sd);
+            item.insert("min", s.min);
+            item.insert("max", s.max);
+            item.insert("area_mm2", s.areaMm2);
+            lines << (s.count > 0 ? QString("region on %1: %2 voxels, %3 mm2, mean %4, sd %5, min %6, max %7")
+                                        .arg(where).arg(s.count).arg(s.areaMm2, 0, 'f', 2).arg(s.mean).arg(s.sd).arg(s.min).arg(s.max)
+                                  : QString("region on %1: no voxels inside, %2 mm2").arg(where).arg(s.areaMm2, 0, 'f', 2));
+        }
+        list << item;
+    }
+    if (parser.isSet("json")) {
+        print(QJsonObject{{"file", file}, {"exists", saved.exists}, {"skipped", saved.skipped}, {"measurements", list}});
+        return 0;
+    }
+    if (!saved.exists)
+        print(stdout, "No measurements saved beside the scan; they would be in " + file);
+    else
+        print(stdout, QString("%1 measurements in %2").arg(list.size()).arg(file));
+    for (const QString &line : lines)
+        print(stdout, line);
     return 0;
 }
 
@@ -307,13 +407,14 @@ QString cliSummary() {
            "  export <scan> <output.png>    Save one slice as a PNG, with --overlay <scan>\n"
            "                                drawn over it\n"
            "  stats <scan>                  Measure the voxels in an ellipse on a slice\n"
+           "  measurements <scan>           List the measurements saved beside a scan\n"
            "  skill [install]               Print the skill for coding agents, or install it\n\n"
            "A scan is a NIfTI file (.nii, .nii.gz), a DICOM file with the rest of its\n"
            "series, or a folder holding DICOM series.";
 }
 
 bool isCliCommand(const QString &word) {
-    return QStringList{"info", "export", "stats", "skill", "help"}.contains(word);
+    return QStringList{"info", "export", "stats", "measurements", "skill", "help"}.contains(word);
 }
 
 int runCli(const QStringList &arguments) {
@@ -324,6 +425,8 @@ int runCli(const QStringList &arguments) {
         return exportSlice(arguments);
     if (command == "stats")
         return stats(arguments);
+    if (command == "measurements")
+        return measurements(arguments);
     if (command == "skill")
         return skill(arguments);
     print(stdout, "Usage: omari [command] [options]\n\n" + cliSummary());

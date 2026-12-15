@@ -8,6 +8,7 @@
 #include "volume.h"
 
 #include "losslessjpeg.h"
+#include "sidecar.h"
 
 #include <QDir>
 #include <QDirIterator>
@@ -957,8 +958,12 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
         // A folder exported from a scanner or a disc nests its series a few
         // levels down, so look through all of it, within reason.
         QDirIterator files(path, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
-        for (int seen = 0; files.hasNext() && seen < 50000; ++seen)
-            readHeader(files.next(), &found, true);
+        for (int seen = 0; files.hasNext() && seen < 50000; ++seen) {
+            // The measurements Omari keeps beside a series are not part of it.
+            const QString file = files.next();
+            if (!sidecar::isSidecar(file))
+                readHeader(file, &found, true);
+        }
         if (found.isEmpty())
             return failure("empty-folder", QFileInfo(path).fileName());
     } else {
@@ -969,7 +974,7 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
         if (!readHeader(openedPath, &opened, false))
             return failure("unknown", QFileInfo(path).fileName());
         for (const QFileInfo &info : QDir(QFileInfo(path).absolutePath()).entryInfoList(QDir::Files | QDir::Readable)) {
-            if (info.absoluteFilePath() != openedPath)
+            if (info.absoluteFilePath() != openedPath && !sidecar::isSidecar(info.fileName()))
                 readHeader(info.absoluteFilePath(), &found, true);
         }
         found = opened + found;
@@ -1091,6 +1096,11 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
             && slice.pixelOffset >= 0)
             slices << slice;
     }
+
+    QString firstPath = slices.isEmpty() ? chosen.path : slices.first().path;
+    for (const Slice &slice : slices)
+        firstPath = std::min(firstPath, slice.path);
+    result.seriesFolder = QFileInfo(firstPath).absolutePath();
 
     // Slices are ordered by where they sit along the normal of the image
     // plane, which holds whatever order the files are named or numbered in.

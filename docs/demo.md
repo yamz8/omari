@@ -115,7 +115,7 @@ Measurements are kept together, on whichever planes they were drawn: here a rule
 
 ![The three planes zoomed in on the tumor: the two regions on the axial plane, the ruler on the coronal and the angle on the sagittal](demo/13-together.png)
 
-With a tool on, a click on a measurement's label or handle selects it, and its handles can be dragged. `Del` removes the selected one and `Shift+Del` all of them. They last until another scan opens and aren't saved with the scan, but `Ctrl+C` copies them as a table, ready to paste into a spreadsheet:
+With a tool on, a click on a measurement's label or handle selects it, and its handles can be dragged. `Del` removes the selected one and `Shift+Del` all of them. `Ctrl+S` saves them in a file beside the scan, so that they are there again when it next opens, and `Ctrl+C` copies them as a table, ready to paste into a spreadsheet:
 
 | Kind | Plane | Slice | Volume | Length (mm) | Angle (°) | Mean | SD | Min | Max | Area (mm²) | Voxels |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

@@ -1,0 +1,199 @@
+#include "sidecar.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+
+#include <cmath>
+
+#include "volume.h"
+
+namespace sidecar {
+
+namespace {
+
+const QStringList kinds{"ruler", "angle", "region"};
+const QStringList planes{"axial", "coronal", "sagittal"};
+const char *ending = ".omari.json";
+
+// A whole number in a JSON value, or nothing.
+bool integer(const QJsonValue &value, qint64 *out) {
+    if (!value.isDouble())
+        return false;
+    const double d = value.toDouble();
+    if (!std::isfinite(d) || d != std::floor(d) || std::abs(d) > 1e9)
+        return false;
+    *out = qint64(d);
+    return true;
+}
+
+// Three numbers, each finite and above zero for a size or a spacing.
+bool triple(const QJsonValue &value, double out[3]) {
+    const QJsonArray array = value.toArray();
+    if (array.size() != 3)
+        return false;
+    for (int i = 0; i < 3; ++i) {
+        if (!array[i].isDouble() || !std::isfinite(array[i].toDouble()) || array[i].toDouble() <= 0)
+            return false;
+        out[i] = array[i].toDouble();
+    }
+    return true;
+}
+
+bool sameSpacing(double a, double b) {
+    return std::abs(a - b) <= 1e-5 * std::max(std::abs(a), std::abs(b));
+}
+
+// A measurement from the file, if it fits the grid: a kind and a plane by
+// name, a slice the plane has, and the points the kind needs, each finite
+// and no further off the slice than the slice is wide or tall, which is as
+// far as a drag can take one.
+bool entry(const QJsonValue &value, const Grid &grid, Entry *out) {
+    const QJsonObject object = value.toObject();
+    const int kind = kinds.indexOf(object.value("kind").toString());
+    const int plane = planes.indexOf(object.value("plane").toString());
+    qint64 slice = 0;
+    if (kind < 0 || plane < 0 || !integer(object.value("slice"), &slice))
+        return false;
+    const int slices = plane == 0 ? grid.nz : plane == 1 ? grid.ny : grid.nx;
+    if (slice < 1 || slice > slices)
+        return false;
+    const double width = plane == 2 ? grid.ny : grid.nx;
+    const double height = plane == 0 ? grid.ny : grid.nz;
+    const QJsonArray points = object.value("points").toArray();
+    if (points.size() != (kind == 1 ? 3 : 2))
+        return false;
+    Entry e;
+    e.kind = kind;
+    e.plane = plane;
+    e.slice = int(slice - 1);
+    for (const QJsonValue &point : points) {
+        const QJsonArray xy = point.toArray();
+        if (xy.size() != 2 || !xy[0].isDouble() || !xy[1].isDouble())
+            return false;
+        const double x = xy[0].toDouble(), y = xy[1].toDouble();
+        if (!std::isfinite(x) || !std::isfinite(y) || x < -width || x > 2 * width || y < -height || y > 2 * height)
+            return false;
+        e.points << QPointF(x, y);
+    }
+    *out = e;
+    return true;
+}
+
+Read failed(const QString &error, bool exists = true) {
+    Read read;
+    read.exists = exists;
+    read.error = error;
+    return read;
+}
+
+}
+
+Grid gridOf(const Volume &v) {
+    return {v.nx, v.ny, v.nz, v.sx, v.sy, v.sz};
+}
+
+QString kindName(int kind) {
+    return kinds.value(kind);
+}
+
+QString planeName(int plane) {
+    return planes.value(plane);
+}
+
+bool isSidecar(const QString &path) {
+    return path.endsWith(ending, Qt::CaseInsensitive);
+}
+
+QString pathFor(const QString &scanPath, const QString &seriesFolder, const QString &seriesId) {
+    if (seriesFolder.isEmpty())
+        return QDir::cleanPath(scanPath) + ending;
+    // Sixteen hex digits are 64 bits: no two series of one folder share them.
+    const QByteArray hash = QCryptographicHash::hash(seriesId.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+    return QDir(seriesFolder).filePath("series-" + QString::fromLatin1(hash) + ending);
+}
+
+QByteArray format(const QList<Entry> &entries, const Grid &grid) {
+    QJsonArray list;
+    for (const Entry &e : entries) {
+        QJsonArray points;
+        for (const QPointF &p : e.points)
+            points << QJsonArray{p.x(), p.y()};
+        list << QJsonObject{{"kind", kindName(e.kind)},
+                            {"plane", planeName(e.plane)},
+                            {"slice", e.slice + 1},
+                            {"points", points}};
+    }
+    const QJsonObject object{
+        {"omari", "measurements"},
+        {"version", version},
+        {"grid", QJsonObject{{"size", QJsonArray{grid.nx, grid.ny, grid.nz}},
+                             {"voxel_mm", QJsonArray{grid.sx, grid.sy, grid.sz}}}},
+        {"measurements", list}};
+    return QJsonDocument(object).toJson(QJsonDocument::Indented);
+}
+
+Read parse(const QByteArray &bytes, const Grid &grid) {
+    if (bytes.size() > maxBytes)
+        return failed("too-large");
+    QJsonParseError problem;
+    const QJsonDocument document = QJsonDocument::fromJson(bytes, &problem);
+    if (problem.error != QJsonParseError::NoError || !document.isObject())
+        return failed("json");
+    const QJsonObject object = document.object();
+    qint64 written = 0;
+    if (object.value("omari").toString() != "measurements" || !integer(object.value("version"), &written) || written < 1)
+        return failed("json");
+    if (written > version)
+        return failed("version");
+
+    const QJsonObject on = object.value("grid").toObject();
+    double size[3], spacing[3];
+    if (!triple(on.value("size"), size) || !triple(on.value("voxel_mm"), spacing))
+        return failed("json");
+    if (size[0] != grid.nx || size[1] != grid.ny || size[2] != grid.nz || !sameSpacing(spacing[0], grid.sx)
+        || !sameSpacing(spacing[1], grid.sy) || !sameSpacing(spacing[2], grid.sz))
+        return failed("grid");
+
+    if (!object.value("measurements").isArray())
+        return failed("json");
+    const QJsonArray list = object.value("measurements").toArray();
+    if (list.size() > maxMeasurements)
+        return failed("too-large");
+    Read read;
+    read.exists = true;
+    for (const QJsonValue &value : list) {
+        Entry e;
+        if (entry(value, grid, &e))
+            read.entries << e;
+        else
+            ++read.skipped;
+    }
+    if (read.skipped > 0)
+        read.error = "partial";
+    return read;
+}
+
+Read read(const QString &path, const Grid &grid) {
+    const QFileInfo info(path);
+    if (!info.exists())
+        return {};
+    if (!info.isFile())
+        return failed("unreadable");
+    if (info.size() > maxBytes)
+        return failed("too-large");
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return failed("unreadable");
+    // Read no further than the bound, whatever the file has grown to since.
+    const QByteArray bytes = file.read(maxBytes + 1);
+    if (file.error() != QFileDevice::NoError)
+        return failed("unreadable");
+    return parse(bytes, grid);
+}
+
+}
