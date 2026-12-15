@@ -47,6 +47,8 @@
 //   intent              what the values mean, by the file's own name (NIfTI)
 //   aux-file            a file the header names beside it (NIfTI)
 //   manufacturer, model, institution   as in the file
+//   left-out            how many images of an unfinished last volume of a
+//                       DICOM time series were left out
 // Numbers are written in C-locale form without units, and several values of
 // one key are separated by " / ". A key is only present when the file has it.
 struct Detail {
@@ -115,6 +117,12 @@ struct SeriesInfo {
     int number = 0;
     int images = 0;
     int columns = 0, rows = 0;
+    // A series that doesn't fit one grid is cut into parts, each a series of
+    // its own: by plane when its slices lie several ways (0 axial, 1
+    // coronal, 2 sagittal; -1 otherwise), and numbered from 1 when parts in
+    // one plane are several (0 otherwise).
+    int plane = -1;
+    int part = 0;
 };
 
 struct LoadResult {

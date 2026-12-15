@@ -1,7 +1,9 @@
-// Reads uncompressed DICOM images and gathers the files of one series into a
-// volume. It parses only what a viewer needs: the image's size and encoding,
-// where the slice sits in the patient, the pixels, and the few details about
-// the patient and the acquisition that a viewer shows.
+// Reads DICOM images and gathers the files of one series into a volume. It
+// parses only what a viewer needs: the image's size and encoding, where each
+// slice sits in the patient, the pixels, and the few details about the
+// patient and the acquisition that a viewer shows. An enhanced multi-frame
+// file is taken apart into its frames, each placed, rescaled and ordered by
+// what its functional groups say, and then gathered like separate files.
 
 #include "volume.h"
 
@@ -14,6 +16,8 @@
 #include <QDate>
 #include <QFileInfo>
 #include <QHash>
+#include <QMap>
+#include <QSet>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QStringDecoder>
@@ -22,12 +26,15 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <array>
+#include <tuple>
 #include <cmath>
 #include <cstring>
 #include <numeric>
 
 namespace {
 
+// One image: a file of its own, or one frame of a multi-frame file.
 struct Slice {
     QString path;
     QString series;
@@ -45,15 +52,64 @@ struct Slice {
     double orientation[6] = {1, 0, 0, 0, 1, 0};
     qint64 pixelOffset = -1;
     quint32 pixelLength = 0;
+    // Which of the file's frames this is.
+    int frame = 0;
+    // The echo time, which differs between the volumes of a multi-echo scan.
+    bool hasEcho = false;
+    double echo = 0;
+    // What an enhanced file says about the frame: the stack it belongs to,
+    // its kind (magnitude, phase, a field map...), and where it falls along
+    // each of the file's dimensions, which orders the frames at one place.
+    QByteArray stack, type, component;
+    QList<quint32> dimensions;
+    // Which volume of a time series the image belongs to, when it says:
+    // the temporal position of an enhanced frame or of a classic image.
+    bool hasTemporal = false;
+    quint32 temporal = 0;
+    // The image's own id, which a copy of the same image shares.
+    QByteArray sop;
+    // How a series that doesn't fit one grid is cut into parts: the plane
+    // of each part when the series' slices lie several ways, and which part
+    // it is when parts of one plane are several. -1 and 0 when not cut so.
+    int plane = -1;
+    int part = 0;
+    // Set when the slices of a part can't be put in evenly spaced stacks.
+    bool uneven = false;
     // Where the slice sits along the series' normal, for sorting.
     double along = 0;
     // The undecoded values of the elements behind Volume::details, by tag.
     QHash<quint32, QByteArray> details;
 };
 
+// What an enhanced multi-frame file says about one frame in its per-frame
+// functional groups, or about every frame in its shared ones.
+struct FrameInfo {
+    bool hasPosition = false, hasOrientation = false, hasSpacing = false, hasThickness = false, hasBetween = false;
+    bool hasSlope = false, hasIntercept = false, hasEcho = false, hasContent = false;
+    double position[3] = {0, 0, 0};
+    double orientation[6] = {0, 0, 0, 0, 0, 0};
+    double rowSpacing = 0, columnSpacing = 0, thickness = 0, between = 0;
+    double slope = 1, intercept = 0, echo = 0;
+    QByteArray stack, type, component;
+    QList<quint32> dimensions;
+    bool hasTemporal = false;
+    quint32 temporal = 0;
+};
+
+// A file's header: the file itself, and what its functional groups say.
+struct Header {
+    Slice file;
+    FrameInfo shared;
+    QList<FrameInfo> frames;
+    bool hasGroups = false;
+};
+
+const quint32 sharedGroups = 0x52009229;
+const quint32 perFrameGroups = 0x52009230;
+
 // The elements the details come from. Group 0018 holds the acquisition, which
-// an enhanced multi-frame file keeps inside sequences, so those are also
-// taken from there when the top level doesn't have them.
+// an enhanced multi-frame file keeps inside its functional groups, so those
+// are also taken from there when the top level doesn't have them.
 bool isDetail(quint32 tag) {
     switch (tag) {
     case 0x00080005: // SpecificCharacterSet
@@ -69,11 +125,25 @@ bool isDetail(quint32 tag) {
     return false;
 }
 
+// The sequences an enhanced file's frames are described in. Written without
+// value representations and with a length, a sequence only shows itself by
+// its tag.
+bool isGroupSequence(quint32 tag) {
+    switch (tag) {
+    case sharedGroups: case perFrameGroups:
+    case 0x00209111: case 0x00209113: case 0x00209116: case 0x00289110: case 0x00289145:
+    case 0x00189226: case 0x00189114: case 0x00189112: case 0x00189119: case 0x00189006:
+    case 0x00189042: case 0x00189125: case 0x00189115: case 0x00189117:
+        return true;
+    }
+    return false;
+}
+
 const quint32 undefinedLength = 0xFFFFFFFF;
 
 class Parser {
 public:
-    Parser(const uchar *data, qint64 size, Slice *slice) : d(data), n(size), s(slice) {}
+    Parser(const uchar *data, qint64 size, Header *header) : d(data), n(size), h(header), s(&header->file) {}
 
     // False when the bytes are not a DICOM image this reader can follow.
     bool parse() {
@@ -142,6 +212,7 @@ private:
                     return true;
                 }
             }
+            const quint32 tag = (quint32(group) << 16) | element;
             const bool isExplicit = m_explicit || group == 0x0002;
             quint32 length;
             qint64 value;
@@ -163,6 +234,7 @@ private:
             } else {
                 length = u32(position + 4);
                 value = position + 8;
+                sequence = isGroupSequence(tag);
             }
 
             if (group == 0x7FE0 && element == 0x0010 && depth == 0) {
@@ -175,8 +247,13 @@ private:
                 const qint64 sequenceEnd = length == undefinedLength ? end : value + length;
                 if (sequenceEnd > end)
                     return false;
+                // Which sequences this one sits in, and so which frame the
+                // items of the per-frame groups describe.
+                m_path << tag;
+                if (depth == 0 && (tag == sharedGroups || tag == perFrameGroups))
+                    h->hasGroups = true;
                 qint64 at = value;
-                while (at + 8 <= sequenceEnd) {
+                for (int item = 0; at + 8 <= sequenceEnd; ++item) {
                     const quint16 itemElement = u16(at + 2);
                     const quint32 itemLength = u32(at + 4);
                     if (u16(at) != 0xFFFE)
@@ -184,6 +261,11 @@ private:
                     at += 8;
                     if (itemElement == 0xE0DD)
                         break;
+                    if (depth == 0 && tag == perFrameGroups) {
+                        m_frame = item;
+                        if (h->frames.size() <= item)
+                            h->frames.resize(item + 1);
+                    }
                     if (itemLength == undefinedLength) {
                         if (!elements(at, sequenceEnd, depth + 1))
                             return false;
@@ -196,41 +278,129 @@ private:
                         at += itemLength;
                     }
                 }
+                m_path.removeLast();
                 position = length == undefinedLength ? at : sequenceEnd;
                 continue;
             }
 
             if (value + length > end)
                 return false;
-            record(group, element, value, length, depth);
+            record(tag, value, length, depth);
             position = value + length;
         }
         return true;
     }
 
-    void record(quint16 group, quint16 element, qint64 at, quint32 length, int depth) {
-        const quint32 tag = (quint32(group) << 16) | element;
-        if (isDetail(tag) && (depth == 0 || (group == 0x0018 && !s->details.contains(tag)))) {
+    // The frame a value inside the functional groups describes: every frame
+    // for the shared groups. Only an element straight inside one of the
+    // groups' own sequences counts, not one in a vendor's private copy.
+    FrameInfo *frameInfo() {
+        if (m_path.size() != 2)
+            return nullptr;
+        if (m_path[0] == sharedGroups)
+            return &h->shared;
+        if (m_path[0] == perFrameGroups && m_frame >= 0 && m_frame < h->frames.size())
+            return &h->frames[m_frame];
+        return nullptr;
+    }
+
+    void recordFrame(FrameInfo *f, quint32 within, quint32 tag, qint64 at, quint32 length) {
+        auto ul = [&] {
+            QList<quint32> values;
+            for (quint32 i = 0; i + 4 <= length; i += 4)
+                values << u32(at + i);
+            return values;
+        };
+        switch ((quint64(within) << 32) | tag) {
+        case 0x0020911300200032ull: {
+            const QList<double> v = numbers(at, length);
+            if (v.size() >= 3) {
+                std::copy_n(v.begin(), 3, f->position);
+                f->hasPosition = true;
+            }
+            break;
+        }
+        case 0x0020911600200037ull: {
+            const QList<double> v = numbers(at, length);
+            if (v.size() >= 6) {
+                std::copy_n(v.begin(), 6, f->orientation);
+                f->hasOrientation = true;
+            }
+            break;
+        }
+        case 0x0028911000280030ull: {
+            const QList<double> v = numbers(at, length);
+            if (v.size() >= 2) {
+                f->rowSpacing = v[0];
+                f->columnSpacing = v[1];
+                f->hasSpacing = true;
+            }
+            break;
+        }
+        case 0x0028911000180050ull: f->thickness = text(at, length).toDouble(); f->hasThickness = true; break;
+        case 0x0028911000180088ull: f->between = text(at, length).toDouble(); f->hasBetween = true; break;
+        case 0x0028914500281052ull: f->intercept = text(at, length).toDouble(); f->hasIntercept = true; break;
+        case 0x0028914500281053ull: {
+            const double slope = text(at, length).toDouble();
+            if (slope != 0) {
+                f->slope = slope;
+                f->hasSlope = true;
+            }
+            break;
+        }
+        case 0x0018911400189082ull:
+            if (length == 8) {
+                f->echo = qFromLittleEndian<double>(d + at);
+                f->hasEcho = std::isfinite(f->echo);
+            }
+            break;
+        case 0x0020911100209056ull: f->stack = text(at, length); f->hasContent = true; break;
+        case 0x0020911100209157ull: f->dimensions = ul(); f->hasContent = true; break;
+        case 0x0020911100209128ull:
+            if (length >= 4) {
+                f->temporal = u32(at);
+                f->hasTemporal = true;
+            }
+            break;
+        case 0x0018922600089007ull: f->type = text(at, length); break;
+        case 0x0018922600089208ull: f->component = text(at, length); break;
+        }
+    }
+
+    void record(quint32 tag, qint64 at, quint32 length, int depth) {
+        const quint16 group = tag >> 16;
+        const bool inGroups = !m_path.isEmpty() && (m_path[0] == sharedGroups || m_path[0] == perFrameGroups);
+        if (isDetail(tag) && (depth == 0 || (group == 0x0018 && inGroups && !s->details.contains(tag)))) {
             // EffectiveEchoTime is a binary double, which trimming would spoil.
             s->details.insert(tag, tag == 0x00189082 ? QByteArray(reinterpret_cast<const char *>(d + at), length)
                                                      : text(at, length));
         }
-        // An enhanced multi-frame file keeps its geometry inside sequences;
-        // the first one found there stands for the file.
         if (depth > 0) {
-            switch (tag) {
-            case 0x00280030: case 0x00180050: case 0x00180088: case 0x00200032: case 0x00200037: break;
-            default: return;
-            }
+            if (FrameInfo *f = frameInfo())
+                recordFrame(f, m_path[1], tag, at, length);
+            return;
         }
         switch (tag) {
         case 0x00020010: s->transferSyntax = text(at, length); break;
         case 0x00080060: s->modality = QString::fromLatin1(text(at, length)); break;
+        case 0x00080018: s->sop = text(at, length); break;
         case 0x0008103E: s->description = QString::fromUtf8(text(at, length)); break;
+        case 0x00180081: {
+            bool ok = false;
+            s->echo = text(at, length).split('\\').constFirst().toDouble(&ok);
+            s->hasEcho = ok && std::isfinite(s->echo);
+            break;
+        }
         case 0x0020000E: s->series = QString::fromLatin1(text(at, length)); break;
         case 0x00200011: s->seriesNumber = text(at, length).toInt(); break;
         case 0x00200012: s->acquisition = text(at, length).toInt(); break;
         case 0x00200013: s->instance = text(at, length).toInt(); break;
+        case 0x00200100: {
+            bool ok = false;
+            s->temporal = text(at, length).toUInt(&ok);
+            s->hasTemporal = ok;
+            break;
+        }
         case 0x00280002: if (length >= 2) s->samples = u16(at); break;
         case 0x00280004: s->inverted = text(at, length) == "MONOCHROME1"; break;
         case 0x00280008: s->frames = std::max(1, text(at, length).toInt()); break;
@@ -248,17 +418,17 @@ private:
         }
         case 0x00280030: {
             const QList<double> v = numbers(at, length);
-            if (v.size() >= 2 && s->rowSpacing == 0) {
+            if (v.size() >= 2) {
                 s->rowSpacing = v[0];
                 s->columnSpacing = v[1];
             }
             break;
         }
-        case 0x00180050: if (s->thickness == 0) s->thickness = text(at, length).toDouble(); break;
-        case 0x00180088: if (s->between == 0) s->between = text(at, length).toDouble(); break;
+        case 0x00180050: s->thickness = text(at, length).toDouble(); break;
+        case 0x00180088: s->between = text(at, length).toDouble(); break;
         case 0x00200032: {
             const QList<double> v = numbers(at, length);
-            if (v.size() >= 3 && !s->hasPosition) {
+            if (v.size() >= 3) {
                 std::copy_n(v.begin(), 3, s->position);
                 s->hasPosition = true;
             }
@@ -266,7 +436,7 @@ private:
         }
         case 0x00200037: {
             const QList<double> v = numbers(at, length);
-            if (v.size() >= 6 && !s->hasOrientation) {
+            if (v.size() >= 6) {
                 std::copy_n(v.begin(), 6, s->orientation);
                 s->hasOrientation = true;
             }
@@ -277,15 +447,108 @@ private:
 
     const uchar *d;
     qint64 n;
+    Header *h;
     Slice *s;
     bool m_explicit = true;
     // Whether the encoding of the data after the file's header is known yet.
     bool m_settled = false;
     bool m_stopped = false;
+    QList<quint32> m_path;
+    int m_frame = -1;
 };
 
-// The file's header, without its pixels.
-bool readHeader(const QString &path, Slice *slice, bool needsPreamble) {
+// Gives a frame what its functional groups say, over what the file says.
+void apply(const FrameInfo &f, Slice *s) {
+    if (f.hasPosition) {
+        std::copy_n(f.position, 3, s->position);
+        s->hasPosition = true;
+    }
+    if (f.hasOrientation) {
+        std::copy_n(f.orientation, 6, s->orientation);
+        s->hasOrientation = true;
+    }
+    if (f.hasSpacing) {
+        s->rowSpacing = f.rowSpacing;
+        s->columnSpacing = f.columnSpacing;
+    }
+    if (f.hasThickness)
+        s->thickness = f.thickness;
+    if (f.hasBetween)
+        s->between = f.between;
+    if (f.hasSlope)
+        s->slope = f.slope;
+    if (f.hasIntercept)
+        s->intercept = f.intercept;
+    if (f.hasEcho) {
+        s->echo = f.echo;
+        s->hasEcho = true;
+    }
+    if (!f.stack.isNull())
+        s->stack = f.stack;
+    if (!f.type.isNull())
+        s->type = f.type;
+    if (!f.component.isNull())
+        s->component = f.component;
+    if (f.hasContent && !f.dimensions.isEmpty())
+        s->dimensions = f.dimensions;
+    if (f.hasTemporal) {
+        s->temporal = f.temporal;
+        s->hasTemporal = true;
+    }
+}
+
+// The image of each of the file's frames. The number of frames comes from
+// the header, which may claim more than the file can hold: only as many as
+// its pixel data has room for are made, and reading the pixels then finds
+// the file cut short.
+QList<Slice> framesOf(const Header &header, const uchar *data, qint64 fileSize) {
+    const Slice &file = header.file;
+    if (file.frames == 1 && !header.hasGroups)
+        return {file};
+    qint64 room = 1;
+    if (file.pixelOffset >= 0 && file.pixelOffset < fileSize) {
+        if (file.pixelLength == undefinedLength) {
+            // Compressed: no more frames than the items after the table.
+            qint64 items = -1;
+            for (qint64 at = file.pixelOffset; at + 8 <= fileSize && items < file.frames;) {
+                if (qFromLittleEndian<quint16>(data + at) != 0xFFFE || qFromLittleEndian<quint16>(data + at + 2) != 0xE000)
+                    break;
+                ++items;
+                at += 8 + qint64(qFromLittleEndian<quint32>(data + at + 4));
+            }
+            room = items;
+        } else {
+            const qint64 perFrame = qint64(file.rows) * file.columns * std::max(1, file.samples) * std::max(1, file.bits / 8);
+            room = perFrame > 0 ? (fileSize - file.pixelOffset) / perFrame : 1;
+        }
+    }
+    const int count = int(std::clamp<qint64>(room, 1, file.frames));
+    QList<Slice> out;
+    out.reserve(count);
+    const bool positioned = header.shared.hasPosition
+        || std::any_of(header.frames.begin(), header.frames.end(), [](const FrameInfo &f) { return f.hasPosition; });
+    for (int i = 0; i < count; ++i) {
+        Slice slice = file;
+        slice.frame = i;
+        apply(header.shared, &slice);
+        if (i < header.frames.size())
+            apply(header.frames[i], &slice);
+        if (!positioned && file.frames > 1 && slice.hasPosition) {
+            // An older multi-frame file gives one position: its frames are
+            // taken to run from there along the normal, a slice apart.
+            const double *o = slice.orientation;
+            const double normal[3] = {o[1] * o[5] - o[2] * o[4], o[2] * o[3] - o[0] * o[5], o[0] * o[4] - o[1] * o[3]};
+            const double step = slice.between > 0 ? slice.between : slice.thickness > 0 ? slice.thickness : 1;
+            for (int a = 0; a < 3; ++a)
+                slice.position[a] += i * step * normal[a];
+        }
+        out << slice;
+    }
+    return out;
+}
+
+// The file's images, without their pixels.
+bool readHeader(const QString &path, QList<Slice> *slices, bool needsPreamble) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size() < 136)
         return false;
@@ -294,8 +557,12 @@ bool readHeader(const QString &path, Slice *slice, bool needsPreamble) {
         return false;
     if (needsPreamble && std::memcmp(data + 128, "DICM", 4) != 0)
         return false;
-    slice->path = path;
-    return Parser(data, file.size(), slice).parse();
+    Header header;
+    header.file.path = path;
+    if (!Parser(data, file.size(), &header).parse())
+        return false;
+    *slices << framesOf(header, data, file.size());
+    return true;
 }
 
 bool plainEncoding(const QByteArray &syntax) {
@@ -369,7 +636,7 @@ bool frames(const uchar *data, qint64 size, const Slice &slice, QList<QByteArray
         out->append(fragments.join());
     } else if (fragments.size() == slice.frames) {
         *out = fragments;
-    } else if (table.size() >= slice.frames * 4) {
+    } else if (table.size() >= qint64(slice.frames) * 4) {
         // Frames split over several fragments: the table says where each
         // starts, counted from the first fragment's item header.
         QByteArray all;
@@ -490,8 +757,15 @@ QByteArray decodeWithFfmpeg(const QString &ffmpeg, const QString &format, const 
     return process.readAllStandardOutput();
 }
 
-// Copies one file's frames into the volume, starting at slice `z`.
-Problem readPixels(const Slice &slice, Volume *volume, int z, const QString &ffmpeg) {
+// Where one frame of a file goes in the volume, and the rescale it takes.
+struct Placement {
+    int frame;
+    qsizetype slice;
+    double slope, intercept;
+};
+
+// Copies frames of one file into the volume, each to its own slice.
+Problem readPixels(const Slice &slice, const QList<Placement> &placements, Volume *volume, const QString &ffmpeg) {
     const Problem damaged{"truncated", QFileInfo(slice.path).fileName()};
     QFile file(slice.path);
     if (!file.open(QIODevice::ReadOnly))
@@ -569,11 +843,16 @@ Problem readPixels(const Slice &slice, Volume *volume, int z, const QString &ffm
     // Signed samples narrower than their container carry their sign in the
     // highest stored bit.
     const int shift = 32 - stored;
-    float *to = volume->voxels.data() + qsizetype(z) * slice.rows * slice.columns;
-    for (qint64 i = 0; i < count; ++i) {
-        const quint32 raw = (width == 1 ? from[i] : qFromLittleEndian<quint16>(from + i * 2)) >> stretched;
-        const double v = isSigned ? double(qint32(raw << shift) >> shift) : double(raw) - offset;
-        to[i] = float(v * slice.slope + slice.intercept);
+    for (const Placement &placement : placements) {
+        if (placement.frame < 0 || placement.frame >= slice.frames)
+            return damaged;
+        const uchar *frame = from + qsizetype(placement.frame) * perFrame * width;
+        float *to = volume->voxels.data() + placement.slice * perFrame;
+        for (qint64 i = 0; i < perFrame; ++i) {
+            const quint32 raw = (width == 1 ? frame[i] : qFromLittleEndian<quint16>(frame + i * 2)) >> stretched;
+            const double v = isSigned ? double(qint32(raw << shift) >> shift) : double(raw) - offset;
+            to[i] = float(v * placement.slope + placement.intercept);
+        }
     }
     return {};
 }
@@ -648,7 +927,9 @@ QString numbers(const QByteArray &raw) {
 }
 
 // The details, in the order volume.h lists them.
-QList<Detail> details(const Slice &slice) {
+// `echoes`, when the images give theirs, are the echo times of the volumes in
+// their order, which stand for the file's own.
+QList<Detail> details(const Slice &slice, const QStringList *echoes) {
     const QHash<quint32, QByteArray> &raw = slice.details;
     const QByteArray charset = raw.value(0x00080005);
     QList<Detail> out;
@@ -689,9 +970,9 @@ QList<Detail> details(const Slice &slice) {
     }
     add("sequence", sequence);
     add("tr", numbers(raw.value(0x00180080)));
-    QString te = numbers(raw.value(0x00180081));
+    QString te = echoes ? echoes->join(" / ") : numbers(raw.value(0x00180081));
     const QByteArray effective = raw.value(0x00189082);
-    if (te.isEmpty() && effective.size() == 8) {
+    if (!echoes && te.isEmpty() && effective.size() == 8) {
         // A binary double, little-endian like everything this reader takes.
         const double value = qFromLittleEndian<double>(effective.constData());
         if (std::isfinite(value) && value > 0)
@@ -723,13 +1004,279 @@ QList<Detail> details(const Slice &slice) {
     return out;
 }
 
+// The volumes of a time series that was stopped before its last volume was
+// whole: `runs` counts the images at each position, sorted by position and
+// then time, and `most` is the most at any. Only when every position has
+// `most` or one fewer, and the images missing are all of the last volume by
+// what the images say (their temporal position or acquisition number), are
+// the volumes before it kept in `complete`.
+bool completeVolumes(const QList<Slice> &slices, const QList<int> &runs, int most, QList<Slice> *complete) {
+    if (most < 2 || std::any_of(runs.begin(), runs.end(), [&](int run) { return run != most && run != most - 1; }))
+        return false;
+    // Which volume an image belongs to, by a number that differs between them.
+    const bool byTemporal = std::all_of(slices.begin(), slices.end(), [](const Slice &s) { return s.hasTemporal; })
+        && std::any_of(slices.begin(), slices.end(), [&](const Slice &s) { return s.temporal != slices.first().temporal; });
+    const bool byAcquisition
+        = std::any_of(slices.begin(), slices.end(), [&](const Slice &s) { return s.acquisition != slices.first().acquisition; });
+    if (!byTemporal && !byAcquisition)
+        return false;
+    auto volumeOf = [&](const Slice &s) { return byTemporal ? qint64(s.temporal) : qint64(s.acquisition); };
+    // Every position holds the same volumes before the last.
+    QList<qint64> expected;
+    complete->clear();
+    int at = 0;
+    for (int run : runs) {
+        QList<qint64> found;
+        for (int i = 0; i < most - 1; ++i)
+            found << volumeOf(slices[at + i]);
+        std::sort(found.begin(), found.end());
+        if (expected.isEmpty())
+            expected = found;
+        if (found != expected)
+            return false;
+        for (int i = 0; i < most - 1; ++i)
+            *complete << slices[at + i];
+        at += run;
+    }
+    return true;
+}
+
+// The place of a slice along a normal, to a micrometre, which groups the
+// images taken at one place.
+qint64 placeOf(double along) {
+    return qRound64(along * 1000);
+}
+
+void normalOf(const double *o, double *normal) {
+    normal[0] = o[1] * o[5] - o[2] * o[4];
+    normal[1] = o[2] * o[3] - o[0] * o[5];
+    normal[2] = o[0] * o[4] - o[1] * o[3];
+}
+
+bool sameGap(double gap, double step) {
+    return std::abs(gap - step) <= std::max(0.05 * std::abs(step), 0.01);
+}
+
+// Sorted places cut into runs that are each evenly spaced: by the most
+// common gap first, and what that leaves on its own by its own gaps.
+QList<QList<double>> evenRuns(const QList<double> &places) {
+    if (places.size() <= 2)
+        return {places};
+    QList<double> gaps;
+    for (int i = 0; i + 1 < places.size(); ++i)
+        gaps << places[i + 1] - places[i];
+    int best = 0, bestCount = 0;
+    for (int i = 0; i < gaps.size(); ++i) {
+        const int count = std::count_if(gaps.begin(), gaps.end(), [&](double gap) { return sameGap(gap, gaps[i]); });
+        if (count > bestCount) {
+            best = i;
+            bestCount = count;
+        }
+    }
+    QList<QList<double>> runs;
+    if (bestCount == gaps.size() && std::all_of(gaps.begin(), gaps.end(), [&](double gap) {
+            return sameGap(gap, gaps[best]);
+        }))
+        return {places};
+    if (bestCount == 1) {
+        for (double place : places)
+            runs << QList<double>{place};
+        return runs;
+    }
+    const double step = gaps[best];
+    QList<double> loose;
+    auto flush = [&] {
+        if (!loose.isEmpty())
+            runs << evenRuns(loose);
+        loose.clear();
+    };
+    for (int i = 0; i < places.size();) {
+        int j = i;
+        while (j + 1 < places.size() && sameGap(places[j + 1] - places[j], step))
+            ++j;
+        if (j > i) {
+            flush();
+            runs << places.mid(i, j - i + 1);
+        } else {
+            loose << places[i];
+        }
+        i = j + 1;
+    }
+    flush();
+    return runs;
+}
+
+// Cuts each series into parts that each fit one grid, and names them: an
+// enhanced file's stacks and kinds of image (magnitude and phase, say);
+// slices that lie different ways (a localizer's three planes, a spine's
+// tilted slabs); and parallel slices that aren't evenly spaced (slabs apart,
+// a slice missing), as evenly spaced runs. The first part, by the images'
+// own numbers and ids, keeps the series' id and the others add "#2", "#3"...
+// to it, so the ids are the same whichever file is opened.
+void cutIntoParts(QList<Slice> &found) {
+    QHash<QString, QList<int>> bySeries;
+    for (int i = 0; i < found.size(); ++i)
+        bySeries[found[i].series] << i;
+    auto kindOf = [](const Slice &slice) { return slice.stack + '\x1f' + slice.type + '\x1f' + slice.component; };
+
+    for (auto it = bySeries.cbegin(); it != bySeries.cend(); ++it) {
+        const QList<int> &members = it.value();
+        // The kinds, and the ways the slices lie.
+        QList<QByteArray> kinds;
+        QList<std::array<double, 6>> orientations;
+        QHash<int, int> kindOf_, orientationOf;
+        for (int i : members) {
+            const Slice &slice = found[i];
+            const QByteArray kind = kindOf(slice);
+            if (!kinds.contains(kind))
+                kinds << kind;
+            kindOf_.insert(i, kinds.indexOf(kind));
+            int orientation = -1;
+            if (slice.hasOrientation) {
+                for (int o = 0; o < orientations.size() && orientation < 0; ++o) {
+                    bool same = true;
+                    for (int c = 0; c < 6; ++c)
+                        same = same && std::abs(orientations[o][c] - slice.orientation[c]) <= 1e-3;
+                    if (same)
+                        orientation = o;
+                }
+                if (orientation < 0) {
+                    orientation = orientations.size();
+                    std::array<double, 6> o;
+                    std::copy_n(slice.orientation, 6, o.begin());
+                    orientations << o;
+                }
+            }
+            orientationOf.insert(i, orientation);
+        }
+
+        struct Part {
+            int kind, orientation;
+            QList<int> members;
+        };
+        QList<Part> parts;
+        QMap<std::pair<int, int>, QList<int>> groups;
+        for (int i : members)
+            groups[{kindOf_.value(i), orientationOf.value(i)}] << i;
+        for (auto g = groups.cbegin(); g != groups.cend(); ++g) {
+            const QList<int> &group = g.value();
+            const bool placed = g.key().second >= 0
+                && std::all_of(group.begin(), group.end(), [&](int i) { return found[i].hasPosition; });
+            if (!placed) {
+                parts << Part{g.key().first, g.key().second, group};
+                continue;
+            }
+            double normal[3];
+            normalOf(orientations[g.key().second].data(), normal);
+            QMap<qint64, double> places;
+            for (int i : group) {
+                const double *p = found[i].position;
+                const double along = p[0] * normal[0] + p[1] * normal[1] + p[2] * normal[2];
+                places.insert(placeOf(along), along);
+            }
+            const QList<QList<double>> runs = evenRuns(places.values());
+            const qsizetype single = std::count_if(runs.begin(), runs.end(), [](const QList<double> &run) {
+                return run.size() == 1;
+            });
+            if (runs.size() > 1 && single * 2 > runs.size()) {
+                // No sensible stack: kept whole, and refused when opened.
+                for (int i : group)
+                    found[i].uneven = true;
+                parts << Part{g.key().first, g.key().second, group};
+                continue;
+            }
+            QHash<qint64, int> runOf;
+            for (int r = 0; r < runs.size(); ++r) {
+                for (double place : runs[r])
+                    runOf.insert(placeOf(place), r);
+            }
+            QList<Part> cut(runs.size(), Part{g.key().first, g.key().second, {}});
+            for (int i : group) {
+                const double *p = found[i].position;
+                cut[runOf.value(placeOf(p[0] * normal[0] + p[1] * normal[1] + p[2] * normal[2]))].members << i;
+            }
+            parts << cut;
+        }
+        if (parts.size() < 2)
+            continue;
+
+        // In the order of their first images by number, then id, then name:
+        // what the files say, not the order they were read in.
+        auto first = [&](const Part &part) {
+            auto key = [&](int i) {
+                const Slice &slice = found[i];
+                return std::make_tuple(slice.instance, slice.sop, slice.frame, slice.path);
+            };
+            auto best = key(part.members.first());
+            for (int i : part.members)
+                best = std::min(best, key(i));
+            return best;
+        };
+        std::stable_sort(parts.begin(), parts.end(), [&](const Part &x, const Part &y) { return first(x) < first(y); });
+
+        // What tells the kinds apart: the stack, and the parts of the frame
+        // type that differ, else the complex component.
+        QList<QString> kindLabels(kinds.size());
+        if (kinds.size() > 1) {
+            QList<QList<QByteArray>> fields;
+            for (const QByteArray &kind : kinds) {
+                const QList<QByteArray> f = kind.split('\x1f');
+                fields << (QList<QByteArray>{f[0]} + f[1].split('\\'));
+            }
+            for (int k = 0; k < kinds.size(); ++k) {
+                QStringList label;
+                for (int p = 0; p < fields[k].size(); ++p) {
+                    if (std::any_of(fields.begin(), fields.end(), [&](const QList<QByteArray> &other) {
+                            return other.value(p) != fields[k][p];
+                        }))
+                        label << QString::fromLatin1(fields[k][p]).trimmed();
+                }
+                label.removeAll(QString());
+                if (label.isEmpty())
+                    label << QString::fromLatin1(kinds[k].split('\x1f').value(2));
+                kindLabels[k] = label.join(' ');
+            }
+        }
+        // The plane each part lies nearest, when they lie several ways: 0
+        // axial, 1 coronal, 2 sagittal.
+        auto planeOf = [&](const Part &part) {
+            if (orientations.size() < 2 || part.orientation < 0)
+                return -1;
+            double normal[3];
+            normalOf(orientations[part.orientation].data(), normal);
+            const int axis = std::abs(normal[0]) >= std::abs(normal[1]) && std::abs(normal[0]) >= std::abs(normal[2]) ? 0
+                : std::abs(normal[1]) >= std::abs(normal[2])                                                       ? 1
+                                                                                                                     : 2;
+            return 2 - axis;
+        };
+        // Parts that kind and plane don't tell apart are numbered.
+        QMap<std::pair<int, int>, int> sharing, numbered;
+        for (const Part &part : parts)
+            ++sharing[{part.kind, planeOf(part)}];
+        for (int p = 0; p < parts.size(); ++p) {
+            const Part &part = parts[p];
+            const int plane = planeOf(part);
+            const int number = sharing.value({part.kind, plane}) > 1 ? ++numbered[{part.kind, plane}] : 0;
+            for (int i : part.members) {
+                Slice &slice = found[i];
+                if (p > 0)
+                    slice.series += "#" + QString::number(p + 1);
+                if (!kindLabels[part.kind].isEmpty())
+                    slice.description = (slice.description + " (" + kindLabels[part.kind] + ")").trimmed();
+                slice.plane = plane;
+                slice.part = number;
+            }
+        }
+    }
+}
+
 }
 
 namespace scan {
 
 LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId) {
     QList<Slice> found;
-    Slice opened;
+    QString openedPath;
 
     if (isFolder) {
         // A folder exported from a scanner or a disc nests its series a few
@@ -738,24 +1285,49 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
         for (int seen = 0; files.hasNext() && seen < 50000; ++seen) {
             // The measurements Omari keeps beside a series are not part of it.
             const QString file = files.next();
-            Slice slice;
-            if (!sidecar::isSidecar(file) && readHeader(file, &slice, true))
-                found << slice;
+            if (!sidecar::isSidecar(file))
+                readHeader(file, &found, true);
         }
         if (found.isEmpty())
             return failure("empty-folder", QFileInfo(path).fileName());
     } else {
-        if (!readHeader(path, &opened, false))
+        // By its full path, as the files beside it are found, or a path
+        // given from the current folder reads the file twice.
+        openedPath = QFileInfo(path).absoluteFilePath();
+        QList<Slice> opened;
+        if (!readHeader(openedPath, &opened, false))
             return failure("unknown", QFileInfo(path).fileName());
         for (const QFileInfo &info : QDir(QFileInfo(path).absolutePath()).entryInfoList(QDir::Files | QDir::Readable)) {
-            Slice slice;
-            if (!sidecar::isSidecar(info.fileName()) && readHeader(info.absoluteFilePath(), &slice, true))
-                found << slice;
+            if (info.absoluteFilePath() != openedPath && !sidecar::isSidecar(info.fileName()))
+                readHeader(info.absoluteFilePath(), &found, true);
         }
-        // A file without the preamble isn't picked up by the scan above.
-        if (std::none_of(found.begin(), found.end(), [&](const Slice &slice) { return slice.path == opened.path; }))
-            found << opened;
+        found = opened + found;
     }
+
+    // In the order of their paths, so that which copy of an image is kept,
+    // and everything after, doesn't hang on the order files were found in.
+    // The opened file stays first, to stand for its series.
+    std::stable_sort(found.begin(), found.end(), [&](const Slice &x, const Slice &y) {
+        const bool xOpened = x.path == openedPath, yOpened = y.path == openedPath;
+        return xOpened != yOpened ? xOpened : x.path < y.path;
+    });
+    // The same image twice (a copy under another name) is taken once.
+    {
+        QSet<QByteArray> seen;
+        QList<Slice> kept;
+        kept.reserve(found.size());
+        for (const Slice &slice : found) {
+            if (!slice.sop.isEmpty()) {
+                const QByteArray id = slice.sop + '/' + QByteArray::number(slice.frame);
+                if (seen.contains(id))
+                    continue;
+                seen.insert(id);
+            }
+            kept << slice;
+        }
+        found = kept;
+    }
+    cutIntoParts(found);
 
     // Every series that is here, for choosing between them.
     LoadResult result;
@@ -770,12 +1342,22 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
             info.number = slice.seriesNumber;
             info.columns = slice.columns;
             info.rows = slice.rows;
+            info.plane = slice.plane;
+            info.part = slice.part;
             result.series << info;
         }
-        result.series[index.value(slice.series)].images += slice.frames;
+        result.series[index.value(slice.series)].images += 1;
     }
-    std::stable_sort(result.series.begin(), result.series.end(), [](const SeriesInfo &a, const SeriesInfo &b) {
-        return a.number < b.number;
+    // By number, and the parts of a series in their order, whatever order
+    // the files were found in.
+    std::sort(result.series.begin(), result.series.end(), [](const SeriesInfo &a, const SeriesInfo &b) {
+        auto key = [](const SeriesInfo &s) {
+            const qsizetype hash = s.id.lastIndexOf('#');
+            bool ok = false;
+            const int part = hash >= 0 ? s.id.mid(hash + 1).toInt(&ok) : 0;
+            return ok ? std::make_tuple(s.number, s.id.left(hash), part) : std::make_tuple(s.number, s.id, 0);
+        };
+        return key(a) < key(b);
     });
 
     // The series that was asked for; else the one the opened file belongs
@@ -785,7 +1367,7 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
         wanted = isFolder ? std::max_element(result.series.begin(), result.series.end(),
                                              [](const SeriesInfo &a, const SeriesInfo &b) { return a.images < b.images; })
                                 ->id
-                          : opened.series;
+                          : found.constFirst().series;
     }
     result.seriesId = wanted;
     auto fail = [&](const QString &error, const QString &detail = {}) {
@@ -794,9 +1376,8 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
         return result;
     };
 
-    Slice chosen = *std::find_if(found.begin(), found.end(), [&](const Slice &slice) { return slice.series == wanted; });
-    if (!isFolder && opened.series == wanted)
-        chosen = opened;
+    // The opened file, first in the list, stands for its series.
+    const Slice chosen = *std::find_if(found.begin(), found.end(), [&](const Slice &slice) { return slice.series == wanted; });
 
     if (!readable(chosen.transferSyntax)) {
         const QString name = encodingName(chosen.transferSyntax);
@@ -820,12 +1401,11 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
     QList<Slice> slices;
     for (const Slice &slice : found) {
         if (slice.series == chosen.series && slice.rows == chosen.rows && slice.columns == chosen.columns
-            && slice.bits == chosen.bits && slice.samples == 1 && slice.frames == chosen.frames
-            && slice.transferSyntax == chosen.transferSyntax && slice.pixelOffset >= 0)
+            && slice.bits == chosen.bits && slice.samples == 1 && slice.transferSyntax == chosen.transferSyntax
+            && slice.pixelOffset >= 0)
             slices << slice;
     }
-    if (chosen.frames > 1)
-        slices = {chosen};
+
     QString firstPath = slices.isEmpty() ? chosen.path : slices.first().path;
     for (const Slice &slice : slices)
         firstPath = std::min(firstPath, slice.path);
@@ -838,41 +1418,71 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
     const bool placed = std::all_of(slices.begin(), slices.end(), [](const Slice &slice) {
         return slice.hasPosition && slice.hasOrientation;
     });
+    // Slices that no evenly spaced stacks could be made of.
+    if (chosen.uneven)
+        return fail("unsupported", "unevenly spaced DICOM");
     for (Slice &slice : slices) {
         slice.along = placed ? slice.position[0] * normal[0] + slice.position[1] * normal[1]
                                    + slice.position[2] * normal[2]
                              : slice.instance;
     }
-    // Within one position, images are in the order they were taken.
+    // Within one position, images are in the order they were taken, and the
+    // frames of a file in the order of its dimensions.
     std::stable_sort(slices.begin(), slices.end(), [](const Slice &a, const Slice &b) {
-        return a.acquisition != b.acquisition ? a.acquisition < b.acquisition : a.instance < b.instance;
+        if (a.acquisition != b.acquisition)
+            return a.acquisition < b.acquisition;
+        if (a.instance != b.instance)
+            return a.instance < b.instance;
+        if (a.dimensions != b.dimensions)
+            return a.dimensions < b.dimensions;
+        return a.frame < b.frame;
     });
     auto place = [](const Slice &slice) { return qRound64(slice.along * 1000); };
     std::stable_sort(slices.begin(), slices.end(), [&](const Slice &a, const Slice &b) { return place(a) < place(b); });
 
     // A time series or a diffusion set has several images at every position:
-    // as many volumes as there are images at each, when that number is the
-    // same throughout.
+    // as many volumes as there are images at each. A different number at
+    // some positions has no one grid, unless a run that was stopped short
+    // left its last volume unfinished: then that volume is left out.
     int positions = slices.size();
     int volumes = 1;
-    if (placed && chosen.frames == 1 && slices.size() > 1) {
+    int leftOut = 0;
+    if (placed && slices.size() > 1) {
         QList<int> runs;
+        QList<double> places;
         for (int i = 0; i < slices.size(); ++i) {
-            if (i > 0 && place(slices[i]) == place(slices[i - 1]))
+            if (i > 0 && place(slices[i]) == place(slices[i - 1])) {
                 ++runs.last();
-            else
+            } else {
                 runs << 1;
+                places << slices[i].along;
+            }
         }
-        if (runs.first() > 1 && std::all_of(runs.begin(), runs.end(), [&](int run) { return run == runs.first(); })) {
-            volumes = runs.first();
-            positions = runs.size();
+        if (std::any_of(runs.begin(), runs.end(), [&](int run) { return run != runs.first(); })) {
+            const int most = *std::max_element(runs.begin(), runs.end());
+            QList<Slice> complete;
+            if (!completeVolumes(slices, runs, most, &complete))
+                return fail("unsupported", "uneven multi-volume DICOM");
+            leftOut = slices.size() - complete.size();
+            slices = complete;
+            for (int &run : runs)
+                run = most - 1;
+        }
+        volumes = runs.first();
+        positions = runs.size();
+        if (positions > 2) {
+            const double step = (places.last() - places.first()) / (positions - 1);
+            for (int i = 1; i < positions; ++i) {
+                if (std::abs(places[i] - places[i - 1] - step) > std::max(0.05 * step, 0.01))
+                    return fail("unsupported", "unevenly spaced DICOM");
+            }
         }
     }
 
     Volume volume;
     volume.nx = chosen.columns;
     volume.ny = chosen.rows;
-    volume.nz = chosen.frames > 1 ? chosen.frames : positions;
+    volume.nz = positions;
     volume.nt = volumes;
     volume.sx = chosen.columnSpacing > 0 ? chosen.columnSpacing : 1;
     volume.sy = chosen.rowSpacing > 0 ? chosen.rowSpacing : 1;
@@ -884,25 +1494,46 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
     }
     volume.description = chosen.description;
     volume.modality = chosen.modality;
-    volume.details = details(chosen);
-    // The first slice along the normal is where voxel (0, 0, 0) lies. A
-    // multi-frame file gives its first frame's position, and its frames are
-    // taken to run along the normal, as the rest of this reader takes them.
-    const Slice &first = chosen.frames > 1 ? chosen : slices.first();
-    volume.located = first.hasPosition && (placed || chosen.frames > 1);
+    // The echo times of the volumes, in their order, when the images say.
+    // None is given as zero (a field map, say).
+    const bool echoed = std::all_of(slices.begin(), slices.begin() + volumes, [](const Slice &s) { return s.hasEcho; });
+    QStringList echoes;
+    for (int t = 0; echoed && t < volumes; ++t) {
+        const QString echo = number(slices[t].echo);
+        if (slices[t].echo > 0 && !echoes.contains(echo))
+            echoes << echo;
+    }
+    volume.details = details(chosen, echoed ? &echoes : nullptr);
+    if (leftOut > 0)
+        volume.details << Detail{"left-out", QString::number(leftOut)};
+    // The first slice along the normal is where voxel (0, 0, 0) lies.
+    const Slice &first = slices.first();
+    volume.located = first.hasPosition && placed;
     if (volume.located)
         std::copy_n(first.position, 3, volume.origin);
     volume.voxels.resize(qsizetype(volume.nx) * volume.ny * volume.nz * volume.nt);
 
-    // Each file fills its own slice, so they are read side by side: a
+    // Each file fills its own slices, so they are read side by side: a
     // compressed series is one ffmpeg run per image.
-    QList<int> order(slices.size());
-    std::iota(order.begin(), order.end(), 0);
-    QList<Problem> problems(slices.size());
-    QtConcurrent::blockingMap(order, [&](int i) {
+    QList<int> files;
+    QHash<QString, int> fileIndex;
+    QList<QList<Placement>> placements;
+    for (int i = 0; i < slices.size(); ++i) {
         // Sorted by position and then time; stored a volume at a time.
-        const int z = volumes > 1 ? (i % volumes) * positions + i / volumes : i;
-        problems[i] = readPixels(slices[i], &volume, z, ffmpeg);
+        const qsizetype z = volumes > 1 ? qsizetype(i % volumes) * positions + i / volumes : i;
+        const Slice &slice = slices[i];
+        if (!fileIndex.contains(slice.path)) {
+            fileIndex.insert(slice.path, files.size());
+            files << i;
+            placements << QList<Placement>();
+        }
+        placements[fileIndex.value(slice.path)] << Placement{slice.frame, z, slice.slope, slice.intercept};
+    }
+    QList<int> order(files.size());
+    std::iota(order.begin(), order.end(), 0);
+    QList<Problem> problems(files.size());
+    QtConcurrent::blockingMap(order, [&](int f) {
+        problems[f] = readPixels(slices[files[f]], placements[f], &volume, ffmpeg);
     });
     for (const Problem &problem : problems) {
         if (!problem.error.isEmpty())
@@ -919,7 +1550,7 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
     // DICOM's patient axes already point left, posterior, superior.
     const double directions[3][3] = {
         {o[0], o[3], normal[0]}, {o[1], o[4], normal[1]}, {o[2], o[5], normal[2]}};
-    result.volume = finish(std::move(volume), directions, chosen.hasOrientation && (placed || chosen.frames > 1));
+    result.volume = finish(std::move(volume), directions, chosen.hasOrientation && placed);
     return result;
 }
 
