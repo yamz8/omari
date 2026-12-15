@@ -30,7 +30,6 @@ ColumnLayout {
     // why the saved ones couldn't be read, if they couldn't.
     property bool unsaved: false
     property string fileProblem: ""
-    readonly property int elision: alignment === Text.AlignRight ? Text.ElideLeft : Text.ElideRight
 
     spacing: 2
 
@@ -91,6 +90,7 @@ ColumnLayout {
         text: qsTr("Zoom %1%").arg(lines.number(lines.zoom * 100, 0))
         color: "#a0a0a0"
         horizontalAlignment: lines.alignment
+        wrapMode: Text.Wrap
     }
     Label {
         objectName: lines.prefix + "probe"
@@ -116,8 +116,7 @@ ColumnLayout {
         text: lines.measured
         color: "#a0a0a0"
         horizontalAlignment: lines.alignment
-        // A long list loses its end, never the words that say what it is.
-        elide: Text.ElideRight
+        wrapMode: Text.Wrap
     }
     Repeater {
         model: lines.selection
@@ -162,6 +161,7 @@ ColumnLayout {
         color: theme.accent
         font.bold: true
         horizontalAlignment: lines.alignment
-        elide: lines.elision
+        // How to use the tool is said in full, however narrow the plate.
+        wrapMode: Text.Wrap
     }
 }

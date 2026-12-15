@@ -537,6 +537,27 @@ QByteArray placedNifti(float sx, float sy, float sz, std::array<float, 3> at, co
     return bytes;
 }
 
+// A made-up head: an n by n by depth grid of 1 mm voxels, bright inside an
+// ellipsoid with a darker core, its axes running left, posterior and
+// superior from `at`, named `name`.
+QByteArray headNifti(int n, int depth, std::array<float, 3> at, const QByteArray &name) {
+    Volume v;
+    v.nx = n, v.ny = n, v.nz = depth, v.nt = 1;
+    v.sx = v.sy = v.sz = 1;
+    for (int z = 0; z < depth; ++z)
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) {
+                const double dx = (x - n / 2.0) / (n * 0.4), dy = (y - n / 2.0) / (n * 0.45), dz = (z - depth / 2.0) / (depth * 0.45);
+                const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+                v.voxels << float(r > 1 ? 0 : r > 0.85 ? 300 : r > 0.5 ? 180 + (x * 7 + y * 3) % 40 : 90);
+            }
+    QByteArray bytes = niftiOf(v);
+    std::memcpy(bytes.data() + 148, name.constData(), std::min<qsizetype>(name.size(), 79));
+    const float rows[3][4] = {{-1, 0, 0, -at[0]}, {0, -1, 0, -at[1]}, {0, 0, 1, at[2]}};
+    putSform(bytes, rows);
+    return bytes;
+}
+
 // The colour the overlay gives a value `t` of the way up its window.
 QRgb hotColor(double t) {
     auto channel = [&](double from) { return qRound(std::clamp(3 * t - from, 0.0, 1.0) * 255); };
@@ -2713,7 +2734,7 @@ private slots:
         QCOMPARE(text("detail-voxel-size"), QString("1 × 2 × 3 mm"));
         QCOMPARE(text("detail-field-of-view"), QString("4 × 6 × 6 mm"));
         QCOMPARE(text("detail-values"), QString("0 to 23"));
-        QCOMPARE(text("detail-first-voxel"), QString("-3, -4, 0 mm (left, posterior, superior)"));
+        QCOMPARE(text("detail-first-voxel"), QString("3 mm right, 4 mm anterior, 0 mm superior"));
         QCOMPARE(text("detail-description"), QString("T1 phantom"));
         QCOMPARE(text("detail-data-type"), QString("int16"));
         QCOMPARE(text("detail-space-label"), QString("Coordinates relative to"));
@@ -3709,6 +3730,13 @@ private slots:
         QVERIFY2(text("selection0").startsWith("Region · "), qPrintable(text("selection0")));
         QCOMPARE(text("selection1"), QString("First scan: mean 17.5 · SD 3.62 · Range 13–22 · 6 voxels"));
         QCOMPARE(text("selection2"), QString("Second scan: mean 16.5 · SD 3.62 · Range 12–21 · 6 voxels"));
+        // In a narrow window the panes' labels say it, and the lines make way
+        // for the slice.
+        const QSize size = window->size();
+        window->resize(720, 600);
+        QTRY_COMPARE(text("selection0"), QString());
+        window->resize(size);
+        QTRY_VERIFY(text("selection0").startsWith("Region · "));
 
         // Its corner is dragged in the first's pane, and both follow: only
         // column 1 is left.
@@ -3771,6 +3799,211 @@ private slots:
         QCOMPARE(labels(first).value(0), QString("Mean 17 · SD 4"));
         // What the pointer read is read again, of the first alone.
         QVERIFY2(!text("probe").contains("second"), qPrintable(text("probe")));
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    // In every layout, at the smallest size Omari asks for, smaller ones a
+    // tiling window manager may give it anyway, and larger ones, in three
+    // languages, with as much to say as there can be: two long-named scans,
+    // a region selected, a tool chosen and a voxel under the pointer.
+    // Nothing that says something overlaps anything else that does, and all
+    // of it is inside the window. OMARI_GRAB_DIR, when set, is where a
+    // picture of each is saved.
+    void windowFitsEverySize() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "en\n"));
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QVERIFY(write(dir.path() + "/t1.nii", headNifti(96, 90, {0, 0, 0}, "sub-01_ses-baseline_acq-mprage_rec-norm_run-1_T1w")));
+        QVERIFY(write(dir.path() + "/flair.nii", headNifti(80, 76, {6, 8, 5}, "sub-01_ses-followup_acq-space_rec-norm_run-2_FLAIR")));
+        FakePicker picker;
+        Backend backend(&picker);
+        backend.openPath(dir.path() + "/t1.nii");
+        QTRY_VERIFY(backend.loaded());
+
+        QQmlApplicationEngine engine;
+        connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QQuickItem *root = window->contentItem();
+        Measurements &m = *backend.measurements();
+        const QString grabs = qEnvironmentVariable("OMARI_GRAB_DIR");
+
+        // A ruler, an angle and a region on the axial slice that shows, the
+        // region near the top right of the slice, under where the lines
+        // beside the picture go, and selected.
+        backend.setPlane(0);
+        const int slice = backend.slice();
+        m.add("ruler", 0, slice, {QPointF(14, 20), QPointF(40, 30)});
+        m.add("angle", 0, slice, {QPointF(20, 70), QPointF(35, 80), QPointF(50, 70)});
+        const int region = m.add("region", 0, slice, {QPointF(56, 8), QPointF(84, 28)});
+        m.add("region", 2, backend.planeView(2)->slice(), {QPointF(30, 20), QPointF(60, 40)});
+        m.select(region);
+
+        // A tiling window manager gives a window less than its minimum when
+        // it shares the screen, as Hyprland does at 561 by 583.
+        window->setMinimumSize(QSize(0, 0));
+        const QList<QSize> sizes = {{561, 583}, {720, 600}, {900, 700}, {1134, 583}, {1400, 900}};
+        const QStringList languages = {"en", "de", "ar"};
+        // Each layout: whether a second scan is open, the layout, and how the
+        // pair shows.
+        struct Layout {
+            const char *name;
+            bool second;
+            int layout;
+            int compare;
+        };
+        const QList<Layout> layouts = {{"single", false, 0, 0},
+                                       {"grid", false, 1, 0},
+                                       {"sidebyside", true, 0, 0},
+                                       {"overlay", true, 0, 1},
+                                       {"gridsecond", true, 1, 1}};
+        for (const Layout &layout : layouts) {
+            if (layout.second && !backend.secondLoaded()) {
+                backend.openSecondPath(dir.path() + "/flair.nii");
+                QTRY_VERIFY(backend.secondLoaded());
+            }
+            backend.setLayout(layout.layout);
+            backend.setCompareMode(layout.compare);
+            backend.setPlane(0);
+            for (const QString &language : languages) {
+                QVERIFY(write(dir.path() + "/language", language.toUtf8() + "\n"));
+                QTRY_COMPARE(translator.language(), language);
+                for (const QSize &size : sizes) {
+                    window->resize(size);
+                    QTRY_COMPARE(window->size(), size);
+                    QTRY_COMPARE(root->width(), double(size.width()));
+                    QTest::qWait(30);
+                    window->setProperty("probed", QVariantMap());
+                    // The region tool, and the pointer on the axial slice.
+                    if (window->property("tool").toString() != "region")
+                        QTest::keyClick(window, Qt::Key_G);
+                    QQuickItem *view = item(root, layout.layout == 1 ? "pane0.view" : "view");
+                    QVERIFY(view);
+                    QPointF at;
+                    QMetaObject::invokeMethod(view, "fromImage", Q_RETURN_ARG(QPointF, at), Q_ARG(double, 48), Q_ARG(double, 60));
+                    QTest::mouseMove(window, view->mapToScene(at).toPoint());
+                    QTRY_VERIFY(window->property("probed").toMap().contains("value"));
+                    QTest::qWait(50);
+                    const QString what = QString("%1-%2-%3x%4").arg(layout.name, language).arg(size.width()).arg(size.height());
+                    const QString where = what + ": ";
+                    const bool roomy = size.width() >= 720 && size.height() >= 583;
+                    auto scene = [](QQuickItem *it) { return it->mapRectToScene(QRectF(0, 0, it->width(), it->height())); };
+                    auto shown = [&](const QString &name) {
+                        QQuickItem *it = item(root, name);
+                        return it && it->isVisible() && it->width() > 0 ? it : nullptr;
+                    };
+                    const QRectF stage = scene(item(root, "stage"));
+                    // Everything that says something, by name, in the scene's pixels.
+                    QList<std::pair<QString, QRectF>> said;
+                    QStringList panes = layout.layout == 1 ? QStringList{"pane0.", "pane1.", "pane2."} : QStringList{""};
+                    if (shown("second"))
+                        panes << "second.";
+                    for (const QString &pane : std::as_const(panes)) {
+                        QQuickItem *paneItem = pane.isEmpty() ? item(root, "view")->parentItem() : shown(pane.chopped(1));
+                        QVERIFY2(paneItem, qPrintable(where + pane));
+                        const QRectF bounds = scene(paneItem);
+                        QVERIFY2(stage.adjusted(-0.5, -0.5, 0.5, 0.5).contains(bounds), qPrintable(where + pane + " leaves the stage"));
+                        for (const char *part : {"caption", "edgeLeft", "edgeRight", "edgeTop", "edgeBottom"})
+                            if (QQuickItem *it = shown(pane + part)) {
+                                QVERIFY2(bounds.adjusted(-0.5, -0.5, 0.5, 0.5).contains(scene(it)), qPrintable(where + pane + part + " leaves its pane"));
+                                said << std::pair{pane + part, scene(it)};
+                            }
+                        // The measurements' labels stay inside their pane.
+                        QQuickItem *view = item(root, pane + "view");
+                        QVariantList plates;
+                        QMetaObject::invokeMethod(view, "labelPlates", Q_RETURN_ARG(QVariantList, plates));
+                        if (pane == (layout.layout == 1 ? "pane0." : ""))
+                            QVERIFY2(plates.size() >= 3, qPrintable(where + pane + "labels missing"));
+                        for (int i = 0; i < plates.size(); ++i) {
+                            const QRectF label = view->mapRectToScene(plates[i].toRectF());
+                            QVERIFY2(bounds.adjusted(-0.5, -0.5, 0.5, 0.5).contains(label), qPrintable(where + pane + "label leaves its pane"));
+                            said << std::pair{pane + "label" + QString::number(i), label};
+                        }
+                    }
+                    // The plates beside the picture, or the panel beside the
+                    // three planes, are inside the stage, and at 720 by 583
+                    // and over hold all they say without scrolling, but for
+                    // the grid's panel in Arabic, whose lines are taller,
+                    // below 900 by 700.
+                    const QStringList boxes = layout.layout == 1 ? QStringList{"panel"} : QStringList{"aboutPlate", "showingPlate"};
+                    for (const QString &box : boxes) {
+                        QQuickItem *it = shown(box);
+                        QVERIFY2(it, qPrintable(where + box));
+                        QVERIFY2(stage.adjusted(-0.5, -0.5, 0.5, 0.5).contains(scene(it)), qPrintable(where + box + " leaves the stage"));
+                        said << std::pair{box, scene(it)};
+                    }
+                    const QStringList scrollers = layout.layout == 1 ? QStringList{"panelView"} : QStringList{"aboutView", "showingView"};
+                    const bool tallScript = language == "ar" && layout.layout == 1 && (size.width() < 900 || size.height() < 700);
+                    for (const QString &name : scrollers) {
+                        QQuickItem *flick = item(root, name);
+                        const double over = flick->property("contentHeight").toDouble() - flick->height();
+                        if (roomy && !tallScript)
+                            QVERIFY2(over <= 0.5, qPrintable(where + name + " scrolls by " + QString::number(over)));
+                    }
+                    // Nothing that says something covers anything else that does.
+                    for (qsizetype i = 0; i < said.size(); ++i)
+                        for (qsizetype j = i + 1; j < said.size(); ++j) {
+                            const QRectF both = said[i].second.intersected(said[j].second);
+                            QVERIFY2(both.width() < 0.5 || both.height() < 0.5,
+                                     qPrintable(where + said[i].first + " covers " + said[j].first));
+                        }
+                    // The lines that say how to use the tool, and what is
+                    // measured, are said in full.
+                    const QString lines = layout.layout == 1 ? "panel." : "";
+                    for (const char *name : {"measuring", "measured", "probe", "compare", "window"})
+                        if (QQuickItem *line = shown(lines + name))
+                            QVERIFY2(!line->property("truncated").toBool(), qPrintable(where + name + " is cut short"));
+                    if (!grabs.isEmpty())
+                        window->grabWindow().save(grabs + "/" + what + ".png");
+                }
+            }
+        }
+        QVERIFY(write(dir.path() + "/language", "en\n"));
+        QTRY_COMPARE(translator.language(), QString("en"));
+
+        // The angle's hint is said in full too, in the narrowest window.
+        window->resize(561, 583);
+        backend.setLayout(0);
+        backend.setCompareMode(0);
+        QTest::keyClick(window, Qt::Key_A);
+        QTRY_VERIFY(item(root, "measuring")->isVisible());
+        QVERIFY(item(root, "measuring")->property("text").toString().startsWith("Angle: "));
+        QVERIFY(!item(root, "measuring")->property("truncated").toBool());
+
+        // On a dark theme, what a popup dims behind it stays dark: the bar
+        // below the picture turns darker, not paler.
+        QVERIFY(!theme.light());
+        window->resize(720, 600);
+        QTRY_COMPARE(window->size(), QSize(720, 600));
+        const QPoint bar(4, 600 - 4);
+        auto lightness = [&] { return window->grabWindow().pixelColor(bar).lightness(); };
+        const int plain = lightness();
+        for (const char *name : {"details", "help"}) {
+            auto *popup = window->findChild<QObject *>(name);
+            QVERIFY(popup);
+            QMetaObject::invokeMethod(popup, "open");
+            QTRY_VERIFY(popup->property("opened").toBool());
+            QVERIFY2(lightness() < plain, name);
+            QMetaObject::invokeMethod(popup, "close");
+            QTRY_VERIFY(!popup->property("visible").toBool());
+        }
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

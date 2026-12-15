@@ -39,7 +39,14 @@ Item {
     // pane beside this one.
     property bool markerShown: false
     property point marker
+    // What else lies over the pane, as rects in its pixels, such as the
+    // window's plates of text: the measurements' labels keep clear of them,
+    // as of the pane's own letters and caption, where there is room.
+    property var covered: []
 
+    // How far down the letter at the top and the caption reach.
+    readonly property real topClear: Math.max(edgeTop.visible ? edgeTop.y + edgeTop.height : 0,
+                                              captionPlate.visible ? captionPlate.y + captionPlate.height : 0) + 4
     readonly property real zoom: view.zoom
     readonly property point offset: view.offset
     readonly property int plane: planeView ? planeView.plane : 0
@@ -79,12 +86,25 @@ Item {
         annotations: pane.annotations
         annotationColor: theme.accent
         labelRadius: Math.min(4, theme.radius)
+        avoid: pane.covered.concat([edgeLeft, edgeRight, edgeTop, edgeBottom, captionPlate])
+                           .filter(it => it.visible === undefined || it.visible)
+                           .map(it => Qt.rect(it.x - view.x, it.y - view.y, it.width, it.height))
     }
 
-    Label { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; anchors.margins: 8; text: pane.planeView ? pane.planeView.leftEdge : ""; color: "#d0d0d0"; font.bold: true; padding: 4; visible: text !== ""; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
-    Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; anchors.margins: 8; text: pane.planeView ? pane.planeView.rightEdge : ""; color: "#d0d0d0"; font.bold: true; padding: 4; visible: text !== ""; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
-    Label { anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter; anchors.margins: 6; text: pane.planeView ? pane.planeView.topEdge : ""; color: "#d0d0d0"; font.bold: true; padding: 4; visible: text !== ""; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
-    Label { anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter; anchors.margins: 6; text: pane.planeView ? pane.planeView.bottomEdge : ""; color: "#d0d0d0"; font.bold: true; padding: 4; visible: text !== ""; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
+    // The letters at the sides are halfway down, or just below whatever
+    // covers that place, such as a tall plate of text.
+    function dodge(x, width, height) {
+        let y = (pane.height - height) / 2
+        for (const r of pane.covered)
+            if (x < r.x + r.width && r.x < x + width && y < r.y + r.height && r.y < y + height)
+                y = Math.max(y, r.y + r.height + 4)
+        return Math.min(y, pane.height - height)
+    }
+
+    Label { id: edgeLeft; objectName: pane.prefix + "edgeLeft"; anchors.left: parent.left; y: pane.dodge(x, width, height); anchors.margins: 8; text: pane.planeView ? pane.planeView.leftEdge : ""; color: "#d0d0d0"; font.bold: true; padding: 4; visible: text !== ""; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
+    Label { id: edgeRight; objectName: pane.prefix + "edgeRight"; anchors.right: parent.right; y: pane.dodge(x, width, height); anchors.margins: 8; text: pane.planeView ? pane.planeView.rightEdge : ""; color: "#d0d0d0"; font.bold: true; padding: 4; visible: text !== ""; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
+    Label { id: edgeTop; objectName: pane.prefix + "edgeTop"; anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter; anchors.margins: 6; text: pane.planeView ? pane.planeView.topEdge : ""; color: "#d0d0d0"; font.bold: true; padding: 4; visible: text !== ""; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
+    Label { id: edgeBottom; objectName: pane.prefix + "edgeBottom"; anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter; anchors.margins: 6; text: pane.planeView ? pane.planeView.bottomEdge : ""; color: "#d0d0d0"; font.bold: true; padding: 4; visible: text !== ""; background: Rectangle { color: "#b0000000"; radius: Math.min(4, theme.radius) } }
 
     // Where a point of the slice is in the pane. fromImage is a function,
     // which no binding follows, so what moves the slice about is passed in
@@ -111,6 +131,8 @@ Item {
 
     // The plane and its slice, in the corner the edge letters leave free.
     Rectangle {
+        id: captionPlate
+        objectName: pane.prefix + "caption"
         visible: pane.captioned
         anchors.left: parent.left
         anchors.top: parent.top

@@ -26,6 +26,9 @@ class SliceItem : public QQuickPaintedItem {
     Q_PROPERTY(QColor annotationColor MEMBER m_annotationColor NOTIFY annotationsChanged)
     // The rounding of the labels' corners.
     Q_PROPERTY(double labelRadius MEMBER m_labelRadius NOTIFY annotationsChanged)
+    // What else is drawn over the item, such as plates of text, as rects in
+    // its pixels: the labels keep clear of them where there is room.
+    Q_PROPERTY(QVariantList avoid MEMBER m_avoid NOTIFY annotationsChanged)
     // How far the slice's centre is from the item's, in the item's pixels.
     Q_PROPERTY(QPointF offset READ offset NOTIFY offsetChanged)
     // The crosshair's middle in the slice's pixels, and its color.
@@ -58,6 +61,8 @@ public:
     // Takes another item's zoom and offset, so that two items of one size
     // showing slices of one shape show the same part of them.
     Q_INVOKABLE void setView(double zoom, QPointF offset);
+    // Where the labels are drawn, as rects in the item's pixels.
+    Q_INVOKABLE QVariantList labelPlates() const;
 
     void paint(QPainter *painter) override;
 
@@ -101,6 +106,7 @@ private:
     // How far the slice's center is from the item's, in the item's pixels.
     QPointF m_offset;
     QVariantList m_annotations;
+    QVariantList m_avoid;
     QColor m_annotationColor = Qt::yellow;
     double m_labelRadius = 0;
     bool m_crosshairVisible = false;

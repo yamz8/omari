@@ -11,6 +11,9 @@ Popup {
     objectName: "help"
     anchors.centerIn: Overlay.overlay
     modal: true
+    // Material dims what is behind with a light wash on a dark theme, which
+    // turns a dark scan pale; a dark scrim keeps it dark on either.
+    Overlay.modal: Rectangle { color: theme.light ? "#59000000" : "#a6000000" }
     focus: true
     padding: 0
     background: Rectangle {

@@ -218,16 +218,30 @@ QList<SliceItem::Shape> SliceItem::shapes() const {
     std::reverse(list.begin() + (list.isEmpty() || !list.first().selected ? 0 : 1), list.end());
 
     // Each label goes in the first of a few places near its measurement
-    // where it covers no label already placed, and stays inside the item.
-    // The selected one is placed first and always shows in full; a crowded
-    // other one falls back to its brief line, and shows no label at all when
-    // even that has no room, as happens zoomed far out.
+    // where it covers no label already placed and nothing in `avoid`, and
+    // stays inside the item. A place under something to avoid is also tried
+    // moved just clear of it. The selected one is placed first and always
+    // shows in full, if need be where it covers what it would rather not; a
+    // crowded other one falls back to its brief line, and shows no label at
+    // all when even that has no room, as happens zoomed far out.
     const QFontMetricsF metrics(labelFont());
     const double line = metrics.height();
+    QList<QRectF> avoid;
+    for (const QVariant &value : m_avoid) {
+        const QRectF rect = value.toRectF();
+        if (rect.isValid() && rect.intersects(QRectF(0, 0, width(), height())))
+            avoid << rect;
+    }
     QList<QRectF> placed;
-    auto free = [&](const QRectF &plate) {
-        return std::none_of(placed.cbegin(), placed.cend(),
+    auto clearOf = [](const QList<QRectF> &rects, const QRectF &plate) {
+        return std::none_of(rects.cbegin(), rects.cend(),
                             [&](const QRectF &other) { return other.adjusted(-2, -2, 2, 2).intersects(plate); });
+    };
+    auto free = [&](const QRectF &plate) { return clearOf(placed, plate) && clearOf(avoid, plate); };
+    auto inside = [&](QRectF plate) {
+        plate.moveLeft(std::clamp(plate.left(), 0.0, std::max(0.0, width() - plate.width())));
+        plate.moveTop(std::clamp(plate.top(), 0.0, std::max(0.0, height() - plate.height())));
+        return plate;
     };
     for (Shape &shape : list) {
         QList<QStringList> choices;
@@ -242,13 +256,22 @@ QList<SliceItem::Shape> SliceItem::shapes() const {
                 wide = std::max(wide, metrics.horizontalAdvance(text));
             const QSizeF size(std::ceil(wide) + 12, std::ceil(lines.size() * line) + 6);
             QList<QRectF> spots;
-            for (const QPointF &spot : labelSpots(shape, size)) {
-                QRectF plate(spot, size);
-                plate.moveLeft(std::clamp(plate.left(), 0.0, std::max(0.0, width() - plate.width())));
-                plate.moveTop(std::clamp(plate.top(), 0.0, std::max(0.0, height() - plate.height())));
-                spots << plate;
-            }
-            const auto spot = std::find_if(spots.cbegin(), spots.cend(), free);
+            for (const QPointF &spot : labelSpots(shape, size))
+                spots << inside(QRectF(spot, size));
+            const qsizetype near = spots.size();
+            for (qsizetype i = 0; i < near; ++i)
+                for (const QRectF &other : std::as_const(avoid)) {
+                    const QRectF spot = spots[i];
+                    if (!other.adjusted(-2, -2, 2, 2).intersects(spot))
+                        continue;
+                    spots << inside(spot.translated(0, other.bottom() + 4 - spot.top()))
+                          << inside(spot.translated(0, other.top() - 4 - spot.bottom()))
+                          << inside(spot.translated(other.left() - 4 - spot.right(), 0))
+                          << inside(spot.translated(other.right() + 4 - spot.left(), 0));
+                }
+            auto spot = std::find_if(spots.cbegin(), spots.cend(), free);
+            if (spot == spots.cend() && shape.selected)
+                spot = std::find_if(spots.cbegin(), spots.cend(), [&](const QRectF &plate) { return clearOf(placed, plate); });
             if (spot != spots.cend() || (shape.selected && !spots.isEmpty())) {
                 shape.plate = spot != spots.cend() ? *spot : spots.first();
                 shape.label = lines;
@@ -345,6 +368,16 @@ void SliceItem::paintShape(QPainter *painter, const Shape &shape) {
             painter->drawEllipse(handle, 2.5, 2.5);
     }
     painter->restore();
+}
+
+QVariantList SliceItem::labelPlates() const {
+    QVariantList plates;
+    if (m_image.isNull())
+        return plates;
+    for (const Shape &shape : shapes())
+        if (!shape.plate.isNull())
+            plates << shape.plate;
+    return plates;
 }
 
 QVariantMap SliceItem::hit(double x, double y) const {

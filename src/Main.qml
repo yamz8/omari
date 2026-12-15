@@ -58,6 +58,8 @@ ApplicationWindow {
         const listed = qsTr("Measured here: %1").arg(here.map(m => win.plate(m, win.shownScan).brief).join(" · "))
         return others !== "" ? listed + " · " + others : listed
     }
+    // Whether the selected measurement is on the slice that shows.
+    readonly property bool selectionShows: backend.measurements.current.plane === backend.plane && backend.measurements.current.slice === backend.slice
     readonly property var selectionLines: {
         const m = backend.measurements.current
         if (m.kind === undefined)
@@ -383,6 +385,7 @@ ApplicationWindow {
             // judged against it.
             Rectangle {
                 id: stage
+                objectName: "stage"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 color: backend.loaded ? "black" : theme.background
@@ -416,6 +419,27 @@ ApplicationWindow {
                         readonly property bool sideBySide: backend.secondLoaded && backend.compareMode === 0
                         readonly property real gap: 2
                         readonly property real paneWidth: sideBySide ? (width - gap) / 2 : width
+                        // The plates of text go in the top corners of the
+                        // picture, beside the letter at its top edge. Side by
+                        // side, where that leaves them too narrow to read,
+                        // each spans its own pane instead, below the letter
+                        // and the pane's caption, where a narrow pane has
+                        // black to spare above the slice. They are over the
+                        // picture rather than beside it, so that the slice
+                        // never moves as what they say grows or shrinks.
+                        readonly property real cornerWidth: paneWidth / 2 - 40
+                        readonly property bool across: sideBySide && cornerWidth < 200
+                        // A plate may run down past the letter at the side,
+                        // which moves down out of its way, so long as it
+                        // leaves that letter room; beyond that it scrolls.
+                        function room(top) {
+                            return height - top - 56
+                        }
+                        readonly property var plates: [aboutPlate, showingPlate].map(it => Qt.rect(it.x, it.y, it.width, it.height))
+                        // The plates, in the pixels of a pane.
+                        function platesOver(pane) {
+                            return page.plates.map(r => Qt.rect(r.x - pane.x, r.y - pane.y, r.width, r.height))
+                        }
 
                         // The two panes show the same part of the slice.
                         function share(from, to) {
@@ -441,6 +465,7 @@ ApplicationWindow {
                             x: 0
                             width: page.paneWidth
                             height: page.height
+                            covered: page.platesOver(single)
                             planeView: backend.planes[backend.plane]
                             title: win.planes[backend.plane]
                             tool: win.tool
@@ -463,6 +488,7 @@ ApplicationWindow {
                             x: page.paneWidth + page.gap
                             width: page.paneWidth
                             height: page.height
+                            covered: page.platesOver(second)
                             planeView: backend.planes[backend.plane]
                             showsSecond: true
                             captioned: true
@@ -480,26 +506,41 @@ ApplicationWindow {
                         }
 
                         // What is open, in a corner of the picture, on a dark
-                        // plate so it reads over a zoomed slice. The alignment
-                        // is written out so that mirroring flips it with the
-                        // corner, which stays over the first scan's pane.
+                        // plate so it reads over a zoomed slice. The corner
+                        // follows the language's direction, and stays over
+                        // the first scan's pane.
                         Rectangle {
-                            anchors.left: single.left
-                            anchors.top: parent.top
-                            anchors.margins: 8
-                            width: Math.min(single.width / 2 - 40, about.implicitWidth + 16)
-                            height: about.implicitHeight + 12
+                            id: aboutPlate
+                            objectName: "aboutPlate"
+                            x: win.rightToLeft ? single.x + single.width - width - 8 : single.x + 8
+                            y: page.across ? single.topClear : 8
+                            width: Math.min(page.across ? single.width - 16 : page.cornerWidth, about.implicitWidth + 16)
+                            height: Math.min(page.room(y), about.implicitHeight + 12)
                             radius: Math.min(4, theme.radius)
                             color: "#b0000000"
 
-                            ScanLines {
-                                id: about
+                            Flickable {
+                                id: aboutView
+                                objectName: "aboutView"
                                 anchors.fill: parent
                                 anchors.leftMargin: 8
                                 anchors.rightMargin: 8
                                 anchors.topMargin: 6
                                 anchors.bottomMargin: 6
-                                alignment: Text.AlignLeft
+                                contentWidth: width
+                                contentHeight: about.implicitHeight
+                                interactive: contentHeight > height
+                                clip: interactive
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: QuietScrollBar {}
+
+                                ScanLines {
+                                    id: about
+                                    objectName: "about"
+                                    // Clear of the scroll bar, when there is one.
+                                    width: aboutView.width - (aboutView.interactive ? 10 : 0)
+                                    alignment: Text.AlignLeft
+                                }
                             }
                         }
 
@@ -508,32 +549,51 @@ ApplicationWindow {
                         // second scan's pane, which never mirrors, so that
                         // each pane carries one plate in any language.
                         Rectangle {
+                            id: showingPlate
+                            objectName: "showingPlate"
                             LayoutMirroring.enabled: win.rightToLeft && !page.sideBySide
                             LayoutMirroring.childrenInherit: true
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 8
-                            width: Math.min(single.width / 2 - 40, showing.implicitWidth + 16)
-                            height: showing.implicitHeight + 12
+                            x: win.rightToLeft && !page.sideBySide ? 8 : page.width - width - 8
+                            y: page.across ? second.topClear : 8
+                            width: Math.min(page.across ? second.width - 16 : page.cornerWidth, showing.implicitWidth + 16)
+                            height: Math.min(page.room(y), showing.implicitHeight + 12)
                             radius: Math.min(4, theme.radius)
                             color: "#b0000000"
 
-                            ViewLines {
-                                id: showing
+                            Flickable {
+                                id: showingView
+                                objectName: "showingView"
                                 anchors.fill: parent
                                 anchors.leftMargin: 8
                                 anchors.rightMargin: 8
                                 anchors.topMargin: 6
                                 anchors.bottomMargin: 6
-                                alignment: Text.AlignRight
-                                zoom: single.zoom
-                                probed: win.probed
-                                tool: win.tool
-                                unfinished: backend.measurements.unfinished >= 0
-                                measured: win.measuredLine
-                                selection: win.selectionLines
-                                unsaved: backend.measurements.unsaved
-                                fileProblem: win.fileProblem
+                                contentWidth: width
+                                contentHeight: showing.implicitHeight
+                                interactive: contentHeight > height
+                                clip: interactive
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: QuietScrollBar {}
+
+                                ViewLines {
+                                    id: showing
+                                    objectName: "showing"
+                                    // Clear of the scroll bar, when there is one.
+                                    width: showingView.width - (showingView.interactive ? 10 : 0)
+                                    alignment: Text.AlignRight
+                                    zoom: single.zoom
+                                    probed: win.probed
+                                    tool: win.tool
+                                    unfinished: backend.measurements.unfinished >= 0
+                                    measured: win.measuredLine
+                                    // Side by side in a narrow window, each pane's
+                                    // own label has the numbers, and saying them
+                                    // again here would cover the slice. The
+                                    // range is still given in the other modes.
+                                    selection: page.across && page.paneWidth < 460 && win.selectionShows ? [] : win.selectionLines
+                                    unsaved: backend.measurements.unsaved
+                                    fileProblem: win.fileProblem
+                                }
                             }
                         }
                     }
@@ -548,8 +608,28 @@ ApplicationWindow {
                         LayoutMirroring.enabled: false
                         LayoutMirroring.childrenInherit: true
                         readonly property real gap: 2
-                        readonly property real cellWidth: (width - gap) / 2
-                        readonly property real cellHeight: (height - gap) / 2
+                        readonly property real half: (height - gap) / 2
+                        readonly property real cellHeight: half
+                        // When what the panel says doesn't fit its cell, as
+                        // laid out by the panel's twins below, the hint, which
+                        // the shortcuts (?) also give, makes way, and the
+                        // right column takes whatever width the slices on the
+                        // left don't use, which only leaves less black beside
+                        // them. If that is not enough, the scan's sizes, which
+                        // the scan details (I) also give, make way too, and
+                        // the lines close up. Past that the panel scrolls.
+                        readonly property bool crowded: twin.implicitHeight + 48 > half
+                        readonly property bool brief: crowded && wideTwin.implicitHeight + 32 > half
+                        readonly property real panelMargin: brief ? 12 : crowded ? 16 : 24
+                        // The width the axial and coronal slices are drawn
+                        // at, with the pane's margins either side.
+                        function leftNeeds(plane) {
+                            const view = backend.planes[plane]
+                            return view ? (half - 56) * view.aspect + 56 : width
+                        }
+                        readonly property real cellWidth: crowded ? Math.max(width * 0.3, Math.min((width - gap) / 2, Math.max(leftNeeds(0), leftNeeds(1))))
+                                                                  : (width - gap) / 2
+                        readonly property real rightWidth: width - gap - cellWidth
 
                         Rectangle { x: grid.cellWidth; width: grid.gap; height: grid.height; color: "#2a2a2a" }
                         Rectangle { y: grid.cellHeight; width: grid.width; height: grid.gap; color: "#2a2a2a" }
@@ -565,7 +645,7 @@ ApplicationWindow {
                                 prefix: "pane" + index + "."
                                 x: index === 2 ? grid.cellWidth + grid.gap : 0
                                 y: index === 1 ? grid.cellHeight + grid.gap : 0
-                                width: grid.cellWidth
+                                width: index === 2 ? grid.rightWidth : grid.cellWidth
                                 height: grid.cellHeight
                                 margin: 28
                                 planeView: backend.planes[index]
@@ -585,20 +665,18 @@ ApplicationWindow {
                             objectName: "panel"
                             x: grid.cellWidth + grid.gap
                             y: grid.cellHeight + grid.gap
-                            width: grid.cellWidth
+                            width: grid.rightWidth
                             height: grid.cellHeight
                             clip: true
                             LayoutMirroring.enabled: win.rightToLeft
                             LayoutMirroring.childrenInherit: true
 
-                            // With a second scan and a region chosen in a
-                            // small window the lines can outgrow the cell, so
-                            // the panel scrolls rather than cut them off.
                             Flickable {
                                 id: panelView
+                                objectName: "panelView"
                                 anchors.fill: parent
                                 contentWidth: width
-                                contentHeight: Math.max(height, panelLines.implicitHeight + 48)
+                                contentHeight: Math.max(height, panelLines.implicitHeight + 2 * grid.panelMargin)
                                 interactive: contentHeight > height
                                 boundsBehavior: Flickable.StopAtBounds
                                 ScrollBar.vertical: QuietScrollBar {}
@@ -606,20 +684,26 @@ ApplicationWindow {
                                 ColumnLayout {
                                     id: panelLines
                                     x: 24
-                                    y: 24
+                                    y: grid.panelMargin
                                     width: panelView.width - 48
-                                    height: panelView.contentHeight - 48
-                                    spacing: 14
+                                    // The hint, when there is room for it, at the foot.
+                                    height: grid.crowded ? implicitHeight : panelView.contentHeight - 2 * grid.panelMargin
+                                    spacing: grid.brief ? 8 : 14
 
                                     ScanLines {
+                                        id: panelAbout
                                         Layout.fillWidth: true
                                         prefix: "panel."
                                         alignment: Text.AlignLeft
+                                        brief: grid.brief
+                                        spacing: grid.brief ? 0 : 2
                                     }
                                     ViewLines {
+                                        id: panelShowing
                                         Layout.fillWidth: true
                                         prefix: "panel."
                                         alignment: Text.AlignLeft
+                                        spacing: grid.brief ? 0 : 2
                                         zoom: win.activePane.zoom
                                         probed: win.probed
                                         tool: win.tool
@@ -629,15 +713,29 @@ ApplicationWindow {
                                         unsaved: backend.measurements.unsaved
                                         fileProblem: win.fileProblem
                                     }
-                                    Item { Layout.fillHeight: true }
+                                    Item { Layout.fillHeight: true; visible: panelHint.visible }
                                     Label {
+                                        id: panelHint
                                         objectName: "panel.hint"
                                         Layout.fillWidth: true
+                                        visible: !grid.crowded
                                         text: qsTr("Click to move the crosshair, Shift and drag for brightness and contrast")
                                         color: "#808080"
                                         horizontalAlignment: Text.AlignLeft
                                         wrapMode: Text.Wrap
                                     }
+                                }
+                                // The panel's lines as they would be, laid out
+                                // but never seen: in a cell of their own with
+                                // the hint, and in the wider one without it.
+                                PanelTwin {
+                                    id: twin
+                                    width: (grid.width - grid.gap) / 2 - 48
+                                    hint: panelHint.text
+                                }
+                                PanelTwin {
+                                    id: wideTwin
+                                    width: grid.rightWidth - 48
                                 }
                             }
                         }
@@ -803,6 +901,9 @@ ApplicationWindow {
         }
         anchors.centerIn: Overlay.overlay
         modal: true
+        // Material dims what is behind with a light wash on a dark theme, which
+        // turns a dark scan pale; a dark scrim keeps it dark on either.
+        Overlay.modal: Rectangle { color: theme.light ? "#59000000" : "#a6000000" }
         focus: true
         padding: 16
         background: Rectangle {
@@ -910,5 +1011,41 @@ ApplicationWindow {
               .arg(backend.measurements.file.substring(backend.measurements.file.lastIndexOf("/") + 1))
         acceptText: qsTr("Replace")
         onAnswered: (which, then) => win.afterSave(backend.measurements.save(true), then)
+    }
+
+    // The grid's panel's lines, laid out to see how tall they are, never
+    // shown; with the hint below them when it is given.
+    component PanelTwin: ColumnLayout {
+        id: twinLines
+        property string hint: ""
+        opacity: 0
+        enabled: false
+        spacing: 14
+
+        ScanLines {
+            Layout.fillWidth: true
+            prefix: "twin."
+            alignment: Text.AlignLeft
+        }
+        ViewLines {
+            Layout.fillWidth: true
+            prefix: "twin."
+            alignment: Text.AlignLeft
+            zoom: win.activePane.zoom
+            probed: win.probed
+            tool: win.tool
+            unfinished: backend.measurements.unfinished >= 0
+            measured: win.measuredLine
+            selection: win.selectionLines
+            unsaved: backend.measurements.unsaved
+            fileProblem: win.fileProblem
+        }
+        Item { visible: twinLines.hint !== "" }
+        Label {
+            Layout.fillWidth: true
+            visible: text !== ""
+            text: twinLines.hint
+            wrapMode: Text.Wrap
+        }
     }
 }

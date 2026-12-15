@@ -12,6 +12,9 @@ Popup {
     objectName: "details"
     anchors.centerIn: Overlay.overlay
     modal: true
+    // Material dims what is behind with a light wash on a dark theme, which
+    // turns a dark scan pale; a dark scrim keeps it dark on either.
+    Overlay.modal: Rectangle { color: theme.light ? "#59000000" : "#a6000000" }
     focus: true
     padding: 0
     background: Rectangle {
@@ -231,6 +234,13 @@ Popup {
         }
     }
 
+    // A distance along one of the patient's axes, by the way it goes rather
+    // than by its sign: the scanner's -12 mm on the left-right axis is 12 mm
+    // to the right.
+    function along(mm, positive, negative) {
+        return (Math.round(mm * 10) < 0 ? negative : positive).arg(number(Math.abs(mm), 1))
+    }
+
     // The grid itself, from what the backend knows of it rather than from
     // the file's details.
     function scanRows() {
@@ -252,7 +262,9 @@ Popup {
         if (backend.located) {
             const origin = backend.origin
             rows.push({ key: "first-voxel", label: qsTr("First voxel at"),
-                        value: qsTr("%1, %2, %3 mm (left, posterior, superior)").arg(number(origin[0], 1)).arg(number(origin[1], 1)).arg(number(origin[2], 1)) })
+                        value: qsTr("%1, %2, %3").arg(along(origin[0], qsTr("%1 mm left"), qsTr("%1 mm right")))
+                                                 .arg(along(origin[1], qsTr("%1 mm posterior"), qsTr("%1 mm anterior")))
+                                                 .arg(along(origin[2], qsTr("%1 mm superior"), qsTr("%1 mm inferior"))) })
         }
         return rows
     }

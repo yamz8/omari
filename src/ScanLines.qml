@@ -14,6 +14,9 @@ ColumnLayout {
     // Put before each line's objectName, so the panel's lines and the
     // plate's can be told apart.
     property string prefix: ""
+    // Without the scan's size and its voxels', which the scan details (I)
+    // also give, where room is short.
+    property bool brief: false
     readonly property int elision: alignment === Text.AlignRight ? Text.ElideLeft : Text.ElideRight
 
     spacing: 2
@@ -34,6 +37,7 @@ ColumnLayout {
     Label {
         objectName: lines.prefix + "size"
         Layout.fillWidth: true
+        visible: !lines.brief
         text: qsTr("%1 × %2 × %3 voxels").arg(lines.number(backend.columns, 0)).arg(lines.number(backend.rows, 0)).arg(lines.number(backend.depth, 0))
         color: "#a0a0a0"
         horizontalAlignment: lines.alignment
@@ -44,6 +48,7 @@ ColumnLayout {
     Label {
         objectName: lines.prefix + "spacing"
         Layout.fillWidth: true
+        visible: !lines.brief
         text: qsTr("%1 × %2 × %3 mm").arg(lines.number(backend.spacingX, 2)).arg(lines.number(backend.spacingY, 2)).arg(lines.number(backend.spacingZ, 2))
         color: "#a0a0a0"
         horizontalAlignment: lines.alignment
@@ -56,7 +61,7 @@ ColumnLayout {
         text: qsTr("Series %1 of %2 · S to choose").arg(lines.number(backend.seriesIndex + 1, 0)).arg(lines.number(backend.series.length, 0))
         color: "#a0a0a0"
         horizontalAlignment: lines.alignment
-        elide: lines.elision
+        wrapMode: Text.Wrap
     }
     Label {
         objectName: lines.prefix + "secondName"
@@ -87,6 +92,6 @@ ColumnLayout {
         text: qsTr("Volume %1 of %2 · [ ] to step").arg(lines.number(backend.volume + 1, 0)).arg(lines.number(backend.volumeCount, 0))
         color: "#a0a0a0"
         horizontalAlignment: lines.alignment
-        elide: lines.elision
+        wrapMode: Text.Wrap
     }
 }
