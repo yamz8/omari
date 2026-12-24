@@ -2,15 +2,15 @@
 
 ![Omari showing the three planes of a T1 head scan through a tumor, with the tumor's region measured beside normal white matter, a ruler across it and an angle](docs/screenshot.png)
 
-A viewer for MRI scans on [Omarchy](https://omarchy.org). It opens a scan and shows it in the axial, coronal and sagittal planes, one at a time or all three together, linked through one point. You walk through the slices, adjust brightness and contrast, zoom in, and read the value of any voxel. You measure distances, angles, and the values inside a region, and the measurements stay on the scan while you look around. A second scan of the same patient opens beside the first or over it, lined up through where each lies in the patient, and `F` fits it to the first by the pictures when the patient moved between the two. `I` shows what the file says about the scan. Everything works from the keyboard. Omari never changes your scans: the only file it writes beside one is its measurements, and only when you press `Ctrl+S`.
+A viewer for MRI scans on [Omarchy](https://omarchy.org). It opens a scan and shows it in the axial, coronal and sagittal planes, one at a time or all three together, linked through one point. You walk through the slices, adjust brightness and contrast, zoom in, and read the value of any voxel. You measure distances, angles, and the values inside a region, and the measurements stay on the scan while you look around. A second scan of the same patient opens beside the first or over it, lined up through where each lies in the patient, and `F` fits it to the first by the pictures when the patient moved between the two. `I` shows what the file says about the scan. There is a key for every tool, and `?` shows them all. Omari never changes your scans: the only file it writes beside one is its measurements, and only when you press `Ctrl+S`.
 
 Omari is for looking at scans, not for diagnosis.
 
 **[See the demo](docs/demo.md)**: every feature, step by step, on real scans.
 
-[![Omari on the Omarchy desktop, with a ruler across a brain tumor reading 46.9 mm](docs/demo/desktop.png)](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)
+[![Omari with two regions and a ruler drawn on a head scan with a tumor](docs/demo/film.png)](https://github.com/yamz8/omari/releases/download/v0.5.1/omari-demo.mp4)
 
-**[Watch it on the desktop](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)** (one minute, recorded with version 0.2.1): finding a tumor in a head scan and measuring it in all three planes.
+**[Watch the film](https://github.com/yamz8/omari/releases/download/v0.5.1/omari-demo.mp4)** (one minute, no sound): opening a scan, measuring a tumor, comparing two scans, and following the theme and the language.
 
 ## What it does
 

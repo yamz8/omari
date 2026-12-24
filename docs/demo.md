@@ -6,11 +6,11 @@ A walk through everything Omari does, on real scans. Every picture here is the r
 
 The scans are public. The T1 head series and the functional run are the [datalad example DICOMs](https://github.com/datalad/example-dicom-structural) (public domain, PDDL), two scans from the studyforrest project, both of participant 02 as their files say; the two single images in the study are test files from [pydicom](https://github.com/pydicom/pydicom-data). The scan with a tumor is patient 3 of [BTC_preop](https://openneuro.org/datasets/ds001226) on OpenNeuro (Aerts and Marinazzo, CC0), a T1 NIfTI with the scanner's note cleared from its header.
 
-## On the desktop
+## The film
 
-[![Omari on the Omarchy desktop, with a ruler across a brain tumor reading 46.9 mm](demo/desktop.png)](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)
+[![Omari with two regions and a ruler drawn on a head scan with a tumor](demo/film.png)](https://github.com/yamz8/omari/releases/download/v0.5.1/omari-demo.mp4)
 
-**[A one-minute recording](https://github.com/yamz8/omari/releases/download/v0.2.1/omari-tumor-demo.mp4)** of the whole desktop, made with version 0.2.1: Omari opens a head scan with a meningioma, scrolls to it, compares its values with the tissue around it, zooms in, and measures it in all three planes. It is the same scan with a tumor as below. The rulers were placed by eye; this is a demonstration, not a reading.
+**[A one-minute film](https://github.com/yamz8/omari/releases/download/v0.5.1/omari-demo.mp4)** of the real window, driven by `tools/film.cpp`, with no sound. It uses the scan with a tumor below and a diffusion scan of the same patient, from the same data set. This is a demonstration, not a reading.
 
 ## 1. Open a scan
 
@@ -53,7 +53,7 @@ The slider at the bottom shows where you are, and can be dragged.
 
 ## 4. Brightness and contrast
 
-`B` brightens and `Shift+B` darkens; `C` adds contrast and `Shift+C` takes it away. With the mouse, drag up and down for brightness and sideways for contrast. `R` puts both back.
+`B` brightens and `Shift+B` darkens; `C` adds contrast and `Shift+C` takes it away. With the mouse, drag up and down for brightness and sideways for contrast. `R` puts both back, and `W` takes the brightness and contrast the file asks for, when it has its own.
 
 ![The same slice with more brightness and contrast](demo/05-window.png)
 
@@ -82,6 +82,10 @@ Wherever the pointer is, the corner shows the voxel under it (its place along x,
 The picture has square pixels, so it has the patient's proportions even when the voxels aren't cubes:
 
 ![The saved slice](demo/exported-slice.png)
+
+`Shift+E` saves it to show someone: larger, with its measurements and the letters of the patient's sides drawn on it. This is the tumor of [step 11](#11-measure-regions-and-angles):
+
+![A saved slice with two regions, their numbers, and the letters of the patient's sides](demo/annotated.png)
 
 ## 8. Choose another series
 
@@ -115,7 +119,7 @@ Measurements are kept together, on whichever planes they were drawn: here a rule
 
 ![The three planes zoomed in on the tumor: the two regions on the axial plane, the ruler on the coronal and the angle on the sagittal](demo/13-together.png)
 
-With a tool on, a click on a measurement's label or handle selects it, and its handles can be dragged. `Del` removes the selected one and `Shift+Del` all of them. `Ctrl+S` saves them in a file beside the scan, so that they are there again when it next opens, and `Ctrl+C` copies them as a table, ready to paste into a spreadsheet:
+With a tool on, a click on a measurement's label or handle selects it, and its handles can be dragged. `Del` removes the selected one and `Shift+Del` all of them, `Ctrl+Z` takes back any change and `Ctrl+Shift+Z` makes it again. `Ctrl+S` saves them in a file beside the scan, so that they are there again when it next opens, and `Ctrl+C` copies them as a table, ready to paste into a spreadsheet:
 
 | Kind | Plane | Slice | Volume | Length (mm) | Angle (°) | Mean | SD | Min | Max | Area (mm²) | Voxels |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -140,13 +144,13 @@ Side by side, the two panes zoom and move together, a ring marks in each where t
 
 ![The functional run over the T1 in color, in all three planes](demo/16-overlay.png)
 
-`,` and `.` make the overlay fainter or stronger (40% here), and `Shift+H` turns it from color to gray. `Alt+B`, `Alt+C` and `Alt+R` (with `Shift` for darker and less) change the second scan's brightness and contrast alone; here it was darkened a little, so that its values spread from red to yellow rather than all showing yellow. A region measured with two scans open gives both scans' numbers. `Shift+D` closes the second.
+`,` and `.` make the overlay fainter or stronger (40% here), and `Shift+H` turns it from color to gray. `Alt+B`, `Alt+C`, `Alt+R` and `Alt+W` (with `Shift` for darker and less) change the second scan's brightness and contrast alone; here it was darkened a little, so that its values spread from red to yellow rather than all showing yellow. A region measured with two scans open gives both scans' numbers. `Shift+D` closes the second.
 
-Scans that don't say where they lie are lined up by their centers, and the corner says so, since the centers may not be the same place. Of a time series, the second scan's first volume is compared.
+Scans that don't say where they lie are lined up by their centers, and the corner says so, since the centers may not be the same place. Of a time series, the second scan's first volume is compared. If the patient moved between the two, `F` fits the second to the first by the pictures, and `F` again puts it back.
 
 ## 14. The shortcuts
 
-`?` shows every key, grouped by what it acts on.
+`?` shows every key, grouped by what it acts on. So does a click on **Shortcuts**, at the end of the bar.
 
 ![The shortcuts overlay, in six groups](demo/17-shortcuts.png)
 
@@ -154,7 +158,7 @@ Scans that don't say where they lie are lined up by their centers, and the corne
 
 ## From the terminal
 
-Four commands need no window at all, for scripts and coding agents. They take `--json`, and exit 1 with the reason on stderr when something can't be done.
+These commands need no window at all, for scripts and coding agents. They take `--json`, and exit 1 with the reason on stderr when something can't be done.
 
 `omari info` describes a scan and the series beside it: its size, values, how it is turned, where its first voxel lies in the patient, and then what the file says about the patient, the study, the acquisition and the scanner, as `key: value` lines (cut off here):
 
@@ -205,6 +209,8 @@ $ omari stats tumor.nii.gz --slice 198 --center 98,156 --radius 5,9
 144 voxels on axial slice 198, 141.372 mm2
 Mean 280.854, sd 8.30786, min 262, max 310
 ```
+
+`--annotate` makes `export` draw the measurements saved beside the scan, as `Shift+E` does. `omari measurements` lists them with their numbers, and `omari register` fits one scan to another, as `F` does.
 
 `omari skill install` teaches your coding agents these commands.
 
