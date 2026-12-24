@@ -14,8 +14,9 @@
 // The frames in <output folder>/frames make the animation:
 //   ffmpeg -framerate 12 -i frames/%04d.png -vf "fps=6,scale=480:-1:flags=area,split[a][b];
 //     [a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" demo.gif
-// <output folder>/screenshot.png is docs/screenshot.png, and measurements.tsv
-// is what Ctrl+C copies, for the table in docs/demo.md.
+// <output folder>/screenshot.png is docs/screenshot.png, annotated.png is the
+// slice saved with Shift+E, and measurements.tsv is what Ctrl+C copies, for
+// the table in docs/demo.md.
 
 #include <QDir>
 #include <QGuiApplication>
@@ -41,7 +42,12 @@ class NoPicker : public FilePicker {
 public:
     void openScan() override {}
     void openSecondScan() override {}
-    void saveImage(const QUrl &) override {}
+    // Saves where `saveTo` says, when it says.
+    void saveImage(const QUrl &) override {
+        if (!saveTo.isEmpty())
+            emit saveSelected(QUrl::fromLocalFile(saveTo));
+    }
+    QString saveTo;
 };
 
 QQuickItem *item(QQuickItem *from, const QString &name) {
@@ -258,9 +264,9 @@ int main(int argc, char *argv[]) {
     key(Qt::Key_1);
     QTest::qWait(400);
     film(4);
-    // Closer, about the two.
+    // A little closer, about the two.
     const QPointF middle = view->mapFromScene(at(70, 165));
-    QMetaObject::invokeMethod(view, "zoomBy", Q_ARG(double, 1.7), Q_ARG(double, middle.x()), Q_ARG(double, middle.y()));
+    QMetaObject::invokeMethod(view, "zoomBy", Q_ARG(double, 1.25), Q_ARG(double, middle.x()), Q_ARG(double, middle.y()));
     film(4);
     key(Qt::Key_G);
     drag(at(42, 145), at(80, 191));
@@ -269,22 +275,18 @@ int main(int argc, char *argv[]) {
     QTest::mouseMove(window, at(112, 120));
     still("12-regions");
     key(Qt::Key_Escape);
+    // The slice saved to show someone, with the two regions on it.
+    picker.saveTo = out + "/annotated.png";
+    key(Qt::Key_E, Qt::ShiftModifier);
+    picker.saveTo.clear();
+    QTest::qWait(4200);
 
     // A ruler in the coronal plane and an angle in the sagittal, kept with
     // the regions, all three planes through the tumor.
     key(Qt::Key_V);
     QTest::qWait(400);
     film(4);
-    // Each plane closer about the tumor.
-    for (auto *pane : {axial, coronal, sagittal}) {
-        const QPointF tumorAt = pane == axial      ? QPointF(70, 165)
-                                : pane == coronal  ? QPointF(61, nz - 1 - 196)
-                                                   : QPointF(168, nz - 1 - 196);
-        QPointF point;
-        QMetaObject::invokeMethod(pane, "fromImage", Q_RETURN_ARG(QPointF, point), Q_ARG(double, tumorAt.x()), Q_ARG(double, tumorAt.y()));
-        QMetaObject::invokeMethod(pane, "zoomBy", Q_ARG(double, 1.8), Q_ARG(double, point.x()), Q_ARG(double, point.y()));
-        film(2);
-    }
+    // Each plane is fitted to the head already, which shows the tumor whole.
     key(Qt::Key_M);
     drag(in(coronal, 33, 52), in(coronal, 85, 52), 10);
     film(4);

@@ -1,0 +1,73 @@
+#!/bin/bash
+# Films Omari on the Omarchy desktop: tools/film-desktop <T1 with a tumor>
+# <second scan> <video.mp4>. The desktop gets a monitor nobody sees, with its
+# own bar and wallpaper, where the film's window opens without taking the
+# keyboard; the film is of that whole monitor. Both the monitor and the rule
+# that places the window are taken away again, whatever happens.
+set -euo pipefail
+
+[[ $# -eq 3 ]] || { echo "Usage: tools/film-desktop <T1 with a tumor> <second scan> <video.mp4>" >&2; exit 1; }
+here=$(cd "$(dirname "$0")/.." && pwd)
+monitor=OMARI-FILM
+
+# A shell that isn't the desktop's own has to be told which Hyprland is
+# running: the one whose windows this shell's programs open in.
+if [[ -z ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+  HYPRLAND_INSTANCE_SIGNATURE=$(hyprctl instances -j | python3 -c '
+import json, os, sys
+print(next(i["instance"] for i in json.load(sys.stdin) if i["wl_socket"] == os.environ.get("WAYLAND_DISPLAY")))')
+  export HYPRLAND_INSTANCE_SIGNATURE
+fi
+
+# A new monitor takes the pointer and the keyboard's attention to itself,
+# and one that goes leaves the pointer at an edge: both are given back to
+# where the person had them.
+# The pointer is kept as a place on its monitor, since a monitor may be
+# moved about when another comes or goes.
+read -r focused pointer_x pointer_y < <(hyprctl monitors -j | python3 -c '
+import json, subprocess, sys
+m = next(m for m in json.load(sys.stdin) if m["focused"])
+x, y = (int(v) for v in subprocess.run(["hyprctl", "cursorpos"], capture_output=True, text=True).stdout.split(","))
+print(m["name"], x - m["x"], y - m["y"])')
+restore() {
+  local at
+  at=$(hyprctl monitors -j | python3 -c '
+import json, sys
+m = next(m for m in json.load(sys.stdin) if m["name"] == sys.argv[1])
+print(m["x"] + int(sys.argv[2]), m["y"] + int(sys.argv[3]))' "$focused" "$pointer_x" "$pointer_y") || return 0
+  hyprctl eval "hl.dispatch(hl.dsp.focus({ monitor = \"$focused\" }))" >/dev/null || true
+  hyprctl eval "hl.dispatch(hl.dsp.cursor.move({ x = ${at% *}, y = ${at#* } }))" >/dev/null || true
+}
+
+tidy() {
+  hyprctl eval 'hl.window_rule({ name = "omari-film", enabled = false })' >/dev/null || true
+  hyprctl output remove "$monitor" >/dev/null || true
+  sleep 0.5
+  restore
+}
+trap tidy EXIT
+
+# Below everything else, where no pointer strays onto it. Three pixels to
+# two points, about what a desktop of this size has, so that the bar and the
+# window are the size they are on a real screen.
+hyprctl output create headless "$monitor" >/dev/null
+hyprctl eval "hl.monitor({ output = \"$monitor\", mode = \"1920x1080@60\", position = \"0x6000\", scale = 1.5 })" >/dev/null
+# The window floats over the wallpaper, under the desktop's bar and the
+# title bar Hyprland gives it, with room below for the caption.
+hyprctl eval "hl.window_rule({ name = \"omari-film\", enabled = true, match = { class = \"^omari-film\$\" }, monitor = \"$monitor\", float = true, size = { 960, 600 }, move = { 160, 62 }, no_focus = true, no_initial_focus = true, focus_on_activate = false, render_unfocused = true })" >/dev/null
+# The bar and the wallpaper take a moment to come up on a new monitor.
+sleep 1
+restore
+sleep 2
+
+# A window that opens may still draw the pointer to its monitor: it is
+# given back the moment the window is there, and looked after until the end.
+"$here/build/omari_film" "$1" "$2" "$monitor" "$3" &
+film=$!
+while kill -0 "$film" 2>/dev/null; do
+  if [[ $(hyprctl monitors -j | python3 -c 'import json, sys; print(next(m["name"] for m in json.load(sys.stdin) if m["focused"]))') == "$monitor" ]]; then
+    restore
+  fi
+  sleep 0.1
+done
+wait "$film"
