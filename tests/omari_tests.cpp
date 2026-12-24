@@ -6489,6 +6489,9 @@ private slots:
         }
         QVERIFY2(!reader.hasError(), qPrintable(reader.errorString()));
         QCOMPARE(globs, QStringList({"*.nii", "*.nii.gz"}));
+        // Under Hyprland xdg-open asks `file` for the type, not the desktop's
+        // database, and that has its own name for a NIfTI file.
+        types << "image/x.nifti";
         QStringList offered;
         for (const QByteArray &line : desktop.readAll().split('\n'))
             if (line.startsWith("MimeType="))

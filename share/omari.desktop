@@ -57,5 +57,5 @@ Exec=omari open %f
 Icon=omari
 Terminal=false
 Categories=Graphics;Viewer;MedicalSoftware;
-MimeType=application/dicom;application/x-nifti;application/x-nifti-gz;
+MimeType=application/dicom;application/x-nifti;application/x-nifti-gz;image/x.nifti;
 StartupWMClass=omari
