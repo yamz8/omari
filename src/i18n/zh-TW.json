@@ -110,7 +110,7 @@
   "First or last slice": "第一張或最後一張切面",
   "First scan alone": "僅第一個掃描",
   "First scan: mean %1 · SD %2": "第一個掃描：平均值 %1 · SD %2",
-  "First scan: window %1 · Level %2": "第一個掃描：窗寬 %1 · 窗位 %2",
+  "First scan: window %1 · level %2": "第一個掃描：窗寬 %1 · 窗位 %2",
   "First voxel at": "第一個體素位置",
   "Fit the second scan by the pictures, or place it by position": "對第二個掃描進行影像對位，或依位置資訊放置",
   "Fitted by the pictures: moved %1 mm, turned %2° · F to place by position": "已完成影像對位：移動 %1 mm，旋轉 %2° · 按 F 改依位置資訊放置",
@@ -207,7 +207,7 @@
   "Second scan alone": "僅第二個掃描",
   "Second scan: doesn't reach the region": "第二個掃描：未涵蓋感興趣區域",
   "Second scan: mean %1 · SD %2": "第二個掃描：平均值 %1 · SD %2",
-  "Second scan: window %1 · Level %2": "第二個掃描：窗寬 %1 · 窗位 %2",
+  "Second scan: window %1 · level %2": "第二個掃描：窗寬 %1 · 窗位 %2",
   "Sequence": "脈衝波序",
   "Series": "序列",
   "Series %1": "序列 %1",
@@ -215,6 +215,7 @@
   "Sex": "性別",
   "Shift+O opens a second scan to compare with this one": "按 Shift+O 開啟第二個掃描，與此掃描比較",
   "Shift+drag": "Shift+拖曳",
+  "Shortcuts": "快速鍵",
   "Show or hide the shortcuts": "顯示或隱藏快速鍵",
   "Showing %Ln saved measurements": {
     "other": "正在顯示 %Ln 項已儲存的測量結果"

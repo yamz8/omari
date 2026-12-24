@@ -32,11 +32,19 @@ void SliceItem::setAspect(double aspect) {
     update();
 }
 
+void SliceItem::setMargin(double margin) {
+    if (margin < 0 || margin == m_margin)
+        return;
+    m_margin = margin;
+    emit marginChanged();
+    update();
+}
+
 QRectF SliceItem::imageRect() const {
-    double w = width();
+    double w = std::max(0.0, width() - 2 * m_margin);
     double h = w / m_aspect;
-    if (h > height()) {
-        h = height();
+    if (h > height() - 2 * m_margin) {
+        h = std::max(0.0, height() - 2 * m_margin);
         w = h * m_aspect;
     }
     w *= m_zoom;
@@ -123,8 +131,9 @@ void SliceItem::paint(QPainter *painter) {
     if (m_image.isNull() || width() <= 0 || height() <= 0)
         return;
     const QRectF rect = imageRect();
-    // Zoomed far in, voxels show as the squares they are, not as a blur.
-    painter->setRenderHint(QPainter::SmoothPixmapTransform, rect.width() / m_image.width() < 6);
+    // Zoomed far in, voxels show as the squares they are, not as a blur. A
+    // slice that only fills the window isn't zoomed, however coarse it is.
+    painter->setRenderHint(QPainter::SmoothPixmapTransform, m_zoom <= 1 || rect.width() / m_image.width() < 16);
     painter->drawImage(rect, m_image);
     if (m_crosshairVisible)
         paintCrosshair(painter, rect);
@@ -219,7 +228,8 @@ QList<SliceItem::Shape> SliceItem::shapes() const {
 
     // Each label goes in the first of a few places near its measurement
     // where it covers no label already placed and nothing in `avoid`, and
-    // stays inside the item. A place under something to avoid is also tried
+    // stays inside the item: one that also leaves the other measurements'
+    // lines in sight, if there is one. A place under something to avoid is also tried
     // moved just clear of it. The selected one is placed first and always
     // shows in full, if need be where it covers what it would rather not; a
     // crowded other one falls back to its brief line, and shows no label at
@@ -238,12 +248,40 @@ QList<SliceItem::Shape> SliceItem::shapes() const {
                             [&](const QRectF &other) { return other.adjusted(-2, -2, 2, 2).intersects(plate); });
     };
     auto free = [&](const QRectF &plate) { return clearOf(placed, plate) && clearOf(avoid, plate); };
+    // The margin is where the letters of the patient's sides are.
+    const double edge = m_margin;
     auto inside = [&](QRectF plate) {
-        plate.moveLeft(std::clamp(plate.left(), 0.0, std::max(0.0, width() - plate.width())));
-        plate.moveTop(std::clamp(plate.top(), 0.0, std::max(0.0, height() - plate.height())));
+        plate.moveLeft(std::clamp(plate.left(), edge, std::max(edge, width() - edge - plate.width())));
+        plate.moveTop(std::clamp(plate.top(), edge, std::max(edge, height() - edge - plate.height())));
         return plate;
     };
-    for (Shape &shape : list) {
+    // Every measurement's lines, as points close enough together that no
+    // label fits between two, each with its measurement's place in the list.
+    QList<QPair<qsizetype, QPointF>> drawn;
+    for (qsizetype at = 0; at < list.size(); ++at) {
+        const Shape &shape = std::as_const(list)[at];
+        const QList<QPointF> &p = shape.points;
+        if (shape.kind == "region") {
+            const QRectF box = QRectF(p[0], p[1]).normalized();
+            for (int i = 0; i < 64; ++i)
+                drawn << qMakePair(at, box.center() + QPointF(std::cos(i * M_PI / 32) * box.width() / 2,
+                                                                       std::sin(i * M_PI / 32) * box.height() / 2));
+            continue;
+        }
+        for (qsizetype i = 0; i + 1 < p.size() && i < (shape.kind == "angle" ? 2 : 1); ++i) {
+            const QPointF along = p[i + 1] - p[i];
+            const int steps = std::clamp(int(std::hypot(along.x(), along.y()) / 8), 1, 400);
+            for (int step = 0; step <= steps; ++step)
+                drawn << qMakePair(at, p[i] + along * step / steps);
+        }
+    }
+    for (qsizetype at = 0; at < list.size(); ++at) {
+        Shape &shape = list[at];
+        auto coversNoLine = [&](const QRectF &plate) {
+            return std::none_of(drawn.cbegin(), drawn.cend(), [&](const QPair<qsizetype, QPointF> &point) {
+                return point.first != at && plate.adjusted(-3, -3, 3, 3).contains(point.second);
+            });
+        };
         QList<QStringList> choices;
         if (!shape.label.isEmpty())
             choices << shape.label;
@@ -269,7 +307,9 @@ QList<SliceItem::Shape> SliceItem::shapes() const {
                           << inside(spot.translated(other.left() - 4 - spot.right(), 0))
                           << inside(spot.translated(other.right() + 4 - spot.left(), 0));
                 }
-            auto spot = std::find_if(spots.cbegin(), spots.cend(), free);
+            auto spot = std::find_if(spots.cbegin(), spots.cend(), [&](const QRectF &plate) { return free(plate) && coversNoLine(plate); });
+            if (spot == spots.cend())
+                spot = std::find_if(spots.cbegin(), spots.cend(), free);
             if (spot == spots.cend() && shape.selected)
                 spot = std::find_if(spots.cbegin(), spots.cend(), [&](const QRectF &plate) { return clearOf(placed, plate); });
             if (spot != spots.cend() || (shape.selected && !spots.isEmpty())) {
@@ -318,9 +358,9 @@ void SliceItem::paintShape(QPainter *painter, const Shape &shape) {
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing);
     QColor color = m_annotationColor;
-    if (!shape.selected)
-        color.setAlphaF(0.75);
-    const double width = shape.selected ? 2 : 1.5;
+    // The handles tell the selected one apart, so every line is as strong:
+    // a thinner one is lost over an overlay in color.
+    const double width = 2;
     QPainterPath path;
     const QList<QPointF> &p = shape.points;
     if (shape.kind == "region") {

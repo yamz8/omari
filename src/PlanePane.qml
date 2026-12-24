@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Omari
+import "stage.js" as Stage
 
 // One plane of the scan as a picture: the slice, the sides of the patient at
 // its edges, and the mouse on it. The window shows one alone, or three in a
@@ -78,15 +79,17 @@ Item {
     SliceView {
         id: view
         objectName: pane.prefix + "view"
+        // All of the pane, so that a zoomed slice runs to its edges; fitted,
+        // the slice leaves this margin around it.
         anchors.fill: parent
-        anchors.margins: pane.margin
+        margin: pane.margin
         image: pane.planeView ? (pane.showsSecond ? pane.planeView.secondImage : pane.planeView.image) : undefined
         aspect: pane.planeView ? pane.planeView.aspect : 1
         crosshairVisible: pane.crosshairShown
         crosshair: pane.planeView ? pane.planeView.crosshair : Qt.point(0, 0)
-        crosshairColor: theme.accent
+        crosshairColor: Stage.lifted(theme.accent)
         annotations: pane.annotations
-        annotationColor: theme.accent
+        annotationColor: Stage.lifted(theme.accent)
         labelRadius: Math.min(4, theme.radius)
         avoid: pane.covered.concat([edgeLeft, edgeRight, edgeTop, edgeBottom, captionPlate])
                            .filter(it => it.visible === undefined || it.visible)
@@ -128,7 +131,7 @@ Item {
         radius: width / 2
         color: "transparent"
         border.width: 2
-        border.color: theme.accent
+        border.color: Stage.lifted(theme.accent)
     }
 
     // The plane and its slice, in the corner the edge letters leave free.
@@ -138,9 +141,12 @@ Item {
         visible: pane.captioned
         anchors.left: parent.left
         anchors.top: parent.top
-        anchors.margins: 6
-        width: Math.min(parent.width / 2 - 24, caption.implicitWidth + 12)
-        height: caption.implicitHeight + 8
+        // Beside the first scan's plate it keeps that plate's measures, so
+        // that the two names stand in line.
+        readonly property bool beside: !pane.linked
+        anchors.margins: beside ? 8 : 6
+        width: Math.min(parent.width / 2 - 24, caption.implicitWidth + (beside ? 16 : 12))
+        height: caption.implicitHeight + (beside ? 12 : 8)
         radius: Math.min(4, theme.radius)
         color: "#b0000000"
 
@@ -149,16 +155,16 @@ Item {
         ColumnLayout {
             id: caption
             anchors.fill: parent
-            anchors.leftMargin: 6
-            anchors.rightMargin: 6
-            anchors.topMargin: 4
-            anchors.bottomMargin: 4
-            spacing: 0
+            anchors.leftMargin: captionPlate.beside ? 8 : 6
+            anchors.rightMargin: captionPlate.beside ? 8 : 6
+            anchors.topMargin: captionPlate.beside ? 6 : 4
+            anchors.bottomMargin: captionPlate.beside ? 6 : 4
+            spacing: captionPlate.beside ? 2 : 0
 
             Label {
                 Layout.fillWidth: true
                 text: pane.title
-                color: pane.active ? theme.accent : "#e0e0e0"
+                color: pane.active ? Stage.lifted(theme.accent) : "#e0e0e0"
                 font.bold: true
                 elide: Text.ElideRight
             }
@@ -179,7 +185,7 @@ Item {
         visible: pane.linked && pane.active
         color: "transparent"
         border.width: 1
-        border.color: theme.accent
+        border.color: Stage.lifted(theme.accent)
         opacity: 0.6
     }
 

@@ -110,7 +110,7 @@
   "First or last slice": "Lát cắt đầu hoặc cuối",
   "First scan alone": "Chỉ ảnh chụp thứ nhất",
   "First scan: mean %1 · SD %2": "Ảnh chụp thứ nhất: trung bình %1 · SD %2",
-  "First scan: window %1 · Level %2": "Ảnh chụp thứ nhất: cửa sổ %1 · Mức %2",
+  "First scan: window %1 · level %2": "Ảnh chụp thứ nhất: cửa sổ %1 · mức %2",
   "First voxel at": "Voxel đầu tiên ở",
   "Fit the second scan by the pictures, or place it by position": "Khớp ảnh thứ hai theo hình ảnh, hoặc đặt theo vị trí",
   "Fitted by the pictures: moved %1 mm, turned %2° · F to place by position": "Đã khớp theo hình ảnh: dịch %1 mm, xoay %2° · F để đặt theo vị trí",
@@ -207,7 +207,7 @@
   "Second scan alone": "Chỉ ảnh chụp thứ hai",
   "Second scan: doesn't reach the region": "Ảnh chụp thứ hai: không tới vùng quan tâm",
   "Second scan: mean %1 · SD %2": "Ảnh chụp thứ hai: trung bình %1 · SD %2",
-  "Second scan: window %1 · Level %2": "Ảnh chụp thứ hai: cửa sổ %1 · Mức %2",
+  "Second scan: window %1 · level %2": "Ảnh chụp thứ hai: cửa sổ %1 · mức %2",
   "Sequence": "Chuỗi xung",
   "Series": "Chuỗi ảnh",
   "Series %1": "Chuỗi %1",
@@ -215,6 +215,7 @@
   "Sex": "Giới tính",
   "Shift+O opens a second scan to compare with this one": "Shift+O để mở ảnh chụp thứ hai và so sánh với ảnh này",
   "Shift+drag": "Shift+kéo",
+  "Shortcuts": "Phím tắt",
   "Show or hide the shortcuts": "Hiện hoặc ẩn phím tắt",
   "Showing %Ln saved measurements": {
     "other": "Đang hiện %Ln số đo đã lưu"

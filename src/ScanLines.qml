@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "stage.js" as Stage
 
 // What is open: the scan's name, its size in voxels and in millimeters, and
 // which series and volume of it are showing. On a corner plate of the single
@@ -17,6 +18,10 @@ ColumnLayout {
     // Without the scan's size and its voxels', which the scan details (I)
     // also give, where room is short.
     property bool brief: false
+    // The widest a line can be, in pixels, where that is known.
+    property real room: 0
+    // Text whose items keep apart in a right-to-left line needs to know.
+    readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property int elision: alignment === Text.AlignRight ? Text.ElideLeft : Text.ElideRight
 
     spacing: 2
@@ -72,10 +77,7 @@ ColumnLayout {
         visible: !lines.whollySized
         text: lines.sized ? qsTr("The file gives only part of the voxel size: lengths across the rest are in pixels (px)")
                           : qsTr("The file doesn't give the voxel size: lengths are in pixels (px)")
-        // The stage is black whatever the theme, so a light theme's dark red
-        // is lifted until it reads there.
-        readonly property color red: theme.colors.red || theme.accent
-        color: Qt.hsla(Math.max(0, red.hslHue), red.hslSaturation, Math.max(0.7, red.hslLightness), 1)
+        color: Stage.lifted(theme.colors.red || theme.accent)
         horizontalAlignment: lines.alignment
         wrapMode: Text.Wrap
     }
@@ -92,7 +94,7 @@ ColumnLayout {
         objectName: lines.prefix + "secondName"
         Layout.fillWidth: true
         visible: backend.secondLoaded
-        text: qsTr("Compared with %1 · Shift+D to close").arg(backend.secondName)
+        text: Stage.line(qsTr("Compared with %1 · Shift+D to close").arg(backend.secondName), lines.rightToLeft, lines.room)
         color: "#e0e0e0"
         horizontalAlignment: lines.alignment
         // The name is what matters here, and is often one long word, so it
@@ -118,10 +120,12 @@ ColumnLayout {
         // That it is where the files place it goes without saying where
         // there is little room (? lists F); that it was moved never does.
         visible: backend.secondLoaded && (!lines.brief || backend.fitted || backend.fitting)
-        text: backend.fitting ? qsTr("Fitting to the first by the pictures · F to stop")
+        readonly property string said: backend.fitting ? qsTr("Fitting to the first by the pictures · F to stop")
             : backend.fitted ? qsTr("Fitted by the pictures: moved %1 mm, turned %2° · F to place by position").arg(lines.number(backend.fitShift, 1)).arg(lines.number(backend.fitAngle, 1))
             : backend.linedUpByCenters ? qsTr("F to fit by the pictures")
             : qsTr("Placed by position · F to fit by the pictures")
+        // The longest line here, which fills up where there is little room.
+        text: lines.room > 0 ? Stage.line(said, lines.rightToLeft, lines.room) : said
         color: backend.fitted ? "#e0e0e0" : "#a0a0a0"
         horizontalAlignment: lines.alignment
         wrapMode: Text.Wrap

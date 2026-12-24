@@ -99,6 +99,14 @@ Popup {
                 Material.roundedScale: theme.radius
                 focusPolicy: Qt.NoFocus
                 onClicked: question.answer(1)
+                // Drawn flat, like the planes' buttons: Material's own fill
+                // needs a shader, and is missing where there is none.
+                background: Rectangle {
+                    implicitWidth: 64
+                    implicitHeight: 36
+                    radius: theme.radius
+                    color: accept.down ? Qt.darker(theme.accent, 1.15) : accept.hovered ? Qt.lighter(theme.accent, 1.08) : theme.accent
+                }
                 // A highlighted button colors its caption by Material's own
                 // rule, which can't read on every accent.
                 contentItem: Label {

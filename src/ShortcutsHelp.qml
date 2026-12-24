@@ -89,7 +89,7 @@ Popup {
     readonly property real roomHeight: (panel.parent ? panel.parent.height : 600) - 16
     readonly property int margin: 16
     readonly property int gap: 28
-    readonly property real halfWidth: Math.min(420, (roomWidth - 2 * margin - gap) / 2)
+    readonly property real halfWidth: Math.min(476, (roomWidth - 2 * margin - gap) / 2)
     // Rows breathe a little where there is room to, and sit close in the
     // smallest window, which two columns only just fit in some languages.
     readonly property int rowSpacing: roomHeight >= 660 ? 3 : 1

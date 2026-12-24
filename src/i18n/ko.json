@@ -110,7 +110,7 @@
   "First or last slice": "첫 번째 또는 마지막 슬라이스",
   "First scan alone": "첫 번째 스캔만",
   "First scan: mean %1 · SD %2": "첫 번째 스캔: 평균 %1 · SD %2",
-  "First scan: window %1 · Level %2": "첫 번째 스캔: 윈도우 %1 · 레벨 %2",
+  "First scan: window %1 · level %2": "첫 번째 스캔: 윈도우 %1 · 레벨 %2",
   "First voxel at": "첫 복셀 위치",
   "Fit the second scan by the pictures, or place it by position": "두 번째 스캔을 영상 기준으로 맞추기 또는 위치 정보로 배치",
   "Fitted by the pictures: moved %1 mm, turned %2° · F to place by position": "영상 기준으로 맞춤: %1 mm 이동, %2° 회전 · F로 위치 정보에 따라 배치",
@@ -207,7 +207,7 @@
   "Second scan alone": "두 번째 스캔만",
   "Second scan: doesn't reach the region": "두 번째 스캔: 관심 영역을 포함하지 않음",
   "Second scan: mean %1 · SD %2": "두 번째 스캔: 평균 %1 · SD %2",
-  "Second scan: window %1 · Level %2": "두 번째 스캔: 윈도우 %1 · 레벨 %2",
+  "Second scan: window %1 · level %2": "두 번째 스캔: 윈도우 %1 · 레벨 %2",
   "Sequence": "시퀀스",
   "Series": "시리즈",
   "Series %1": "시리즈 %1",
@@ -215,6 +215,7 @@
   "Sex": "성별",
   "Shift+O opens a second scan to compare with this one": "Shift+O로 이 스캔과 비교할 두 번째 스캔 열기",
   "Shift+drag": "Shift+끌기",
+  "Shortcuts": "단축키",
   "Show or hide the shortcuts": "단축키 표시 또는 숨기기",
   "Showing %Ln saved measurements": {
     "other": "저장된 측정값 %Ln개 표시 중"

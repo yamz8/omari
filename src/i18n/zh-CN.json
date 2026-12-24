@@ -110,7 +110,7 @@
   "First or last slice": "第一层或最后一层",
   "First scan alone": "仅第一个扫描",
   "First scan: mean %1 · SD %2": "第一个扫描：平均值 %1 · SD %2",
-  "First scan: window %1 · Level %2": "第一个扫描：窗宽 %1 · 窗位 %2",
+  "First scan: window %1 · level %2": "第一个扫描：窗宽 %1 · 窗位 %2",
   "First voxel at": "首个体素位置",
   "Fit the second scan by the pictures, or place it by position": "对第二个扫描进行图像配准，或按位置信息放置",
   "Fitted by the pictures: moved %1 mm, turned %2° · F to place by position": "已完成图像配准：移动 %1 mm，旋转 %2° · 按 F 改为按位置信息放置",
@@ -207,7 +207,7 @@
   "Second scan alone": "仅第二个扫描",
   "Second scan: doesn't reach the region": "第二个扫描：未覆盖感兴趣区",
   "Second scan: mean %1 · SD %2": "第二个扫描：平均值 %1 · SD %2",
-  "Second scan: window %1 · Level %2": "第二个扫描：窗宽 %1 · 窗位 %2",
+  "Second scan: window %1 · level %2": "第二个扫描：窗宽 %1 · 窗位 %2",
   "Sequence": "脉冲序列",
   "Series": "序列",
   "Series %1": "序列 %1",
@@ -215,6 +215,7 @@
   "Sex": "性别",
   "Shift+O opens a second scan to compare with this one": "按 Shift+O 打开第二个扫描，与此扫描比较",
   "Shift+drag": "Shift+拖动",
+  "Shortcuts": "快捷键",
   "Show or hide the shortcuts": "显示或隐藏快捷键",
   "Showing %Ln saved measurements": {
     "other": "正在显示 %Ln 项已保存的测量结果"

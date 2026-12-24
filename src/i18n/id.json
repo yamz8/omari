@@ -110,7 +110,7 @@
   "First or last slice": "Irisan pertama atau terakhir",
   "First scan alone": "Pindaian pertama saja",
   "First scan: mean %1 · SD %2": "Pindaian pertama: rerata %1 · SD %2",
-  "First scan: window %1 · Level %2": "Pindaian pertama: jendela %1 · Level %2",
+  "First scan: window %1 · level %2": "Pindaian pertama: jendela %1 · level %2",
   "First voxel at": "Voksel pertama di",
   "Fit the second scan by the pictures, or place it by position": "Cocokkan pindaian kedua menurut gambar, atau tempatkan menurut posisi",
   "Fitted by the pictures: moved %1 mm, turned %2° · F to place by position": "Dicocokkan menurut gambar: digeser %1 mm, diputar %2° · F untuk menempatkan menurut posisi",
@@ -207,7 +207,7 @@
   "Second scan alone": "Pindaian kedua saja",
   "Second scan: doesn't reach the region": "Pindaian kedua: tidak mencapai area",
   "Second scan: mean %1 · SD %2": "Pindaian kedua: rerata %1 · SD %2",
-  "Second scan: window %1 · Level %2": "Pindaian kedua: jendela %1 · Level %2",
+  "Second scan: window %1 · level %2": "Pindaian kedua: jendela %1 · level %2",
   "Sequence": "Sekuens",
   "Series": "Seri",
   "Series %1": "Seri %1",
@@ -215,6 +215,7 @@
   "Sex": "Jenis kelamin",
   "Shift+O opens a second scan to compare with this one": "Shift+O membuka pindaian kedua untuk dibandingkan dengan yang ini",
   "Shift+drag": "Shift+seret",
+  "Shortcuts": "Pintasan",
   "Show or hide the shortcuts": "Tampilkan atau sembunyikan pintasan",
   "Showing %Ln saved measurements": {
     "other": "Menampilkan %Ln pengukuran tersimpan"

@@ -110,7 +110,7 @@
   "First or last slice": "最初または最後のスライス",
   "First scan alone": "1 つ目のスキャンのみ",
   "First scan: mean %1 · SD %2": "1 つ目のスキャン: 平均 %1 · SD %2",
-  "First scan: window %1 · Level %2": "1 つ目のスキャン: ウィンドウ %1 · レベル %2",
+  "First scan: window %1 · level %2": "1 つ目のスキャン: ウィンドウ %1 · レベル %2",
   "First voxel at": "最初のボクセルの位置",
   "Fit the second scan by the pictures, or place it by position": "2 つ目のスキャンを画像で位置合わせ、または位置情報で配置",
   "Fitted by the pictures: moved %1 mm, turned %2° · F to place by position": "画像で位置合わせ済み: 移動 %1 mm、回転 %2° · F で位置情報による配置",
@@ -207,7 +207,7 @@
   "Second scan alone": "2 つ目のスキャンのみ",
   "Second scan: doesn't reach the region": "2 つ目のスキャン: 関心領域はスキャンの範囲外",
   "Second scan: mean %1 · SD %2": "2 つ目のスキャン: 平均 %1 · SD %2",
-  "Second scan: window %1 · Level %2": "2 つ目のスキャン: ウィンドウ %1 · レベル %2",
+  "Second scan: window %1 · level %2": "2 つ目のスキャン: ウィンドウ %1 · レベル %2",
   "Sequence": "シーケンス",
   "Series": "シリーズ",
   "Series %1": "シリーズ %1",
@@ -215,6 +215,7 @@
   "Sex": "性別",
   "Shift+O opens a second scan to compare with this one": "Shift+O で、このスキャンと比較する 2 つ目のスキャンを開く",
   "Shift+drag": "Shift+ドラッグ",
+  "Shortcuts": "ショートカット",
   "Show or hide the shortcuts": "ショートカットを表示または非表示",
   "Showing %Ln saved measurements": {
     "other": "保存済みの計測 %Ln 件を表示中"

@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 import Omari
+import "stage.js" as Stage
 
 ApplicationWindow {
     id: win
@@ -55,7 +56,7 @@ ApplicationWindow {
         const others = elsewhere > 0 ? qsTr("%Ln on other slices", "", elsewhere) : ""
         if (here.length === 0)
             return others
-        const listed = qsTr("Measured here: %1").arg(here.map(m => win.plate(m, win.shownScan).brief).join(" · "))
+        const listed = qsTr("Measured here: %1").arg(here.map(m => Stage.item(win.plate(m, win.shownScan).brief, win.rightToLeft)).join(" · "))
         return others !== "" ? listed + " · " + others : listed
     }
     // Whether the selected measurement is on the slice that shows.
@@ -78,6 +79,21 @@ ApplicationWindow {
                 win.regionLine(qsTr("First scan: mean %1 · SD %2"), m),
                 m.second.count > 0 ? win.regionLine(qsTr("Second scan: mean %1 · SD %2"), m.second)
                                    : qsTr("Second scan: doesn't reach the region")]
+    }
+    // The same two for the corner of a single slice, without what the labels
+    // on it say already: the selected one's label is always there in full.
+    // The panel beside the three planes, with small labels and more room of
+    // its own, says it all.
+    readonly property string cornerMeasured: {
+        const elsewhere = backend.measurements.items.filter(m => !win.showing(m)).length
+        return elsewhere > 0 ? qsTr("%Ln on other slices", "", elsewhere) : ""
+    }
+    readonly property var cornerSelection: {
+        const m = backend.measurements.current
+        // With a second scan only these lines name each scan's numbers.
+        if (m.kind === undefined || !win.showing(m) || (m.kind === "region" && m.second !== undefined))
+            return win.selectionLines
+        return m.kind === "region" && m.count > 0 ? [qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max))] : []
     }
     // One scan's numbers for a region, in the pattern that names the scan.
     function regionLine(pattern, stats) {
@@ -133,9 +149,9 @@ ApplicationWindow {
         const stats = scan === 1 && m.second !== undefined ? m.second : m
         const size = win.area(m.area, m.millimeters) + " · " + qsTr("%Ln voxels", "", stats.count)
         if (stats.count === 0)
-            return { label: [size], brief: win.area(m.area, m.millimeters) }
+            return { label: [Stage.line(size, win.rightToLeft)], brief: win.area(m.area, m.millimeters) }
         return {
-            label: [qsTr("Mean %1 · SD %2").arg(win.value(stats.mean)).arg(win.value(stats.sd)), size],
+            label: [Stage.line(qsTr("Mean %1 · SD %2").arg(win.value(stats.mean)).arg(win.value(stats.sd)), win.rightToLeft), Stage.line(size, win.rightToLeft)],
             brief: qsTr("Mean %1").arg(win.value(stats.mean))
         }
     }
@@ -150,7 +166,7 @@ ApplicationWindow {
     // the numbers of the scan the pane under the keys shows.
     function exportAnnotated() {
         const scan = win.shownScan === 1 || (backend.secondLoaded && backend.compareMode === 0 && backend.layout === 0 && backend.hoveredScan === 1) ? 1 : 0
-        backend.exportAnnotated(win.annotationsOn(backend.plane, backend.slice, scan), theme.accent, Math.min(4, theme.radius))
+        backend.exportAnnotated(win.annotationsOn(backend.plane, backend.slice, scan), Stage.lifted(theme.accent), Math.min(4, theme.radius))
     }
     // Goes to the next range of values the file asks for, and says which.
     function nextWindow(scan) {
@@ -597,13 +613,24 @@ ApplicationWindow {
                                 interactive: contentHeight > height
                                 clip: interactive
                                 boundsBehavior: Flickable.StopAtBounds
-                                ScrollBar.vertical: QuietScrollBar {}
+                                // In the plate's margin, so that it takes no width
+                                // from the text: text that wraps shorter when it is
+                                // narrower would send the bar away, and call it back.
+                                ScrollBar.vertical: QuietScrollBar {
+                                    parent: aboutPlate
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    anchors.right: parent.right
+                                    horizontalPadding: 2
+                                }
 
                                 ScanLines {
                                     id: about
                                     objectName: "about"
-                                    // Clear of the scroll bar, when there is one.
-                                    width: aboutView.width - (aboutView.interactive ? 10 : 0)
+                                    width: aboutView.width
+                                    // Across a narrow pane height is what is short, so
+                                    // there the lines fill up.
+                                    room: page.across ? 0 : page.cornerWidth - 16
                                     alignment: Text.AlignLeft
                                 }
                             }
@@ -638,24 +665,30 @@ ApplicationWindow {
                                 interactive: contentHeight > height
                                 clip: interactive
                                 boundsBehavior: Flickable.StopAtBounds
-                                ScrollBar.vertical: QuietScrollBar {}
+                                ScrollBar.vertical: QuietScrollBar {
+                                    parent: showingPlate
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    anchors.right: parent.right
+                                    horizontalPadding: 2
+                                }
 
                                 ViewLines {
                                     id: showing
                                     objectName: "showing"
-                                    // Clear of the scroll bar, when there is one.
-                                    width: showingView.width - (showingView.interactive ? 10 : 0)
+                                    width: showingView.width
+                                    room: page.across ? 0 : page.cornerWidth - 16
                                     alignment: Text.AlignRight
                                     zoom: single.zoom
                                     probed: win.probed
                                     tool: win.tool
                                     unfinished: backend.measurements.unfinished >= 0
-                                    measured: win.measuredLine
+                                    measured: win.cornerMeasured
                                     // Side by side in a narrow window, each pane's
                                     // own label has the numbers, and saying them
                                     // again here would cover the slice. The
                                     // range is still given in the other modes.
-                                    selection: page.across && page.paneWidth < 460 && win.selectionShows ? [] : win.selectionLines
+                                    selection: page.across && page.paneWidth < 460 && win.selectionShows ? [] : win.cornerSelection
                                     unsaved: backend.measurements.unsaved
                                     fileProblem: win.fileProblem
                                 }
@@ -789,6 +822,8 @@ ApplicationWindow {
                                         visible: !grid.crowded
                                         text: qsTr("Click to move the crosshair, Shift and drag for brightness and contrast")
                                         color: "#808080"
+                                        // A notice takes its place for as long as it shows.
+                                        opacity: noticePlate.visible ? 0 : 1
                                         horizontalAlignment: Text.AlignLeft
                                         wrapMode: Text.Wrap
                                     }
@@ -825,7 +860,11 @@ ApplicationWindow {
                         wrapMode: Text.Wrap
                     }
                     Label {
-                        Layout.fillWidth: true
+                        // As wide as makes its lines about as long as each
+                        // other, rather than leave a word or two on the last.
+                        readonly property int rows: Math.ceil(implicitWidth / parent.width)
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: rows > 1 ? Math.min(parent.width, implicitWidth / rows * 1.15) : parent.width
                         horizontalAlignment: Text.AlignHCenter
                         text: qsTr("A NIfTI file (.nii, .nii.gz), or any DICOM file of a series. You can also drop a file or a folder here.")
                         // Quieter than the text beside it, and readable on any theme.
@@ -841,6 +880,14 @@ ApplicationWindow {
                         Material.roundedScale: theme.radius
                         focusPolicy: Qt.NoFocus
                         onClicked: backend.chooseScan()
+                        // Drawn flat, like the planes' buttons: Material's own fill
+                        // needs a shader, and is missing where there is none.
+                        background: Rectangle {
+                            implicitWidth: 64
+                            implicitHeight: 36
+                            radius: theme.radius
+                            color: openButton.down ? Qt.darker(theme.accent, 1.15) : openButton.hovered ? Qt.lighter(theme.accent, 1.08) : theme.accent
+                        }
                         // A highlighted button colors its caption by
                         // Material's own rule, which can't read on every accent.
                         contentItem: Label {
@@ -850,6 +897,10 @@ ApplicationWindow {
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
+                    }
+                    ShortcutsHint {
+                        objectName: "emptyShortcutsHint"
+                        Layout.alignment: Qt.AlignHCenter
                     }
                 }
 
@@ -862,11 +913,17 @@ ApplicationWindow {
                 // Why the last open or save failed, or what was just saved, over
                 // whatever is showing.
                 Rectangle {
+                    id: noticePlate
+                    objectName: "noticePlate"
+                    // In the three planes it goes in the fourth cell, at the
+                    // foot, where it covers no picture and no line between.
+                    readonly property bool inPanel: backend.loaded && backend.layout === 1
+                    readonly property real room: inPanel ? grid.rightWidth : parent.width
                     visible: errorLabel.text !== ""
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    x: (inPanel ? grid.cellWidth + grid.gap : 0) + (room - width) / 2
                     anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 36
-                    width: Math.min(parent.width - 64, errorLabel.implicitWidth + 32)
+                    anchors.bottomMargin: inPanel ? 16 : 36
+                    width: Math.min(room - (inPanel ? 24 : 64), errorLabel.implicitWidth + 32)
                     height: errorLabel.height + 20
                     radius: theme.radius
                     color: theme.background
@@ -942,6 +999,12 @@ ApplicationWindow {
                     Label {
                         objectName: "position"
                         text: qsTr("Slice %1 of %2").arg(win.number(backend.slice + 1, 0)).arg(win.number(backend.sliceCount, 0))
+                    }
+
+                    ShortcutsHint {
+                        objectName: "shortcutsHint"
+                        // The key alone where the slider needs the room.
+                        named: win.width >= 900
                     }
                 }
             }
@@ -1080,6 +1143,46 @@ ApplicationWindow {
               .arg(backend.measurements.file.substring(backend.measurements.file.lastIndexOf("/") + 1))
         acceptText: qsTr("Replace")
         onAnswered: (which, then) => win.afterSave(backend.measurements.save(true), then)
+    }
+
+    // The one key that leads to all the others, always in sight, and a
+    // button for whoever reaches for the mouse.
+    component ShortcutsHint: Item {
+        id: hint
+        property bool named: true
+        implicitWidth: hintRow.implicitWidth
+        implicitHeight: 32
+        opacity: hintArea.containsMouse ? 1 : 0.7
+        Accessible.role: Accessible.Button
+        Accessible.name: qsTr("Shortcuts")
+        Accessible.onPressAction: help.open()
+
+        Row {
+            id: hintRow
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
+            Rectangle {
+                width: 22
+                height: 22
+                radius: Math.min(4, theme.radius)
+                color: "transparent"
+                border.color: theme.foreground
+                Label { anchors.centerIn: parent; text: "?"; color: theme.foreground }
+            }
+            Label {
+                visible: hint.named
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Shortcuts")
+                color: theme.foreground
+            }
+        }
+        MouseArea {
+            id: hintArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: help.open()
+        }
     }
 
     // The grid's panel's lines, laid out to see how tall they are, never

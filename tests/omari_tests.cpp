@@ -13,6 +13,7 @@
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QXmlStreamReader>
+#include <QPainter>
 #include <QtTest>
 
 #include "backend.h"
@@ -69,6 +70,17 @@ QString fakeHyprctl(const QString &directory) {
                        + "/response.json'\n");
     QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     return command;
+}
+
+// What a line of the window says, without what only keeps its items whole
+// and apart: no-break spaces, and the marks of a right-to-left line.
+QString plain(QString text) {
+    return text.replace(QChar(0xa0), ' ').remove(QChar(0x200f)).remove(QChar(0x2068)).remove(QChar(0x2069));
+}
+QStringList plain(QStringList lines) {
+    for (QString &text : lines)
+        text = plain(text);
+    return lines;
 }
 
 template <typename T> void put(QByteArray &bytes, qsizetype at, T value) {
@@ -864,7 +876,7 @@ struct Shown {
     QQuickItem *find(const QString &name) { return item(window->contentItem(), name); }
     QString text(const QString &name) {
         QQuickItem *found = find(name);
-        return found && found->isVisible() ? found->property("text").toString() : QString();
+        return found && found->isVisible() ? plain(found->property("text").toString()) : QString();
     }
     // Turns the wheel over the middle of the window.
     void turn(QPoint delta, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
@@ -898,6 +910,12 @@ private slots:
         QGuiApplication::setFont(font);
         QQuickStyle::setStyle("Material");
         qmlRegisterType<SliceItem>("Omari", 1, 0, "SliceView");
+    }
+
+    void init() {
+        // A layout that never settles still looks right, but keeps the
+        // processor busy and the window slow.
+        QTest::failOnWarning(QRegularExpression("polish\\(\\) loop"));
     }
 
     void niftiTurnsToThePatient() {
@@ -2401,7 +2419,7 @@ private slots:
         auto *error = item(window->contentItem(), "error");
         QVERIFY(error);
         emit picker.openSelected(QUrl::fromLocalFile(dir.path() + "/language"));
-        QTRY_COMPARE(error->property("text").toString(), QString("Can't read language."));
+        QTRY_COMPARE(plain(error->property("text").toString()), QString("Can't read language."));
         QVERIFY(error->isVisible());
 
         emit picker.openSelected(QUrl::fromLocalFile(dir.path() + "/scan.nii"));
@@ -2409,18 +2427,18 @@ private slots:
         QVERIFY(!error->isVisible());
         auto *position = item(window->contentItem(), "position");
         QVERIFY(position && position->isVisible());
-        QCOMPARE(position->property("text").toString(), QString("Slice 2 of 2"));
-        QCOMPARE(item(window->contentItem(), "name")->property("text").toString(), QString("T1 phantom"));
-        QCOMPARE(item(window->contentItem(), "size")->property("text").toString(), QString("4 × 3 × 2 voxels"));
+        QCOMPARE(plain(position->property("text").toString()), QString("Slice 2 of 2"));
+        QCOMPARE(plain(item(window->contentItem(), "name")->property("text").toString()), QString("T1 phantom"));
+        QCOMPARE(plain(item(window->contentItem(), "size")->property("text").toString()), QString("4 × 3 × 2 voxels"));
         QCOMPARE(window->title(), QString("scan.nii — Omari"));
 
         QTest::keyClick(window, Qt::Key_Down);
-        QCOMPARE(position->property("text").toString(), QString("Slice 1 of 2"));
+        QCOMPARE(plain(position->property("text").toString()), QString("Slice 1 of 2"));
         QTest::keyClick(window, Qt::Key_K);
         QCOMPARE(backend.slice(), 1);
         QTest::keyClick(window, Qt::Key_2);
         QCOMPARE(backend.plane(), 1);
-        QCOMPARE(position->property("text").toString(), QString("Slice 2 of 3"));
+        QCOMPARE(plain(position->property("text").toString()), QString("Slice 2 of 3"));
         QTest::keyClick(window, Qt::Key_End);
         QCOMPARE(backend.slice(), 2);
         QTest::keyClick(window, Qt::Key_Tab);
@@ -2455,7 +2473,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Plus);
         QCOMPARE(view->property("zoom").toDouble(), 1.25);
         QVERIFY(zoom->isVisible());
-        QCOMPARE(zoom->property("text").toString(), QString("Zoom 125%"));
+        QCOMPARE(plain(zoom->property("text").toString()), QString("Zoom 125%"));
         QTest::keyClick(window, Qt::Key_0);
         QCOMPARE(view->property("zoom").toDouble(), 1.0);
         QTest::keyClick(window, Qt::Key_Plus);
@@ -2474,7 +2492,7 @@ private slots:
         backend.setSlice(0);
         QTest::mouseMove(window, place(0.5, 0.5));
         QTRY_VERIFY(probe->isVisible());
-        QCOMPARE(probe->property("text").toString(), QString("Voxel 1, 1, 1 · Value 11"));
+        QCOMPARE(plain(probe->property("text").toString()), QString("Voxel 1, 1, 1 · Value 11"));
 
         // A drag changes brightness and contrast; with the ruler it draws a
         // ruler instead, which stays when Escape puts the ruler away.
@@ -2514,7 +2532,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_E);
         QCOMPARE(picker.offered.fileName(), QString("scan-axial-001.png"));
         emit picker.saveSelected(QUrl::fromLocalFile(dir.path() + "/saved.png"));
-        QCOMPARE(error->property("text").toString(), QString("Saved saved.png"));
+        QCOMPARE(plain(error->property("text").toString()), QString("Saved saved.png"));
         QVERIFY(QFile::exists(dir.path() + "/saved.png"));
 
         // A study with two series: S lists them, and the keys that walk the
@@ -2531,7 +2549,7 @@ private slots:
         emit picker.openSelected(QUrl::fromLocalFile(dir.path() + "/study"));
         QTRY_COMPARE(backend.fileName(), QString("study"));
         QVERIFY(seriesLine->isVisible());
-        QCOMPARE(seriesLine->property("text").toString(), QString("Series 1 of 2 · S to choose"));
+        QCOMPARE(plain(seriesLine->property("text").toString()), QString("Series 1 of 2 · S to choose"));
         auto *seriesList = window->findChild<QObject *>("seriesList");
         QVERIFY(seriesList);
         QTest::keyClick(window, Qt::Key_S);
@@ -2542,7 +2560,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(backend.seriesIndex(), 1);
         QTRY_VERIFY(!seriesList->property("visible").toBool());
-        QCOMPARE(item(window->contentItem(), "name")->property("text").toString(), QString("FLAIR"));
+        QCOMPARE(plain(item(window->contentItem(), "name")->property("text").toString()), QString("FLAIR"));
 
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, '?');
@@ -2738,8 +2756,8 @@ private slots:
             QVERIFY(views[plane]->property("crosshairVisible").toBool());
         }
         QVERIFY(item(root, "panel.name")->isVisible());
-        QCOMPARE(item(root, "panel.size")->property("text").toString(), QString("4 × 3 × 2 voxels"));
-        QCOMPARE(item(root, "pane2.label")->property("text").toString(), QString("Slice 3 of 4"));
+        QCOMPARE(plain(item(root, "panel.size")->property("text").toString()), QString("4 × 3 × 2 voxels"));
+        QCOMPARE(plain(item(root, "pane2.label")->property("text").toString()), QString("Slice 3 of 4"));
         // Axial top left, sagittal top right, coronal below.
         QVERIFY(panes[2]->x() > panes[0]->x() && panes[2]->y() == panes[0]->y());
         QVERIFY(panes[1]->y() > panes[0]->y() && panes[1]->x() == panes[0]->x());
@@ -2768,7 +2786,7 @@ private slots:
         QVERIFY(panes[0]->property("active").toBool());
         QCOMPARE(views[1]->property("crosshair").toPointF(), QPointF(3.5, 0.5));
         QCOMPARE(views[2]->property("crosshair").toPointF(), QPointF(2.5, 0.5));
-        QCOMPARE(item(root, "panel.probe")->property("text").toString(), QString("Voxel 4, 3, 2 · Value 12"));
+        QCOMPARE(plain(item(root, "panel.probe")->property("text").toString()), QString("Voxel 4, 3, 2 · Value 12"));
         // A drag keeps pointing, in the pane it started in.
         QTest::mouseMove(window, place(2, 0.5, 1.5));
         QTest::mousePress(window, Qt::LeftButton, {}, place(2, 0.5, 1.5));
@@ -2788,7 +2806,7 @@ private slots:
         QCOMPARE(backend.plane(), 1);
         wheel(place(1, 2, 1), -120);
         QCOMPARE(slices(), QList<int>({1, 0, 3}));
-        QCOMPARE(item(root, "pane1.label")->property("text").toString(), QString("Slice 1 of 3"));
+        QCOMPARE(plain(item(root, "pane1.label")->property("text").toString()), QString("Slice 1 of 3"));
 
         // 1, 2 and 3 choose the active pane, which the keys act on.
         QTest::keyClick(window, Qt::Key_3);
@@ -2803,7 +2821,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Plus);
         QCOMPARE(views[0]->property("zoom").toDouble(), 1.25);
         QCOMPARE(views[2]->property("zoom").toDouble(), 1.0);
-        QCOMPARE(item(root, "panel.zoom")->property("text").toString(), QString("Zoom 125%"));
+        QCOMPARE(plain(item(root, "panel.zoom")->property("text").toString()), QString("Zoom 125%"));
         QTest::keyClick(window, Qt::Key_0);
 
         // Shift and a drag change brightness and contrast, and point nowhere.
@@ -3083,7 +3101,7 @@ private slots:
         auto drawn = [&] { return view->property("annotations").toList(); };
         auto text = [&](const QString &name) {
             QQuickItem *line = item(root, name);
-            return line && line->isVisible() ? line->property("text").toString() : QString();
+            return line && line->isVisible() ? plain(line->property("text").toString()) : QString();
         };
         auto near = [](double value, double expected) { return std::abs(value - expected) < 0.5; };
         // The middle axial slice, z = 2.
@@ -3099,9 +3117,11 @@ private slots:
         QCOMPARE(m.current()["count"].toInt(), 5);
         QCOMPARE(m.current()["mean"].toDouble(), 212.0);
         QCOMPARE(drawn().size(), 1);
-        QCOMPARE(drawn().value(0).toMap()["label"].toStringList(), QStringList({"Mean 212 · SD 7.11", "7.6 mm² · 5 voxels"}));
-        QCOMPARE(text("selection0"), QString("Region · Mean 212 · SD 7.11"));
-        QCOMPARE(text("selection1"), QString("Range 202–222 · 7.6 mm² · 5 voxels"));
+        QCOMPARE(plain(drawn().value(0).toMap()["label"].toStringList()), QStringList({"Mean 212 · SD 7.11", "7.6 mm² · 5 voxels"}));
+        // The corner adds only what the label doesn't say.
+        QCOMPARE(text("selection0"), QString("Range 202–222"));
+        QCOMPARE(text("selection1"), QString());
+        QCOMPARE(text("measured"), QString());
         // A click without a drag adds nothing.
         QTest::mouseClick(window, Qt::LeftButton, {}, place(6.5, 4.5));
         QCOMPARE(m.count(), 1);
@@ -3130,9 +3150,9 @@ private slots:
         QTest::mouseClick(window, Qt::LeftButton, {}, place(3.5, 4.5));
         QCOMPARE(m.unfinished(), -1);
         QCOMPARE(m.count(), 3);
-        QVERIFY(text("selection0").startsWith("Angle "));
+        QCOMPARE(text("selection0"), QString());
         QCOMPARE(drawn().size(), 3);
-        QVERIFY2(text("measured").startsWith("Measured here: Mean 212 · 5.0 mm · "), qPrintable(text("measured")));
+        QCOMPARE(text("measured"), QString());
         // Moving on, nothing changes.
         QTest::mouseMove(window, place(5.5, 5.5));
         QVERIFY(near(m.current()["degrees"].toDouble(), 90));
@@ -3293,7 +3313,7 @@ private slots:
         };
         auto text = [&](const QString &name) {
             QQuickItem *line = item(root, name);
-            return line && line->isVisible() ? line->property("text").toString() : QString();
+            return line && line->isVisible() ? plain(line->property("text").toString()) : QString();
         };
         // The point is in the middle: x 4, y 3, z 2.
         QCOMPARE(slices(), QList<int>({2, 3, 4}));
@@ -3441,7 +3461,7 @@ private slots:
         QVERIFY(details);
         auto text = [&](const QString &name) {
             QQuickItem *found = item(window->contentItem(), name);
-            return found ? found->property("text").toString() : QString("(no %1)").arg(name);
+            return found ? plain(found->property("text").toString()) : QString("(no %1)").arg(name);
         };
 
         // With nothing open there is nothing to tell.
@@ -4015,7 +4035,7 @@ private slots:
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
         QQuickItem *root = window->contentItem();
-        auto text = [&](const QString &name) { return item(root, name)->property("text").toString(); };
+        auto text = [&](const QString &name) { return plain(item(root, name)->property("text").toString()); };
 
         auto *first = item(root, "view");
         auto *secondPane = item(root, "second");
@@ -4434,12 +4454,12 @@ private slots:
         auto labels = [&](QQuickItem *view) {
             QStringList list;
             for (const QVariant &drawn : view->property("annotations").toList())
-                list << drawn.toMap().value("label").toStringList().value(0);
+                list << plain(drawn.toMap().value("label").toStringList().value(0));
             return list;
         };
         auto text = [&](const QString &name) {
             QQuickItem *line = item(root, name);
-            return line && line->isVisible() ? line->property("text").toString() : QString();
+            return line && line->isVisible() ? plain(line->property("text").toString()) : QString();
         };
 
         // A region drawn in the second's pane is drawn in both, over columns
@@ -4480,7 +4500,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_D);
         QCOMPARE(backend.compareMode(), int(Backend::SecondAlone));
         QCOMPARE(labels(first), QStringList({"Mean 16 · SD 4"}));
-        QVERIFY(text("measured").startsWith("Measured here: Mean 16"));
+        QCOMPARE(text("measured"), QString());
         // A region over column 0 alone, which the second doesn't reach,
         // says so, and has no numbers there.
         m.add("region", 0, 1, {QPointF(0, 0), QPointF(1, 3)});
@@ -4520,7 +4540,7 @@ private slots:
         // Closed, the lines are the first's alone again.
         m.select(0);
         QTest::keyClick(window, Qt::Key_D, Qt::ShiftModifier);
-        QCOMPARE(text("selection0"), QString("Region · Mean 17 · SD 4"));
+        QCOMPARE(text("selection0"), QString("Range 13–21"));
         QVERIFY(!item(root, "second")->isVisible());
         QCOMPARE(labels(first).value(0), QString("Mean 17 · SD 4"));
         // What the pointer read is read again, of the first alone.
@@ -4626,8 +4646,11 @@ private slots:
                     QVERIFY(view);
                     QPointF at;
                     QMetaObject::invokeMethod(view, "fromImage", Q_RETURN_ARG(QPointF, at), Q_ARG(double, 48), Q_ARG(double, 60));
+                    // From beside it: a pointer already there, from the case
+                    // before, would not have moved.
+                    QTest::mouseMove(window, view->mapToScene(at).toPoint() + QPoint(6, 6));
                     QTest::mouseMove(window, view->mapToScene(at).toPoint());
-                    QTRY_VERIFY(window->property("probed").toMap().contains("value"));
+                    QTRY_VERIFY2(window->property("probed").toMap().contains("value"), qPrintable(QString("%1-%2-%3x%4 at %5,%6").arg(layout.name, language).arg(size.width()).arg(size.height()).arg(view->mapToScene(at).x()).arg(view->mapToScene(at).y())));
                     QTest::qWait(50);
                     const QString what = QString("%1-%2-%3x%4").arg(layout.name, language).arg(size.width()).arg(size.height());
                     const QString where = what + ": ";
@@ -4712,7 +4735,7 @@ private slots:
         backend.setCompareMode(0);
         QTest::keyClick(window, Qt::Key_A);
         QTRY_VERIFY(item(root, "measuring")->isVisible());
-        QVERIFY(item(root, "measuring")->property("text").toString().startsWith("Angle: "));
+        QVERIFY(plain(item(root, "measuring")->property("text").toString()).startsWith("Angle: "));
         QVERIFY(!item(root, "measuring")->property("truncated").toBool());
 
         // On a dark theme, what a popup dims behind it stays dark: the bar
@@ -4792,7 +4815,7 @@ private slots:
         // An item in the popup showing this text.
         std::function<QQuickItem *(QQuickItem *, const QString &)> showing = [&](QQuickItem *from, const QString &text) -> QQuickItem * {
             for (auto *child : from->childItems()) {
-                if (child->isVisible() && child->property("text").toString() == text)
+                if (child->isVisible() && plain(child->property("text").toString()) == text)
                     return child;
                 if (auto *found = showing(child, text))
                     return found;
@@ -5193,7 +5216,7 @@ private slots:
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
         QQuickItem *root = window->contentItem();
-        auto text = [&](const QString &name) { return item(root, name)->property("text").toString(); };
+        auto text = [&](const QString &name) { return plain(item(root, name)->property("text").toString()); };
 
         // F says how to open a second scan while there is none.
         QVERIFY(!item(root, "fit")->isVisible());
@@ -5245,7 +5268,7 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         std::function<bool(QQuickItem *)> lists = [&](QQuickItem *from) {
             for (auto *child : from->childItems())
-                if (child->property("text").toString() == "Fit the second scan by the pictures, or place it by position"
+                if (plain(child->property("text").toString()) == "Fit the second scan by the pictures, or place it by position"
                     || lists(child))
                     return true;
             return false;
@@ -5741,7 +5764,7 @@ private slots:
         QQuickItem *root = window->contentItem();
         auto text = [&](const QString &name) {
             QQuickItem *line = item(root, name);
-            return line && line->isVisible() ? line->property("text").toString() : QString();
+            return line && line->isVisible() ? plain(line->property("text").toString()) : QString();
         };
         auto *unsavedQuestion = window->findChild<QObject *>("unsavedQuestion");
         auto *replaceQuestion = window->findChild<QObject *>("replaceQuestion");
@@ -6027,7 +6050,7 @@ private slots:
         QVariant labels;
         QVERIFY(QMetaObject::invokeMethod(shown.window, "annotationsOn", Q_RETURN_ARG(QVariant, labels), Q_ARG(QVariant, 0),
                                           Q_ARG(QVariant, 0), Q_ARG(QVariant, 0)));
-        QCOMPARE(labels.toList().first().toMap()["brief"].toString(), QString("3.0 px"));
+        QCOMPARE(plain(labels.toList().first().toMap()["brief"].toString()), QString("3.0 px"));
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
@@ -6471,6 +6494,137 @@ private slots:
         QTRY_VERIFY2(shown.text("position").contains('2'), qPrintable(shown.text("position")));
         QTRY_VERIFY2(shown.text("size").contains('4'), qPrintable(shown.text("size")));
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void linesKeepNumbersWithTheirUnits() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto raw = [&](const char *name) { return shown.find(name)->property("text").toString(); };
+        QVERIFY2(raw("window").contains(QString("Level\u00a0")), qPrintable(raw("window")));
+        // Right to left, every item is isolated, or the unit of one number
+        // is drawn beside the next; and the line says which way it runs.
+        QVERIFY(write(shown.dir.path() + "/language", "ar\n"));
+        QTRY_COMPARE(shown.translator.language(), QString("ar"));
+        QTRY_VERIFY2(raw("window").startsWith(QString("\u200f\u2068")), qPrintable(raw("window")));
+        QCOMPARE(raw("window").count(QChar(0x2068)), 2);
+        QCOMPARE(raw("window").count(QChar(0x2069)), 2);
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void theShortcutsAreAlwaysPointedTo() {
+        // With no scan open, and beside the slider once one is.
+        Shown empty(QByteArray("not a scan"));
+        QVERIFY(empty.window && QTest::qWaitForWindowExposed(empty.window));
+        QTRY_VERIFY(empty.find("emptyShortcutsHint")->isVisible());
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        QQuickItem *hint = shown.find("shortcutsHint");
+        shown.window->resize(1100, 760);
+        QTRY_VERIFY(hint->isVisible() && hint->width() > 50);
+        shown.window->resize(561, 583);
+        QTRY_VERIFY(hint->isVisible() && hint->width() < 30);
+        auto *help = shown.window->findChild<QObject *>("help");
+        QVERIFY(help && !help->property("opened").toBool());
+        QTest::mouseClick(shown.window, Qt::LeftButton, {}, hint->mapToScene(QPointF(hint->width() / 2, hint->height() / 2)).toPoint());
+        QTRY_VERIFY(help->property("opened").toBool());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void theStageLiftsATooDarkAccent() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto drawn = [&] { return shown.find("view")->property("annotationColor").value<QColor>(); };
+        QCOMPARE(drawn(), shown.theme.accent());
+        QVERIFY(QDir(shown.dir.path()).mkpath("theme"));
+        QVERIFY(write(shown.dir.path() + "/theme/colors.toml",
+                      "mode = \"light\"\naccent = \"#24407a\"\nbackground = \"#ffffff\"\nforeground = \"#000000\"\n"));
+        QTRY_COMPARE(shown.theme.accent(), QColor("#24407a"));
+        QTRY_VERIFY2(drawn().lightnessF() > 0.55, qPrintable(drawn().name()));
+        // Still the theme's own hue.
+        QVERIFY(std::abs(drawn().hslHueF() - QColor("#24407a").hslHueF()) < 0.02);
+        // A gray would be lost on the gray slice, so it goes lighter.
+        QVERIFY(write(shown.dir.path() + "/theme/colors.toml",
+                      "mode = \"light\"\naccent = \"#6e6e6e\"\nbackground = \"#ffffff\"\nforeground = \"#000000\"\n"));
+        QTRY_COMPARE(shown.theme.accent(), QColor("#6e6e6e"));
+        QTRY_VERIFY2(drawn().lightnessF() > 0.75, qPrintable(drawn().name()));
+    }
+
+    void aNoticeKeepsToTheFourthCell() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        shown.window->resize(1100, 760);
+        shown.backend.setLayout(1);
+        QTRY_VERIFY(shown.find("panel") && shown.find("panel.hint"));
+        shown.window->setProperty("notice", QString("Copied 2 measurements"));
+        auto *plate = shown.find("noticePlate");
+        QTRY_VERIFY(plate->isVisible());
+        auto scene = [](QQuickItem *it) { return it->mapRectToScene(QRectF(0, 0, it->width(), it->height())); };
+        QTRY_VERIFY(scene(shown.find("panel")).contains(scene(plate)));
+        QCOMPARE(shown.find("panel.hint")->opacity(), 0.0);
+        shown.window->setProperty("notice", QString());
+        QTRY_COMPARE(shown.find("panel.hint")->opacity(), 1.0);
+        // In one plane it is in the middle, as before.
+        shown.backend.setLayout(0);
+        shown.window->setProperty("notice", QString("Copied 2 measurements"));
+        QTRY_VERIFY(std::abs(scene(plate).center().x() - shown.window->width() / 2.0) < 1);
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void aZoomedSliceFillsItsPane() {
+        SliceItem view;
+        view.setSize({400, 400});
+        view.setMargin(40);
+        QImage image(100, 100, QImage::Format_Grayscale8);
+        image.fill(200);
+        view.setImage(image);
+        QCOMPARE(view.fromImage(0, 0), QPointF(40, 40));
+        QCOMPARE(view.fromImage(100, 100), QPointF(360, 360));
+        view.zoomBy(2, 200, 200);
+        QCOMPARE(view.fromImage(0, 0), QPointF(-120, -120));
+        QImage drawn(400, 400, QImage::Format_RGB32);
+        drawn.fill(Qt::black);
+        QPainter painter(&drawn);
+        view.paint(&painter);
+        painter.end();
+        QVERIFY(drawn.pixelColor(2, 200).red() > 150 && drawn.pixelColor(397, 200).red() > 150);
+    }
+
+    void aLabelLeavesOtherLinesInSight() {
+        SliceItem view;
+        view.setSize({600, 600});
+        QImage image(600, 600, QImage::Format_Grayscale8);
+        image.fill(0);
+        view.setImage(image);
+        // Without an index, as the terminal's export hands them over.
+        auto ruler = [](QPointF from, QPointF to, bool selected) {
+            const QVariantList points{from, to};
+            return QVariantMap{{"kind", "ruler"}, {"points", points}, {"handles", points},
+                               {"label", QStringList{"40.0 mm"}}, {"brief", "40.0 mm"}, {"selected", selected}};
+        };
+        // The first ruler's label would go below and right of its end, where
+        // the second one runs.
+        const QPointF end(300, 200), a(290, 222), b(420, 222);
+        view.setProperty("annotations", QVariantList{ruler({150, 200}, end, true), ruler(a, b, false)});
+        const QVariantList plates = view.labelPlates();
+        QCOMPARE(plates.size(), 2);
+        bool covers = false;
+        for (const QVariant &value : plates) {
+            const QRectF plate = value.toRectF();
+            QVERIFY(plate.isValid());
+            if (QLineF(plate.center(), end).length() < QLineF(plate.center(), b).length())
+                for (int x = int(a.x()); x <= int(b.x()); ++x)
+                    covers = covers || plate.contains(QPointF(x, a.y()));
+        }
+        QVERIFY(!covers);
+    }
+
+    void theOpenButtonShowsWithoutShaders() {
+        Shown shown(QByteArray("not a scan"));
+        QVERIFY(shown.window && QTest::qWaitForWindowExposed(shown.window));
+        auto *button = shown.find("openButton");
+        QTRY_VERIFY(button && button->isVisible());
+        const QRectF at = button->mapRectToScene(QRectF(0, 0, button->width(), button->height()));
+        QTRY_COMPARE(shown.window->grabWindow().pixelColor(int(at.left()) + 6, int(at.center().y())), shown.theme.accent());
     }
 
     void theDesktopOffersOmariForItsFiles() {

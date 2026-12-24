@@ -110,7 +110,7 @@
   "First or last slice": "ภาพตัดแรกหรือสุดท้าย",
   "First scan alone": "เฉพาะภาพสแกนแรก",
   "First scan: mean %1 · SD %2": "ภาพสแกนแรก: ค่าเฉลี่ย %1 · SD %2",
-  "First scan: window %1 · Level %2": "ภาพสแกนแรก: วินโดว์ %1 · เลเวล %2",
+  "First scan: window %1 · level %2": "ภาพสแกนแรก: วินโดว์ %1 · เลเวล %2",
   "First voxel at": "วอกเซลแรกอยู่ที่",
   "Fit the second scan by the pictures, or place it by position": "ปรับภาพที่สองให้ตรงกันจากภาพ หรือวางตามพิกัด",
   "Fitted by the pictures: moved %1 mm, turned %2° · F to place by position": "ปรับให้ตรงกันจากภาพแล้ว: เลื่อน %1 mm หมุน %2° · กด F เพื่อวางตามพิกัด",
@@ -207,7 +207,7 @@
   "Second scan alone": "เฉพาะภาพสแกนที่สอง",
   "Second scan: doesn't reach the region": "ภาพสแกนที่สอง: ไม่ครอบคลุมบริเวณที่สนใจ",
   "Second scan: mean %1 · SD %2": "ภาพสแกนที่สอง: ค่าเฉลี่ย %1 · SD %2",
-  "Second scan: window %1 · Level %2": "ภาพสแกนที่สอง: วินโดว์ %1 · เลเวล %2",
+  "Second scan: window %1 · level %2": "ภาพสแกนที่สอง: วินโดว์ %1 · เลเวล %2",
   "Sequence": "พัลส์ซีเควนซ์",
   "Series": "ซีรีส์",
   "Series %1": "ซีรีส์ %1",
@@ -215,6 +215,7 @@
   "Sex": "เพศ",
   "Shift+O opens a second scan to compare with this one": "กด Shift+O เพื่อเปิดภาพสแกนที่สองมาเปรียบเทียบกับภาพนี้",
   "Shift+drag": "Shift+ลาก",
+  "Shortcuts": "ปุ่มลัด",
   "Show or hide the shortcuts": "แสดงหรือซ่อนปุ่มลัด",
   "Showing %Ln saved measurements": {
     "other": "กำลังแสดงผลการวัดที่บันทึกไว้ %Ln รายการ"

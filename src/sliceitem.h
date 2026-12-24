@@ -17,6 +17,8 @@ class SliceItem : public QQuickPaintedItem {
     Q_OBJECT
     Q_PROPERTY(QImage image READ image WRITE setImage NOTIFY imageChanged)
     Q_PROPERTY(double aspect READ aspect WRITE setAspect NOTIFY aspectChanged)
+    // The room left around a slice that is fitted, not zoomed.
+    Q_PROPERTY(double margin READ margin WRITE setMargin NOTIFY marginChanged)
     // 1 fits the slice to the item.
     Q_PROPERTY(double zoom READ zoom NOTIFY zoomChanged)
     // The measurements to draw, each a map as Measurements::items gives it,
@@ -43,6 +45,8 @@ public:
     void setImage(const QImage &image);
     double aspect() const { return m_aspect; }
     void setAspect(double aspect);
+    double margin() const { return m_margin; }
+    void setMargin(double margin);
     double zoom() const { return m_zoom; }
     QPointF offset() const { return m_offset; }
 
@@ -69,6 +73,7 @@ public:
 signals:
     void imageChanged();
     void aspectChanged();
+    void marginChanged();
     void zoomChanged();
     void annotationsChanged();
     void offsetChanged();
@@ -102,6 +107,7 @@ private:
     QImage m_image;
     // Width over height of the slice as it lies in the patient.
     double m_aspect = 1;
+    double m_margin = 0;
     double m_zoom = 1;
     // How far the slice's center is from the item's, in the item's pixels.
     QPointF m_offset;

@@ -135,6 +135,11 @@ void insertMeasured(QJsonObject *json, const char *mm, const char *px, double va
 // The saved measurements on one slice, labeled as the window labels them.
 QVariantList annotationsOn(const Volume &v, int plane, int slice, int volume, const QList<sidecar::Entry> &entries) {
     const char *unit = scan::inMillimeters(v, plane) ? "mm" : "px";
+    const QLocale english(QLocale::English);
+    auto value = [&](double number) {
+        const double size = std::abs(number);
+        return english.toString(number, 'f', number == std::round(number) || size >= 100 ? 0 : size >= 10 ? 1 : 2);
+    };
     QVariantList out;
     for (const sidecar::Entry &e : entries) {
         if (e.plane != plane || e.slice != slice)
@@ -156,10 +161,12 @@ QVariantList annotationsOn(const Volume &v, int plane, int slice, int volume, co
             const scan::RegionStats s = scan::ellipseStats(v, plane, slice, volume, center.x(), center.y(),
                                                            std::abs(p[1].x() - p[0].x()) / 2, std::abs(p[1].y() - p[0].y()) / 2);
             if (s.count > 0) {
-                brief = QString("Mean %1").arg(s.mean, 0, 'g', 4);
-                label << brief + QString(" · SD %1").arg(s.sd, 0, 'g', 3);
+                brief = "Mean " + value(s.mean);
+                label << brief + " · SD " + value(s.sd);
             }
-            label << QString("%1 %2² · %3 voxels").arg(s.area, 0, 'f', s.area < 10 ? 1 : 0).arg(unit).arg(s.count);
+            const bool large = s.area >= 100 && scan::inMillimeters(v, plane);
+            label << QString("%1 %2² · %3 voxels").arg(english.toString(large ? s.area / 100 : s.area, 'f', large || s.area < 10 ? 1 : 0),
+                                                       large ? "cm" : unit, english.toString(s.count));
         }
         out << QVariantMap{{"kind", sidecar::kindName(e.kind)}, {"points", points}, {"handles", points},
                            {"label", label}, {"brief", brief}};

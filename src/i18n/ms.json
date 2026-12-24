@@ -110,7 +110,7 @@
   "First or last slice": "Hirisan pertama atau terakhir",
   "First scan alone": "Imbasan pertama sahaja",
   "First scan: mean %1 · SD %2": "Imbasan pertama: purata %1 · SD %2",
-  "First scan: window %1 · Level %2": "Imbasan pertama: tetingkap %1 · Aras %2",
+  "First scan: window %1 · level %2": "Imbasan pertama: tetingkap %1 · aras %2",
   "First voxel at": "Voksel pertama di",
   "Fit the second scan by the pictures, or place it by position": "Padankan imbasan kedua mengikut imej, atau letakkan mengikut kedudukan",
   "Fitted by the pictures: moved %1 mm, turned %2° · F to place by position": "Dipadankan mengikut imej: dialihkan %1 mm, diputar %2° · F untuk meletakkan mengikut kedudukan",
@@ -207,7 +207,7 @@
   "Second scan alone": "Imbasan kedua sahaja",
   "Second scan: doesn't reach the region": "Imbasan kedua: tidak sampai ke kawasan ini",
   "Second scan: mean %1 · SD %2": "Imbasan kedua: purata %1 · SD %2",
-  "Second scan: window %1 · Level %2": "Imbasan kedua: tetingkap %1 · Aras %2",
+  "Second scan: window %1 · level %2": "Imbasan kedua: tetingkap %1 · aras %2",
   "Sequence": "Jujukan",
   "Series": "Siri",
   "Series %1": "Siri %1",
@@ -215,6 +215,7 @@
   "Sex": "Jantina",
   "Shift+O opens a second scan to compare with this one": "Shift+O membuka imbasan kedua untuk dibandingkan dengan yang ini",
   "Shift+drag": "Shift+seret",
+  "Shortcuts": "Pintasan",
   "Show or hide the shortcuts": "Tunjukkan atau sembunyikan pintasan",
   "Showing %Ln saved measurements": {
     "other": "Menunjukkan %Ln ukuran yang disimpan"
