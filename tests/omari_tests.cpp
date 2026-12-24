@@ -12,6 +12,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QXmlStreamReader>
 #include <QtTest>
 
 #include "backend.h"
@@ -6425,6 +6426,29 @@ private slots:
         QVERIFY(QImage(file).width() >= 1024);
         QCOMPARE(runOmari({"export", shown.dir.path() + "/scan.nii", file, "--slice", "3"}, &out, &errors), 0);
         QCOMPARE(QImage(file).size(), QSize(40, 30));
+    }
+
+    void theDesktopOffersOmariForItsFiles() {
+        const QString share = QFileInfo(QFINDTESTDATA("../share/omari.xml")).absolutePath();
+        QFile xml(share + "/omari.xml"), desktop(share + "/omari.desktop");
+        QVERIFY(xml.open(QIODevice::ReadOnly) && desktop.open(QIODevice::ReadOnly));
+        QStringList types{"application/dicom"}, globs;
+        QXmlStreamReader reader(&xml);
+        while (!reader.atEnd()) {
+            if (reader.readNext() != QXmlStreamReader::StartElement)
+                continue;
+            if (reader.name() == QLatin1String("mime-type"))
+                types << reader.attributes().value("type").toString();
+            if (reader.name() == QLatin1String("glob"))
+                globs << reader.attributes().value("pattern").toString();
+        }
+        QVERIFY2(!reader.hasError(), qPrintable(reader.errorString()));
+        QCOMPARE(globs, QStringList({"*.nii", "*.nii.gz"}));
+        QStringList offered;
+        for (const QByteArray &line : desktop.readAll().split('\n'))
+            if (line.startsWith("MimeType="))
+                offered = QString::fromUtf8(line.mid(9)).split(';', Qt::SkipEmptyParts);
+        QCOMPARE(offered, types);
     }
 };
 
