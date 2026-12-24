@@ -1,6 +1,8 @@
 #pragma once
 
+#include <QColor>
 #include <QFutureWatcher>
+#include <QThreadPool>
 #include <QImage>
 #include <QObject>
 #include <QUrl>
@@ -33,6 +35,9 @@ class Backend : public QObject {
     Q_PROPERTY(double spacingX READ spacingX NOTIFY scanChanged)
     Q_PROPERTY(double spacingY READ spacingY NOTIFY scanChanged)
     Q_PROPERTY(double spacingZ READ spacingZ NOTIFY scanChanged)
+    // Whether the file gives the voxel's size along x, y and z. Where it
+    // doesn't, the spacing is 1 and stands for a voxel.
+    Q_PROPERTY(QVariantList sized READ sized NOTIFY scanChanged)
     // The series found beside the open one, each a map of id, number,
     // description, modality, images, columns and rows; and which is open.
     Q_PROPERTY(QVariantList series READ series NOTIFY scanChanged)
@@ -142,6 +147,7 @@ public:
     double spacingX() const { return m_volume ? m_volume->sx : 0; }
     double spacingY() const { return m_volume ? m_volume->sy : 0; }
     double spacingZ() const { return m_volume ? m_volume->sz : 0; }
+    QVariantList sized() const;
 
     QVariantList series() const;
     int seriesIndex() const;
@@ -227,6 +233,11 @@ public:
     // Narrows the range on screen by a factor above 1, widens it below 1.
     Q_INVOKABLE void sharpen(double factor, int scan = -1);
     Q_INVOKABLE void resetWindow(int scan = -1);
+    // Goes from the range that shows most of the scan to the ranges its file
+    // asks for, in turn, and back. Says which it went to: `file` true for
+    // one of the file's, with the `name` it gives it, if any. Empty, and
+    // nothing changes, when the file asks for none.
+    Q_INVOKABLE QVariantMap nextWindow(int scan = -1);
 
     // Shows the open dialog for a second scan, and opens what is picked.
     Q_INVOKABLE void chooseSecondScan();
@@ -262,11 +273,16 @@ public:
 
     // Asks where to save a picture of the slice as it shows, then saves it.
     Q_INVOKABLE void exportSlice();
+    // The same with these measurements on it, each a map as SliceItem takes
+    // it, and the letters of the patient's sides, large enough to read. The
+    // picture is of the moment it is asked for, whatever changes until the
+    // user has said where it goes.
+    Q_INVOKABLE void exportAnnotated(const QVariantList &annotations, const QColor &color, double labelRadius);
     // The slice as a PNG with square pixels, as the pane the keys act on
     // shows it, overlay and all. Says `saved` or sets the error.
     bool saveSlice(const QString &path);
     // The name offered for the picture: the scan, the plane and the slice.
-    QString suggestedName() const;
+    QString suggestedName(bool annotated = false) const;
 
 signals:
     void scanChanged();
@@ -279,6 +295,12 @@ signals:
     void compareChanged();
 
 private:
+    // What the pane the keys act on shows.
+    QImage shownSlice() const;
+    void askWhereToSave(bool annotated);
+    // Writes a picture of the slice; says `saved` or sets the error.
+    bool savePicture(const QImage &picture, const QString &path);
+
     friend class PlaneView;
     friend class Measurements;
     void finishLoading();
@@ -310,6 +332,9 @@ private:
     void moveTo(const int to[3]);
 
     FilePicker *m_picker;
+    // An annotated picture waiting for the user to say where it goes; null
+    // when it is the plain slice that is being saved.
+    QImage m_picture;
     std::shared_ptr<const Volume> m_volume;
     QString m_fileName;
     // What was opened, to open another of its series from.
@@ -330,6 +355,11 @@ private:
     double m_level = 0.5;
     PlaneView *m_views[3];
     // The newest open wins: an older one still reading is ignored when done.
+    // Where scans are read and fitted. Both hand parts of their work to the
+    // global pool and wait for them, so they never take one of its threads:
+    // with a single processor it has only the one, and the parts would wait
+    // for good behind the work that waits for them.
+    QThreadPool m_work;
     QFutureWatcher<LoadResult> *m_watcher = nullptr;
     QString m_loadingPath;
     Measurements *m_measurements;

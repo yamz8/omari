@@ -33,6 +33,8 @@ class Measurements : public QObject {
     //                second end; the two corners of the region's bounding box
     //   handles      what can be dragged: the points, or a region's four corners
     //   length       a ruler's, in millimeters
+    //   millimeters  whether length and area are in millimeters; in pixels
+    //                where the file doesn't say how large one is
     //   degrees      an angle's
     //   mean, sd, min, max, count   the voxels inside a region
     //   second       with a second scan open, a region's numbers in it: a map
@@ -51,6 +53,9 @@ class Measurements : public QObject {
     // once its slice no longer shows, or the layout changes, since the
     // pointer can no longer be placing it.
     Q_PROPERTY(int unfinished READ unfinished WRITE setUnfinished NOTIFY changed)
+    // Whether there is a change to take back, or one taken back to do again.
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     // Whether the finished measurements differ from those last saved beside
     // the scan, or read from there when it opened: by what they are, so
     // that moving a handle and back leaves them saved.
@@ -89,6 +94,8 @@ public:
     int unfinished() const { return m_unfinished; }
     void setUnfinished(int index);
     const QList<Measurement> &list() const { return m_list; }
+    bool canUndo() const { return !m_undo.isEmpty(); }
+    bool canRedo() const { return !m_redo.isEmpty(); }
     bool unsaved() const;
     QString file() const { return m_file; }
     QString problem() const { return m_problem; }
@@ -116,6 +123,15 @@ public:
     Q_INVOKABLE void clear();
     // Drops the unfinished angle.
     Q_INVOKABLE void cancel();
+    // Ends the change a drag is making, so that the next one is taken back
+    // on its own: until then, adding a measurement and drawing it out, or
+    // moving a handle about, is one change.
+    Q_INVOKABLE void settle();
+    // Takes back the last change (one added, moved, removed, or all of them
+    // cleared), and does it again. An angle still being drawn is dropped
+    // instead. Both leave what is saved beside the scan alone.
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
     // The measurements on one slice of a plane, as in items.
     Q_INVOKABLE QVariantList on(int plane, int slice) const;
     // Every finished measurement as tab-separated text with a header row,
@@ -149,6 +165,14 @@ private:
     void dropStrayAngle();
     QVariantMap map(int index) const;
     QSizeF pixelSize(int plane) const;
+    // What undo goes back to: the measurements, and which was selected.
+    struct Step {
+        QList<Measurement> list;
+        int selected = -1;
+    };
+    // Keeps the measurements as they are, before a change to them.
+    void remember();
+    void restore(const Step &step);
     // Starts the scan that opened with what was saved beside it.
     void reload();
     // The finished measurements, as the file keeps them.
@@ -158,6 +182,10 @@ private:
     QList<Measurement> m_list;
     int m_selected = -1;
     int m_unfinished = -1;
+    QList<Step> m_undo;
+    QList<Step> m_redo;
+    // Whether a drag's change is remembered already.
+    bool m_changing = false;
     // The volume the regions' numbers are of.
     int m_time = 0;
     // Where they are saved, and what was last saved there or read from it.

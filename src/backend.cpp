@@ -9,16 +9,25 @@
 #include <cmath>
 
 #include "filepicker.h"
+#include "picture.h"
 
 Backend::Backend(FilePicker *picker, QObject *parent) : QObject(parent), m_picker(picker) {
     for (int plane = 0; plane < 3; ++plane)
         m_views[plane] = new PlaneView(plane, this);
     m_measurements = new Measurements(this);
+    // Room for a scan opened while one given up on is still being read.
+    m_work.setMaxThreadCount(std::max(3, m_work.maxThreadCount()));
     if (!m_picker)
         return;
     connect(m_picker, &FilePicker::openSelected, this, &Backend::open);
     connect(m_picker, &FilePicker::secondSelected, this, &Backend::openSecond);
-    connect(m_picker, &FilePicker::saveSelected, this, [this](const QUrl &url) { saveSlice(url.toLocalFile()); });
+    connect(m_picker, &FilePicker::saveSelected, this, [this](const QUrl &url) {
+        if (m_picture.isNull())
+            saveSlice(url.toLocalFile());
+        else
+            savePicture(m_picture, url.toLocalFile());
+        m_picture = QImage();
+    });
     connect(m_picker, &FilePicker::failed, this, [this](const QString &message) {
         m_error = "picker";
         m_errorDetail = message;
@@ -85,7 +94,7 @@ void Backend::openPath(const QString &path, const QString &seriesId) {
     m_error.clear();
     m_errorDetail.clear();
     emit statusChanged();
-    m_watcher->setFuture(QtConcurrent::run(loadScan, path, seriesId));
+    m_watcher->setFuture(QtConcurrent::run(&m_work, loadScan, path, seriesId));
 }
 
 void Backend::finishLoading() {
@@ -190,7 +199,7 @@ void Backend::startSecond(const QString &path, const QString &seriesId) {
     emit statusChanged();
     // The worker holds the first as it was asked against, so that it stays
     // whole even if another replaces it meanwhile.
-    m_secondWatcher->setFuture(QtConcurrent::run([path, seriesId, fixed = m_volume] {
+    m_secondWatcher->setFuture(QtConcurrent::run(&m_work, [path, seriesId, fixed = m_volume] {
         SecondLoad load;
         load.read = loadScan(path, seriesId);
         if (!load.read.volume)
@@ -312,7 +321,7 @@ void Backend::toggleFit() {
     // The worker holds both scans as they were asked about, so that they
     // stay whole if either is replaced meanwhile; what it finds then is
     // dropped unused.
-    m_fitWatcher->setFuture(QtConcurrent::run([moving = m_secondRead, fixed = m_volume, cancel = m_fitCancel] {
+    m_fitWatcher->setFuture(QtConcurrent::run(&m_work, [moving = m_secondRead, fixed = m_volume, cancel = m_fitCancel] {
         FitJob job;
         job.fit = scan::fitRigid(*moving, *fixed, cancel.get());
         if (job.fit.fitted() && !cancel->load())
@@ -493,31 +502,49 @@ void Backend::moveTo(const int to[3]) {
         emit viewChanged();
 }
 
-QString Backend::suggestedName() const {
+QString Backend::suggestedName(bool annotated) const {
     // Without the extensions a scan's name carries: scan.nii.gz, IM0001.dcm.
     QString base = m_fileName;
     for (const char *ending : {".gz", ".nii", ".dcm", ".ima"})
         if (base.endsWith(ending, Qt::CaseInsensitive))
             base.chop(qstrlen(ending));
     static const char *planes[] = {"axial", "coronal", "sagittal"};
-    return QString("%1-%2-%3.png").arg(base, planes[m_plane]).arg(slice() + 1, 3, 10, QChar('0'));
+    return QString("%1-%2-%3%4.png").arg(base, planes[m_plane]).arg(slice() + 1, 3, 10, QChar('0'))
+        .arg(annotated ? "-measured" : "");
 }
 
 void Backend::exportSlice() {
     if (!m_volume || !m_picker)
         return;
+    m_picture = QImage();
+    askWhereToSave(false);
+}
+
+void Backend::exportAnnotated(const QVariantList &annotations, const QColor &color, double labelRadius) {
+    if (!m_volume || !m_picker)
+        return;
+    m_picture = drawPicture({shownSlice(), aspect(), annotations, color, labelRadius,
+                             {leftEdge(), rightEdge(), topEdge(), bottomEdge()}});
+    askWhereToSave(true);
+}
+
+void Backend::askWhereToSave(bool annotated) {
     const QString pictures = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
     const QString folder = QDir(pictures).exists() ? pictures : QDir::homePath();
-    m_picker->saveImage(QUrl::fromLocalFile(folder + "/" + suggestedName()));
+    m_picker->saveImage(QUrl::fromLocalFile(folder + "/" + suggestedName(annotated)));
+}
+
+QImage Backend::shownSlice() const {
+    // Side by side, the pane the keys act on is the one under the pointer.
+    return showsSecond(m_plane) && m_hovered == 1 ? active()->secondImage() : active()->image();
 }
 
 bool Backend::saveSlice(const QString &path) {
-    if (!m_volume)
-        return false;
-    // Side by side, the pane the keys act on is the one under the pointer.
-    const bool secondPane = showsSecond(m_plane) && m_hovered == 1;
-    const QImage shown = secondPane ? active()->secondImage() : image();
-    const bool written = scan::savePng(scan::squarePixels(*m_volume, m_plane, shown), path);
+    return m_volume && savePicture(scan::squarePixels(*m_volume, m_plane, shownSlice()), path);
+}
+
+bool Backend::savePicture(const QImage &picture, const QString &path) {
+    const bool written = scan::savePng(picture, path);
     m_error = written ? QString() : "save";
     m_errorDetail = written ? QString() : QFileInfo(path).fileName();
     emit statusChanged();
@@ -579,7 +606,9 @@ void Backend::brighten(double fraction, int scan) {
         return;
     const bool second = actsOnSecond(scan);
     double &level = second ? m_secondLevel : m_level;
-    level -= fraction * (second ? m_secondWidth : m_width);
+    // Where the lowest value shows white, brighter is the other way.
+    const bool inverted = (second ? m_second : m_volume)->inverted;
+    level -= (inverted ? -fraction : fraction) * (second ? m_secondWidth : m_width);
     invalidateAll();
     emit viewChanged();
 }
@@ -610,6 +639,38 @@ void Backend::resetWindow(int scan) {
     }
     invalidateAll();
     emit viewChanged();
+}
+
+QVariantMap Backend::nextWindow(int scan) {
+    if (!m_volume)
+        return {};
+    const bool second = actsOnSecond(scan);
+    const QList<ValueWindow> &windows = (second ? m_second : m_volume)->windows;
+    if (windows.isEmpty())
+        return {};
+    double &width = second ? m_secondWidth : m_width;
+    double &level = second ? m_secondLevel : m_level;
+    // Which one shows is told by its numbers, so that one changed by hand
+    // since counts as none of them.
+    int next = 0;
+    for (int i = 0; i < windows.size(); ++i)
+        if (windows[i].width == width && windows[i].level == level)
+            next = i + 1;
+    if (next == windows.size()) {
+        resetWindow(second ? 1 : 0);
+        return {{"file", false}, {"name", QString()}};
+    }
+    width = windows[next].width;
+    level = windows[next].level;
+    invalidateAll();
+    emit viewChanged();
+    return {{"file", true}, {"name", windows[next].name}};
+}
+
+QVariantList Backend::sized() const {
+    if (!m_volume)
+        return {true, true, true};
+    return {m_volume->sized[0], m_volume->sized[1], m_volume->sized[2]};
 }
 
 void Backend::invalidateAll() {

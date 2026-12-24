@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <new>
+#include <unistd.h>
 
 namespace scan {
 
@@ -96,6 +98,12 @@ std::shared_ptr<const Volume> finish(Volume in, const double directions[3][3], b
     auto out = std::make_shared<Volume>();
     const int size[3] = {in.nx, in.ny, in.nz};
     const double spacing[3] = {in.sx, in.sy, in.sz};
+    const int count[3] = {in.nx, in.ny, in.nz};
+    // Along an axis with no known size there is no telling where the scan
+    // lies, unless it is a single voxel across.
+    bool placeable = true;
+    for (int v = 0; v < 3; ++v)
+        placeable = placeable && (in.sized[v] || count[v] == 1);
     const qsizetype stride[3] = {1, in.nx, qsizetype(in.nx) * in.ny};
     out->nx = size[source[0]];
     out->ny = size[source[1]];
@@ -103,8 +111,12 @@ std::shared_ptr<const Volume> finish(Volume in, const double directions[3][3], b
     out->sx = spacing[source[0]];
     out->sy = spacing[source[1]];
     out->sz = spacing[source[2]];
+    for (int a = 0; a < 3; ++a)
+        out->sized[a] = in.sized[source[a]];
     out->nt = in.nt;
     out->oriented = oriented;
+    out->inverted = in.inverted;
+    out->windows = std::move(in.windows);
     out->description = in.description;
     out->modality = in.modality;
     out->details = std::move(in.details);
@@ -112,7 +124,7 @@ std::shared_ptr<const Volume> finish(Volume in, const double directions[3][3], b
     // A flipped axis starts from the file's last voxel along it, so the
     // origin moves to that end. The file's own direction is followed there,
     // so the corner is where it truly lies even in an oblique scan.
-    out->located = in.located && oriented;
+    out->located = in.located && oriented && placeable;
     std::copy_n(in.origin, 3, out->origin);
     // Each turned axis keeps the way its file axis truly runs, flipped with it.
     for (int a = 0; a < 3 && oriented; ++a) {
@@ -172,6 +184,15 @@ QSizeF pixelSize(const Volume &v, int plane) {
     return plane == 0 ? QSizeF(v.sx, v.sy) : plane == 1 ? QSizeF(v.sx, v.sz) : QSizeF(v.sy, v.sz);
 }
 
+bool inMillimeters(const Volume &v, int plane) {
+    return v.sized[plane == 2 ? 1 : 0] && v.sized[plane == 0 ? 1 : 2];
+}
+
+bool fitsInMemory(qint64 voxels) {
+    const long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+    return pages <= 0 || size <= 0 || voxels <= qint64(pages) * size / qint64(sizeof(float));
+}
+
 QImage renderSlice(const Volume &v, int plane, int at, int time, double level, double width) {
     const int w = plane == 2 ? v.ny : v.nx;
     const int h = plane == 0 ? v.ny : v.nz;
@@ -189,7 +210,8 @@ QImage renderSlice(const Volume &v, int plane, int at, int time, double level, d
             // A voxel with no value, such as where a resampled scan doesn't
             // reach, is black.
             const double gray = (value - low) * scale;
-            line[column] = std::isnan(gray) ? 0 : uchar(std::clamp(gray, 0.0, 255.0));
+            const double shown = std::clamp(gray, 0.0, 255.0);
+            line[column] = std::isnan(gray) ? 0 : uchar(v.inverted ? 255.0 - shown : shown);
         }
     }
     return image;
@@ -213,7 +235,9 @@ bool savePng(const QImage &image, const QString &path) {
 
 }
 
-LoadResult loadScan(const QString &path, const QString &seriesId) {
+namespace {
+
+LoadResult readScan(const QString &path, const QString &seriesId) {
     const QFileInfo info(path);
     if (!info.exists() || !info.isReadable())
         return scan::failure("missing", info.fileName());
@@ -228,4 +252,16 @@ LoadResult loadScan(const QString &path, const QString &seriesId) {
         return scan::loadNifti(file.readAll());
     file.close();
     return scan::loadDicom(path, false, seriesId);
+}
+
+}
+
+LoadResult loadScan(const QString &path, const QString &seriesId) {
+    // A scan larger than the memory left, or a damaged file claiming to be
+    // one, is reported like any other that can't be read.
+    try {
+        return readScan(path, seriesId);
+    } catch (const std::bad_alloc &) {
+        return scan::failure("too-large", QFileInfo(path).fileName());
+    }
 }

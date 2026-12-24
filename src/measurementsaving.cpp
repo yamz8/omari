@@ -28,6 +28,9 @@ bool Measurements::unsaved() const {
 
 void Measurements::reload() {
     m_list.clear();
+    m_undo.clear();
+    m_redo.clear();
+    m_changing = false;
     m_selected = m_unfinished = -1;
     m_time = m_backend->volume();
     m_saved.clear();

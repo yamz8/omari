@@ -13,10 +13,17 @@
 
 namespace {
 
-// A point on a slice, given in its pixels, in millimeters across and down.
-QPointF millimeters(const Volume &volume, int plane, QPointF pixel) {
-    const QSizeF mm = scan::pixelSize(volume, plane);
-    return {pixel.x() * mm.width(), pixel.y() * mm.height()};
+// What a pixel of a slice counts for in a measurement: its size in
+// millimeters, or one pixel where the file doesn't give that both ways.
+// Mixing the two would give a length in neither.
+QSizeF unitSize(const Volume &volume, int plane) {
+    return scan::inMillimeters(volume, plane) ? scan::pixelSize(volume, plane) : QSizeF(1, 1);
+}
+
+// A point on a slice, given in its pixels, in those units across and down.
+QPointF measured(const Volume &volume, int plane, QPointF pixel) {
+    const QSizeF size = unitSize(volume, plane);
+    return {pixel.x() * size.width(), pixel.y() * size.height()};
 }
 
 // The grid's voxel steps in the patient: column a is how far, in
@@ -100,8 +107,8 @@ RegionStats ellipseStats(const Volume &v, int plane, int slice, int time, double
     if (slice < 0 || slice >= sliceCount(v, plane) || time < 0 || time >= v.nt || !(radiusColumns > 0)
         || !(radiusRows > 0))
         return stats;
-    const QSizeF mm = pixelSize(v, plane);
-    stats.areaMm2 = M_PI * radiusColumns * mm.width() * radiusRows * mm.height();
+    const QSizeF size = unitSize(v, plane);
+    stats.area = M_PI * radiusColumns * size.width() * radiusRows * size.height();
 
     const int width = plane == 2 ? v.ny : v.nx;
     const int height = plane == 0 ? v.ny : v.nz;
@@ -146,14 +153,14 @@ RegionStats ellipseStats(const Volume &v, int plane, int slice, int time, double
 }
 
 double distance(const Volume &volume, int plane, QPointF a, QPointF b) {
-    const QPointF d = millimeters(volume, plane, b) - millimeters(volume, plane, a);
+    const QPointF d = measured(volume, plane, b) - measured(volume, plane, a);
     return std::hypot(d.x(), d.y());
 }
 
 double angle(const Volume &volume, int plane, QPointF a, QPointF vertex, QPointF b) {
-    const QPointF at = millimeters(volume, plane, vertex);
-    const QPointF u = millimeters(volume, plane, a) - at;
-    const QPointF w = millimeters(volume, plane, b) - at;
+    const QPointF at = measured(volume, plane, vertex);
+    const QPointF u = measured(volume, plane, a) - at;
+    const QPointF w = measured(volume, plane, b) - at;
     if ((u.x() == 0 && u.y() == 0) || (w.x() == 0 && w.y() == 0))
         return 0;
     // atan2 of the cross and dot products stays exact near 0 and 180
@@ -232,7 +239,11 @@ std::shared_ptr<const Volume> resample(const Volume &moving, const Volume &fixed
     out->sx = fixed.sx;
     out->sy = fixed.sy;
     out->sz = fixed.sz;
+    std::copy_n(fixed.sized, 3, out->sized);
     out->nt = 1;
+    // How it shows is the moving scan's own; where it lies is the fixed one's.
+    out->inverted = moving.inverted;
+    out->windows = moving.windows;
     out->oriented = fixed.oriented;
     out->located = fixed.located;
     std::copy_n(fixed.origin, 3, out->origin);

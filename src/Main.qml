@@ -71,10 +71,10 @@ ApplicationWindow {
             return [qsTr("Angle %1").arg(win.plate(m, 0).brief) + where]
         if (m.second === undefined)
             return [qsTr("Region · Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd)) + where,
-                    qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + win.area(m.area) + " · " + qsTr("%Ln voxels", "", m.count)]
+                    qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + win.area(m.area, m.millimeters) + " · " + qsTr("%Ln voxels", "", m.count)]
         // With a second scan the outline is over the same place in both, so
         // each scan's numbers get a line, named as the window lines name them.
-        return [qsTr("Region · %1").arg(win.area(m.area)) + where,
+        return [qsTr("Region · %1").arg(win.area(m.area, m.millimeters)) + where,
                 win.regionLine(qsTr("First scan: mean %1 · SD %2"), m),
                 m.second.count > 0 ? win.regionLine(qsTr("Second scan: mean %1 · SD %2"), m.second)
                                    : qsTr("Second scan: doesn't reach the region")]
@@ -110,8 +110,11 @@ ApplicationWindow {
         const size = Math.abs(v)
         return win.number(v, Number.isInteger(v) || size >= 100 ? 0 : size >= 10 ? 1 : 2)
     }
-    // An area, in square centimeters once it is a square centimeter.
-    function area(mm2) {
+    // An area, in square centimeters once it is a square centimeter; in
+    // pixels where the file doesn't say how large one is.
+    function area(mm2, millimeters) {
+        if (!millimeters)
+            return qsTr("%1 px²").arg(win.number(mm2, mm2 < 10 ? 1 : 0))
         return mm2 >= 100 ? qsTr("%1 cm²").arg(win.number(mm2 / 100, 1)) : qsTr("%1 mm²").arg(win.number(mm2, mm2 < 10 ? 1 : 0))
     }
     // What a measurement's label on the slice says: its lines, and a brief
@@ -120,7 +123,7 @@ ApplicationWindow {
     // geometry, the same over either.
     function plate(m, scan) {
         if (m.kind === "ruler") {
-            const length = qsTr("%1 mm").arg(win.number(m.length, 1))
+            const length = (m.millimeters ? qsTr("%1 mm") : qsTr("%1 px")).arg(win.number(m.length, 1))
             return { label: [length], brief: length }
         }
         if (m.kind === "angle") {
@@ -128,9 +131,9 @@ ApplicationWindow {
             return { label: [degrees], brief: degrees }
         }
         const stats = scan === 1 && m.second !== undefined ? m.second : m
-        const size = win.area(m.area) + " · " + qsTr("%Ln voxels", "", stats.count)
+        const size = win.area(m.area, m.millimeters) + " · " + qsTr("%Ln voxels", "", stats.count)
         if (stats.count === 0)
-            return { label: [size], brief: win.area(m.area) }
+            return { label: [size], brief: win.area(m.area, m.millimeters) }
         return {
             label: [qsTr("Mean %1 · SD %2").arg(win.value(stats.mean)).arg(win.value(stats.sd)), size],
             brief: qsTr("Mean %1").arg(win.value(stats.mean))
@@ -141,6 +144,24 @@ ApplicationWindow {
     function annotationsOn(plane, slice, scan) {
         return backend.measurements.items.filter(m => m.plane === plane && m.slice === slice)
                                          .map(m => Object.assign(win.plate(m, scan), m))
+    }
+
+    // Saves the slice with its measurements and the patient's sides on it, in
+    // the numbers of the scan the pane under the keys shows.
+    function exportAnnotated() {
+        const scan = win.shownScan === 1 || (backend.secondLoaded && backend.compareMode === 0 && backend.layout === 0 && backend.hoveredScan === 1) ? 1 : 0
+        backend.exportAnnotated(win.annotationsOn(backend.plane, backend.slice, scan), theme.accent, Math.min(4, theme.radius))
+    }
+    // Goes to the next range of values the file asks for, and says which.
+    function nextWindow(scan) {
+        const shown = backend.nextWindow(scan)
+        if (shown.file === undefined)
+            win.tell(qsTr("The file asks for no brightness and contrast of its own"))
+        else if (!shown.file)
+            win.tell(qsTr("Brightness and contrast that show most of the scan"))
+        else
+            win.tell(shown.name !== "" ? qsTr("The file's own brightness and contrast: %1").arg(shown.name)
+                                       : qsTr("The file's own brightness and contrast"))
     }
 
     // Does what would replace or drop the measurements once they are saved,
@@ -222,6 +243,7 @@ ApplicationWindow {
         case "color": return qsTr("This DICOM file holds a color image, not a scan.")
         case "unsupported": return qsTr("Omari can't read %1 files yet.").arg(detail)
         case "truncated": return qsTr("The scan is cut short or damaged.")
+        case "too-large": return qsTr("The scan is too large for this computer's memory, or damaged.")
         case "empty-folder": return qsTr("No DICOM images were found in %1.").arg(detail)
         case "ffmpeg": return qsTr("Reading %1 images needs ffmpeg, which isn't installed.").arg(detail)
         case "save": return qsTr("Couldn't save %1.").arg(detail)
@@ -316,6 +338,7 @@ ApplicationWindow {
     Shortcut { sequence: "C"; enabled: win.viewing; onActivated: backend.sharpen(1.1) }
     Shortcut { sequence: "Shift+C"; enabled: win.viewing; onActivated: backend.sharpen(1 / 1.1) }
     Shortcut { sequence: "R"; enabled: win.viewing; onActivated: backend.resetWindow() }
+    Shortcut { sequence: "W"; enabled: win.viewing; onActivated: win.nextWindow(-1) }
     Shortcut { sequence: "+"; enabled: win.viewing; onActivated: win.activePane.zoomBy(1.25) }
     // The same key without Shift, on most layouts.
     Shortcut { sequence: "="; enabled: win.viewing; onActivated: win.activePane.zoomBy(1.25) }
@@ -356,6 +379,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+C"; enabled: win.viewing && backend.secondLoaded; onActivated: backend.sharpen(1.1, 1) }
     Shortcut { sequence: "Alt+Shift+C"; enabled: win.viewing && backend.secondLoaded; onActivated: backend.sharpen(1 / 1.1, 1) }
     Shortcut { sequence: "Alt+R"; enabled: win.viewing && backend.secondLoaded; onActivated: backend.resetWindow(1) }
+    Shortcut { sequence: "Alt+W"; enabled: win.viewing && backend.secondLoaded; onActivated: win.nextWindow(1) }
     Shortcut { sequence: "["; enabled: win.viewing && backend.volumeCount > 1; onActivated: backend.volume = backend.volume - 1 }
     Shortcut { sequence: "]"; enabled: win.viewing && backend.volumeCount > 1; onActivated: backend.volume = backend.volume + 1 }
     Shortcut { sequence: "M"; enabled: win.viewing; onActivated: win.toggleTool("ruler") }
@@ -366,7 +390,27 @@ ApplicationWindow {
         enabled: win.viewing && backend.measurements.selected >= 0
         onActivated: backend.measurements.removeSelected()
     }
-    Shortcut { sequence: "Shift+Del"; enabled: win.viewing && backend.measurements.count > 0; onActivated: backend.measurements.clear() }
+    Shortcut {
+        sequence: "Shift+Del"
+        enabled: win.viewing && backend.measurements.count > 0
+        onActivated: {
+            const removed = backend.measurements.count - (backend.measurements.unfinished >= 0 ? 1 : 0)
+            backend.measurements.clear()
+            if (removed > 0)
+                win.tell(qsTr("Removed %Ln measurements · Ctrl+Z to undo", "", removed))
+        }
+    }
+    // An unfinished angle is something to take back too.
+    Shortcut {
+        sequences: [StandardKey.Undo]
+        enabled: win.viewing && (backend.measurements.canUndo || backend.measurements.unfinished >= 0)
+        onActivated: backend.measurements.undo()
+    }
+    Shortcut {
+        sequences: [StandardKey.Redo]
+        enabled: win.viewing && backend.measurements.canRedo
+        onActivated: backend.measurements.redo()
+    }
     Shortcut {
         sequences: [StandardKey.Copy]
         enabled: win.viewing && backend.measurements.count > 0
@@ -377,6 +421,7 @@ ApplicationWindow {
         }
     }
     Shortcut { sequence: "E"; enabled: win.viewing; onActivated: backend.exportSlice() }
+    Shortcut { sequence: "Shift+E"; enabled: win.viewing; onActivated: win.exportAnnotated() }
     Shortcut { sequence: "S"; enabled: win.viewing && backend.series.length > 1; onActivated: seriesList.open() }
     Shortcut { sequence: "I"; enabled: win.viewing; onActivated: details.open() }
     // Escape puts the ruler away, first the ruler and then the mode.

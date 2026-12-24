@@ -48,6 +48,18 @@ bool sameSpacing(double a, double b) {
     return std::abs(a - b) <= 1e-5 * std::max(std::abs(a), std::abs(b));
 }
 
+// Omari up to 0.4.0 took every NIfTI length for millimeters, so what it saved
+// beside a scan in microns or meters names voxels a thousand times too large
+// or small. The measurements are kept in voxels, and are as good as ever.
+bool misreadSpacing(const double was[3], const Grid &grid) {
+    for (const double factor : {1000.0, 0.001}) {
+        if (sameSpacing(was[0], grid.sx * factor) && sameSpacing(was[1], grid.sy * factor)
+            && sameSpacing(was[2], grid.sz * factor))
+            return true;
+    }
+    return false;
+}
+
 // A measurement from the file, if it fits the grid: a kind and a plane by
 // name, a slice the plane has, and the points the kind needs, each finite
 // and no further off the slice than the slice is wide or tall, which is as
@@ -155,8 +167,8 @@ Read parse(const QByteArray &bytes, const Grid &grid) {
     double size[3], spacing[3];
     if (!triple(on.value("size"), size) || !triple(on.value("voxel_mm"), spacing))
         return failed("json");
-    if (size[0] != grid.nx || size[1] != grid.ny || size[2] != grid.nz || !sameSpacing(spacing[0], grid.sx)
-        || !sameSpacing(spacing[1], grid.sy) || !sameSpacing(spacing[2], grid.sz))
+    const bool spaced = sameSpacing(spacing[0], grid.sx) && sameSpacing(spacing[1], grid.sy) && sameSpacing(spacing[2], grid.sz);
+    if (size[0] != grid.nx || size[1] != grid.ny || size[2] != grid.nz || !(spaced || misreadSpacing(spacing, grid)))
         return failed("grid");
 
     if (!object.value("measurements").isArray())

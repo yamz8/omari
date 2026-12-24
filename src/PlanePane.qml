@@ -206,6 +206,9 @@ Item {
         property int editing: -1
         property int handle: -1
         property bool overHandle: false
+        // How far the wheel has turned towards the next slice, in the
+        // eighths of a degree it counts in.
+        property real turned: 0
 
         readonly property var measurements: backend.measurements
 
@@ -296,15 +299,35 @@ Item {
             // An angle's first arm is down; its second follows the pointer.
             if (dragging === "draw" && editing >= 0 && pane.tool === "angle")
                 measurements.unfinished = editing
+            // What this drag changed is one change to take back.
+            measurements.settle()
             dragging = ""
         }
-        onExited: pane.probed({})
+        onExited: {
+            turned = 0
+            pane.probed({})
+        }
+        // A notch of a mouse wheel is 120. A touchpad, or a finer wheel,
+        // sends many small turns instead, which add up to a notch, and may
+        // move sideways, which is no turn at all.
         onWheel: wheel => {
             activate()
-            if (wheel.modifiers & Qt.ControlModifier)
-                view.zoomBy(wheel.angleDelta.y > 0 ? 1.25 : 0.8, wheel.x, wheel.y)
-            else
-                backend.step(wheel.angleDelta.y > 0 ? 1 : -1)
+            const turn = wheel.angleDelta.y
+            if (turn === 0)
+                return
+            if (wheel.modifiers & Qt.ControlModifier) {
+                turned = 0
+                view.zoomBy(Math.pow(1.25, turn / 120), wheel.x, wheel.y)
+            } else {
+                // Turning back starts over, rather than first undoing a part.
+                if (turned * turn < 0)
+                    turned = 0
+                turned += turn
+                const slices = Math.trunc(turned / 120)
+                turned -= slices * 120
+                if (slices !== 0)
+                    backend.step(slices)
+            }
             look(wheel)
         }
     }

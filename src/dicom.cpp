@@ -7,6 +7,7 @@
 
 #include "volume.h"
 
+#include "dicomtext.h"
 #include "losslessjpeg.h"
 #include "sidecar.h"
 
@@ -20,8 +21,8 @@
 #include <QSet>
 #include <QProcess>
 #include <QStandardPaths>
-#include <QStringDecoder>
 #include <QTime>
+#include <QThreadPool>
 #include <QtConcurrent>
 #include <QtEndian>
 
@@ -52,6 +53,11 @@ struct Slice {
     double orientation[6] = {1, 0, 0, 0, 1, 0};
     qint64 pixelOffset = -1;
     quint32 pixelLength = 0;
+    qint64 fileSize = 0;
+    // The ranges of values the image asks to be shown with: their centers,
+    // widths, and the names they go by, as the file writes them.
+    QList<double> windowCenters, windowWidths;
+    QByteArray windowNames;
     // Which of the file's frames this is.
     int frame = 0;
     // The echo time, which differs between the volumes of a multi-echo scan.
@@ -90,6 +96,8 @@ struct FrameInfo {
     double orientation[6] = {0, 0, 0, 0, 0, 0};
     double rowSpacing = 0, columnSpacing = 0, thickness = 0, between = 0;
     double slope = 1, intercept = 0, echo = 0;
+    QList<double> windowCenters, windowWidths;
+    QByteArray windowNames;
     QByteArray stack, type, component;
     QList<quint32> dimensions;
     bool hasTemporal = false;
@@ -133,7 +141,7 @@ bool isGroupSequence(quint32 tag) {
     case sharedGroups: case perFrameGroups:
     case 0x00209111: case 0x00209113: case 0x00209116: case 0x00289110: case 0x00289145:
     case 0x00189226: case 0x00189114: case 0x00189112: case 0x00189119: case 0x00189006:
-    case 0x00189042: case 0x00189125: case 0x00189115: case 0x00189117:
+    case 0x00189042: case 0x00189125: case 0x00189115: case 0x00189117: case 0x00289132:
         return true;
     }
     return false;
@@ -354,6 +362,9 @@ private:
                 f->hasEcho = std::isfinite(f->echo);
             }
             break;
+        case 0x0028913200281050ull: f->windowCenters = numbers(at, length); break;
+        case 0x0028913200281051ull: f->windowWidths = numbers(at, length); break;
+        case 0x0028913200281055ull: f->windowNames = text(at, length); break;
         case 0x0020911100209056ull: f->stack = text(at, length); f->hasContent = true; break;
         case 0x0020911100209157ull: f->dimensions = ul(); f->hasContent = true; break;
         case 0x0020911100209128ull:
@@ -384,7 +395,6 @@ private:
         case 0x00020010: s->transferSyntax = text(at, length); break;
         case 0x00080060: s->modality = QString::fromLatin1(text(at, length)); break;
         case 0x00080018: s->sop = text(at, length); break;
-        case 0x0008103E: s->description = QString::fromUtf8(text(at, length)); break;
         case 0x00180081: {
             bool ok = false;
             s->echo = text(at, length).split('\\').constFirst().toDouble(&ok);
@@ -409,6 +419,9 @@ private:
         case 0x00280100: if (length >= 2) s->bits = u16(at); break;
         case 0x00280101: if (length >= 2) s->stored = u16(at); break;
         case 0x00280103: if (length >= 2) s->isSigned = u16(at) == 1; break;
+        case 0x00281050: s->windowCenters = numbers(at, length); break;
+        case 0x00281051: s->windowWidths = numbers(at, length); break;
+        case 0x00281055: s->windowNames = text(at, length); break;
         case 0x00281052: s->intercept = text(at, length).toDouble(); break;
         case 0x00281053: {
             const double slope = text(at, length).toDouble();
@@ -479,6 +492,11 @@ void apply(const FrameInfo &f, Slice *s) {
         s->slope = f.slope;
     if (f.hasIntercept)
         s->intercept = f.intercept;
+    if (!f.windowCenters.isEmpty() && !f.windowWidths.isEmpty()) {
+        s->windowCenters = f.windowCenters;
+        s->windowWidths = f.windowWidths;
+        s->windowNames = f.windowNames;
+    }
     if (f.hasEcho) {
         s->echo = f.echo;
         s->hasEcho = true;
@@ -561,6 +579,9 @@ bool readHeader(const QString &path, QList<Slice> *slices, bool needsPreamble) {
     header.file.path = path;
     if (!Parser(data, file.size(), &header).parse())
         return false;
+    header.file.fileSize = file.size();
+    // Read once the whole header is, which names the character set.
+    header.file.description = decodeDicomText(header.file.details.value(0x0008103E), header.file.details.value(0x00080005));
     *slices << framesOf(header, data, file.size());
     return true;
 }
@@ -711,6 +732,12 @@ struct StreamInfo {
     bool isSigned = false;
     bool jpeg2000 = false;
     bool losslessJpeg = false;
+    quint32 width = 0, height = 0;
+    int components = 0;
+    bool operator==(const StreamInfo &o) const {
+        return precision == o.precision && isSigned == o.isSigned && jpeg2000 == o.jpeg2000
+            && losslessJpeg == o.losslessJpeg && width == o.width && height == o.height && components == o.components;
+    }
 };
 
 StreamInfo streamInfo(const QByteArray &frame) {
@@ -724,6 +751,9 @@ StreamInfo streamInfo(const QByteArray &frame) {
         info.jpeg2000 = true;
         info.precision = (b[siz + 42] & 0x7f) + 1;
         info.isSigned = b[siz + 42] & 0x80;
+        info.width = qFromBigEndian<quint32>(b + siz + 8);
+        info.height = qFromBigEndian<quint32>(b + siz + 12);
+        info.components = qFromBigEndian<quint16>(b + siz + 40);
         return info;
     }
     // JPEG and JPEG-LS: walk the markers to the start of frame.
@@ -734,6 +764,9 @@ StreamInfo streamInfo(const QByteArray &frame) {
         if (frameStart) {
             info.precision = b[at + 4];
             info.losslessJpeg = marker == 0xc3;
+            info.height = qFromBigEndian<quint16>(b + at + 5);
+            info.width = qFromBigEndian<quint16>(b + at + 7);
+            info.components = b[at + 9];
             return info;
         }
         at += 2 + ((b[at + 2] << 8) | b[at + 3]);
@@ -741,20 +774,64 @@ StreamInfo streamInfo(const QByteArray &frame) {
     return info;
 }
 
-// One compressed image through ffmpeg: one byte a sample, or two.
-QByteArray decodeWithFfmpeg(const QString &ffmpeg, const QString &format, const QByteArray &frame) {
+// Compressed images through one run of ffmpeg, one after the other: one byte
+// a sample, or two.
+QByteArray runFfmpeg(const QString &ffmpeg, const QString &format, const QList<QByteArray> &images) {
     QProcess process;
-    process.start(ffmpeg, {"-v", "error", "-f", format, "-i", "pipe:0", "-frames:v", "1", "-f", "rawvideo", "pipe:1"});
+    process.start(ffmpeg, {"-v", "error", "-f", format, "-i", "pipe:0", "-frames:v", QString::number(images.size()),
+                           "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"});
     if (!process.waitForStarted())
         return {};
-    process.write(frame);
+    for (const QByteArray &image : images)
+        process.write(image);
     process.closeWriteChannel();
-    if (!process.waitForFinished(60000)) {
+    if (!process.waitForFinished(60000 + 2000 * int(images.size()))) {
         process.kill();
         process.waitForFinished();
         return {};
     }
     return process.readAllStandardOutput();
+}
+
+// How many images one run of ffmpeg decodes: starting it takes far longer
+// than decoding an image, and yet a scan is shared between the processors.
+constexpr int imagesPerRun = 32;
+
+// Each image decoded, in order. Images that say the same of themselves go
+// through ffmpeg together. When that doesn't give exactly one picture for
+// each, as when one is damaged, each goes on its own, so that the damaged
+// one is found and the others are never taken for it. The runs go to a pool
+// of their own: files are read from one that waits for them here, and with
+// all of its threads waiting, a run queued behind them would never start.
+QList<QByteArray> decodeWithFfmpeg(QThreadPool *pool, const QString &ffmpeg, const QString &format,
+                                   const QList<QByteArray> &images, qint64 pixels) {
+    struct Run {
+        qsizetype from, count;
+    };
+    QList<Run> runs;
+    StreamInfo last;
+    for (qsizetype i = 0; i < images.size(); ++i) {
+        const StreamInfo info = streamInfo(images[i]);
+        if (!runs.isEmpty() && runs.last().count < imagesPerRun && info == last)
+            ++runs.last().count;
+        else
+            runs << Run{i, 1};
+        last = info;
+    }
+    QList<QByteArray> out(images.size());
+    QByteArray *const samples = out.data();
+    QtConcurrent::blockingMap(pool, runs, [&](const Run &run) {
+        const QByteArray together = runFfmpeg(ffmpeg, format, images.mid(run.from, run.count));
+        const qint64 each = together.size() / run.count;
+        if (run.count == 1 || (each * run.count == together.size() && (each == pixels || each == pixels * 2))) {
+            for (qsizetype i = 0; i < run.count; ++i)
+                samples[run.from + i] = together.mid(i * each, each);
+            return;
+        }
+        for (qsizetype i = 0; i < run.count; ++i)
+            samples[run.from + i] = runFfmpeg(ffmpeg, format, {images[run.from + i]});
+    });
+    return out;
 }
 
 // Where one frame of a file goes in the volume, and the rescale it takes.
@@ -764,8 +841,29 @@ struct Placement {
     double slope, intercept;
 };
 
+// The compressed images of one file, and for those ffmpeg reads, their
+// samples once it has.
+struct Compressed {
+    QList<QByteArray> packed;
+    QList<QByteArray> samples;
+};
+
+// Whether an image is one ffmpeg decodes: a lossless JPEG is decoded here,
+// since ffmpeg gets the 16-bit ones wrong.
+bool isForFfmpeg(const QByteArray &image, const QString &format) {
+    return !format.isEmpty() && !(format == "jpeg_pipe" && streamInfo(image).losslessJpeg);
+}
+
+// Whether an uncompressed file is long enough for the pixels its header
+// claims, worked out so that no claim overflows.
+bool holdsItsPixels(const Slice &slice, qint64 fileSize) {
+    const qint64 perFrame = qint64(slice.rows) * slice.columns * (slice.bits / 8);
+    return slice.pixelLength != undefinedLength && slice.pixelOffset >= 0 && slice.pixelOffset <= fileSize && perFrame > 0
+        && slice.frames <= (fileSize - slice.pixelOffset) / perFrame;
+}
+
 // Copies frames of one file into the volume, each to its own slice.
-Problem readPixels(const Slice &slice, const QList<Placement> &placements, Volume *volume, const QString &ffmpeg) {
+Problem readPixels(const Slice &slice, const QList<Placement> &placements, Volume *volume, const Compressed &compressed) {
     const Problem damaged{"truncated", QFileInfo(slice.path).fileName()};
     QFile file(slice.path);
     if (!file.open(QIODevice::ReadOnly))
@@ -774,7 +872,6 @@ Problem readPixels(const Slice &slice, const QList<Placement> &placements, Volum
     if (!data || slice.pixelOffset < 0)
         return damaged;
     const qint64 perFrame = qint64(slice.rows) * slice.columns;
-    const qint64 count = perFrame * slice.frames;
     int width = slice.bits / 8;
 
     // The samples of every frame, little endian, `width` bytes each; then
@@ -787,15 +884,15 @@ Problem readPixels(const Slice &slice, const QList<Placement> &placements, Volum
     bool isSigned = slice.isSigned;
     int offset = 0;
     if (plainEncoding(slice.transferSyntax)) {
-        if (slice.pixelLength == undefinedLength || slice.pixelOffset + count * width > file.size())
+        if (!holdsItsPixels(slice, file.size()))
             return damaged;
         from = data + slice.pixelOffset;
     } else {
-        QList<QByteArray> packed;
-        if (slice.pixelLength != undefinedLength || !frames(data, file.size(), slice, &packed))
+        if (compressed.packed.isEmpty())
             return damaged;
         const QString format = ffmpegFormat(slice.transferSyntax);
-        for (const QByteArray &frame : packed) {
+        for (qsizetype f = 0; f < compressed.packed.size(); ++f) {
+            const QByteArray &frame = compressed.packed[f];
             // Lossless JPEG is decoded here: ffmpeg gets its 16-bit images
             // wrong. Everything else JPEG goes through ffmpeg.
             int lossless = 0;
@@ -810,7 +907,7 @@ Problem readPixels(const Slice &slice, const QList<Placement> &placements, Volum
             // it to ffmpeg would show a wrong picture rather than none.
             if (format == "jpeg_pipe" && streamInfo(frame).losslessJpeg)
                 return damaged;
-            samples = format.isEmpty() ? unpackRle(frame, perFrame, width) : decodeWithFfmpeg(ffmpeg, format, frame);
+            samples = format.isEmpty() ? unpackRle(frame, perFrame, width) : compressed.samples.value(f);
             if (!format.isEmpty()) {
                 // ffmpeg decides the sample size from the image itself.
                 if (samples.size() == perFrame * 3 || samples.size() == perFrame * 3 / 2)
@@ -835,7 +932,7 @@ Problem readPixels(const Slice &slice, const QList<Placement> &placements, Volum
             }
             decoded += samples;
         }
-        if (decoded.size() != count * width)
+        if (decoded.size() != perFrame * width * compressed.packed.size() || compressed.packed.size() != slice.frames)
             return damaged;
         from = reinterpret_cast<const uchar *>(decoded.constData());
     }
@@ -855,16 +952,6 @@ Problem readPixels(const Slice &slice, const QList<Placement> &placements, Volum
         }
     }
     return {};
-}
-
-// Text in the character set the file names. Without one, DICOM means ASCII,
-// but files in the wild often carry UTF-8 or Latin-1 regardless.
-QString decodeText(const QByteArray &raw, const QByteArray &charset) {
-    if (charset.contains("ISO_IR 100") || charset.contains("ISO 2022 IR 100"))
-        return QString::fromLatin1(raw).trimmed();
-    QStringDecoder utf8(QStringDecoder::Utf8);
-    const QString text = utf8(raw);
-    return (utf8.hasError() ? QString::fromLatin1(raw) : text).trimmed();
 }
 
 // A person's name as DICOM writes it is family^given^middle^prefix^suffix,
@@ -938,13 +1025,13 @@ QList<Detail> details(const Slice &slice, const QStringList *echoes) {
             out << Detail{key, value};
     };
     auto text = [&](quint32 tag) {
-        QStringList values = decodeText(raw.value(tag), charset).split('\\', Qt::SkipEmptyParts);
+        QStringList values = decodeDicomText(raw.value(tag), charset).split('\\', Qt::SkipEmptyParts);
         for (QString &value : values)
             value = value.trimmed();
         return values.join(" / ");
     };
 
-    add("patient-name", readableName(decodeText(raw.value(0x00100010), charset)));
+    add("patient-name", readableName(decodeDicomText(raw.value(0x00100010), charset)));
     add("patient-id", text(0x00100020));
     add("patient-sex", text(0x00100040));
     // An age is three digits and a unit; the leading zeros say nothing.
@@ -1001,6 +1088,26 @@ QList<Detail> details(const Slice &slice, const QStringList *echoes) {
     add("manufacturer", text(0x00080070));
     add("model", text(0x00081090));
     add("institution", text(0x00080080));
+    return out;
+}
+
+// The ranges of values an image asks to be shown with, each once. Names that
+// only number them ("WINDOW1") say nothing, and are left out.
+QList<ValueWindow> windowsOf(const Slice &slice) {
+    const QStringList names = decodeDicomText(slice.windowNames, slice.details.value(0x00080005)).split('\\');
+    QList<ValueWindow> out;
+    for (int i = 0; i < std::min(slice.windowCenters.size(), slice.windowWidths.size()); ++i) {
+        const double level = slice.windowCenters[i], width = slice.windowWidths[i];
+        if (!std::isfinite(level) || !std::isfinite(width) || width <= 0)
+            continue;
+        if (std::any_of(out.begin(), out.end(), [&](const ValueWindow &w) { return w.level == level && w.width == width; }))
+            continue;
+        QString name = names.value(i).trimmed();
+        const QString letters = name.toUpper().remove(' ');
+        if (letters.startsWith("WINDOW") && std::all_of(letters.begin() + 6, letters.end(), [](QChar c) { return c.isDigit(); }))
+            name.clear();
+        out << ValueWindow{name, width, level};
+    }
     return out;
 }
 
@@ -1484,16 +1591,25 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
     volume.ny = chosen.rows;
     volume.nz = positions;
     volume.nt = volumes;
-    volume.sx = chosen.columnSpacing > 0 ? chosen.columnSpacing : 1;
-    volume.sy = chosen.rowSpacing > 0 ? chosen.rowSpacing : 1;
+    volume.sized[0] = chosen.columnSpacing > 0;
+    volume.sized[1] = chosen.rowSpacing > 0;
+    volume.sized[2] = chosen.between > 0 || chosen.thickness > 0;
+    volume.sx = volume.sized[0] ? chosen.columnSpacing : 1;
+    volume.sy = volume.sized[1] ? chosen.rowSpacing : 1;
     volume.sz = chosen.between > 0 ? chosen.between : chosen.thickness > 0 ? chosen.thickness : 1;
     if (placed && positions > 1) {
         const double span = std::abs(slices.last().along - slices.first().along) / (positions - 1);
-        if (span > 1e-6)
+        if (span > 1e-6) {
             volume.sz = span;
+            volume.sized[2] = true;
+        }
     }
     volume.description = chosen.description;
     volume.modality = chosen.modality;
+    volume.inverted = chosen.inverted;
+    // Each image may ask for a range of its own; the middle one speaks for
+    // the scan, being the one that shows first.
+    volume.windows = windowsOf(slices[positions / 2 * volumes]);
     // The echo times of the volumes, in their order, when the images say.
     // None is given as zero (a field map, say).
     const bool echoed = std::all_of(slices.begin(), slices.begin() + volumes, [](const Slice &s) { return s.hasEcho; });
@@ -1511,10 +1627,18 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
     volume.located = first.hasPosition && placed;
     if (volume.located)
         std::copy_n(first.position, 3, volume.origin);
+    // Damaged headers can claim any size, so the files are asked whether
+    // they hold it before anything is made for it.
+    if (plainEncoding(chosen.transferSyntax)) {
+        for (const Slice &slice : slices)
+            if (!holdsItsPixels(slice, slice.fileSize))
+                return fail("truncated", QFileInfo(slice.path).fileName());
+    }
+    if (!fitsInMemory(qint64(volume.nx) * volume.ny * slices.size()))
+        return fail("too-large", QFileInfo(chosen.path).fileName());
     volume.voxels.resize(qsizetype(volume.nx) * volume.ny * volume.nz * volume.nt);
 
-    // Each file fills its own slices, so they are read side by side: a
-    // compressed series is one ffmpeg run per image.
+    // Each file fills its own slices, so they are read side by side.
     QList<int> files;
     QHash<QString, int> fileIndex;
     QList<QList<Placement>> placements;
@@ -1529,24 +1653,55 @@ LoadResult loadDicom(const QString &path, bool isFolder, const QString &seriesId
         }
         placements[fileIndex.value(slice.path)] << Placement{slice.frame, z, slice.slope, slice.intercept};
     }
-    QList<int> order(files.size());
-    std::iota(order.begin(), order.end(), 0);
+    // Compressed files are read a group at a time, so that one run of ffmpeg
+    // decodes the images of several. Only as many groups as there are
+    // processors are held at once.
+    const bool plain = plainEncoding(chosen.transferSyntax);
+    const QString format = ffmpegFormat(chosen.transferSyntax);
+    QList<std::pair<int, int>> groups;
+    for (int f = 0; f < files.size(); ++f) {
+        const int images = slices[files[f]].frames;
+        if (!groups.isEmpty() && !plain && images == 1 && slices[files[f - 1]].frames == 1
+            && groups.last().second - groups.last().first < imagesPerRun)
+            ++groups.last().second;
+        else
+            groups << std::pair(f, f + 1);
+    }
     QList<Problem> problems(files.size());
-    QtConcurrent::blockingMap(order, [&](int f) {
-        problems[f] = readPixels(slices[files[f]], placements[f], &volume, ffmpeg);
+    Problem *const problem = problems.data();
+    QThreadPool decoders;
+    QtConcurrent::blockingMap(groups, [&](const std::pair<int, int> &group) {
+        QList<Compressed> read(group.second - group.first);
+        QList<QByteArray> images;
+        QList<std::pair<int, int>> from;
+        for (int f = group.first; f < group.second && !plain; ++f) {
+            const Slice &slice = slices[files[f]];
+            Compressed &one = read[f - group.first];
+            QFile file(slice.path);
+            const uchar *data = file.open(QIODevice::ReadOnly) ? file.map(0, file.size()) : nullptr;
+            if (!data || slice.pixelLength != undefinedLength || slice.pixelOffset < 0
+                || !frames(data, file.size(), slice, &one.packed)) {
+                one.packed.clear();
+                continue;
+            }
+            one.samples.resize(one.packed.size());
+            for (int i = 0; i < one.packed.size(); ++i) {
+                if (!isForFfmpeg(one.packed[i], format))
+                    continue;
+                images << one.packed[i];
+                from << std::pair(f - group.first, i);
+            }
+        }
+        const QList<QByteArray> samples = decodeWithFfmpeg(&decoders, ffmpeg, format, images, qint64(chosen.rows) * chosen.columns);
+        for (int i = 0; i < samples.size(); ++i)
+            read[from[i].first].samples[from[i].second] = samples[i];
+        for (int f = group.first; f < group.second; ++f)
+            problem[f] = readPixels(slices[files[f]], placements[f], &volume, read[f - group.first]);
     });
     for (const Problem &problem : problems) {
         if (!problem.error.isEmpty())
             return fail(problem.error, problem.detail);
     }
-    if (chosen.inverted) {
-        // MONOCHROME1 stores white as the lowest value.
-        const auto [low, high] = std::minmax_element(volume.voxels.begin(), volume.voxels.end());
-        const float sum = *low + *high;
-        for (float &v : volume.voxels)
-            v = sum - v;
-    }
-
     // DICOM's patient axes already point left, posterior, superior.
     const double directions[3][3] = {
         {o[0], o[3], normal[0]}, {o[1], o[4], normal[1]}, {o[2], o[5], normal[2]}};

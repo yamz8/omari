@@ -56,6 +56,13 @@ struct Detail {
     QString value;
 };
 
+// A range of values a file asks to be shown with, by the name it gives it, if
+// any ("BRAIN").
+struct ValueWindow {
+    QString name;
+    double width = 0, level = 0;
+};
+
 // A scan as the viewer holds it: one 3D grid of intensities, turned so that
 // x runs to the patient's left, y to the back and z to the head whenever the
 // file says how it was acquired. The planes are then plain cuts along an axis.
@@ -63,6 +70,9 @@ struct Volume {
     int nx = 0, ny = 0, nz = 0;
     // The size of a voxel along each axis, in millimeters.
     double sx = 1, sy = 1, sz = 1;
+    // Whether the file gives that size, for each axis. Where it doesn't, the
+    // size is 1 and stands for a voxel, never for a millimeter.
+    bool sized[3] = {true, true, true};
     // How many volumes the scan holds: more than one for a time series or a
     // diffusion set.
     int nt = 1;
@@ -74,6 +84,11 @@ struct Volume {
     float min = 0, max = 1;
     // The range that shows most scans well: the 0.5th to 99.5th percentile.
     float low = 0, high = 1;
+    // Whether the lowest value is meant to show white (DICOM's MONOCHROME1).
+    // Only the picture is turned over; the values stay the file's own.
+    bool inverted = false;
+    // The ranges the file itself asks to be shown with, if it names any.
+    QList<ValueWindow> windows;
     QString description;
     QString modality;
     // Where the centre of voxel (0, 0, 0) of this grid lies in the patient, in
@@ -153,8 +168,12 @@ namespace scan {
 QImage renderSlice(const Volume &volume, int plane, int slice, int time, double level, double width);
 // How many slices the plane has.
 int sliceCount(const Volume &volume, int plane);
-// The size in millimeters of one pixel of a slice of the plane, across and down.
+// The size in millimeters of one pixel of a slice of the plane, across and
+// down. Along an axis the file gives no size for, it is 1.
 QSizeF pixelSize(const Volume &volume, int plane);
+// Whether lengths on a slice of the plane are in millimeters: the file gives
+// the size of its pixels both ways. Otherwise they are in pixels.
+bool inMillimeters(const Volume &volume, int plane);
 // The slice stretched so that its pixels are square, as it lies in the patient.
 QImage squarePixels(const Volume &volume, int plane, const QImage &slice);
 // Writes the image as a PNG, whole or not at all.
@@ -165,6 +184,10 @@ bool savePng(const QImage &image, const QString &path);
 // volume's origin is that of the file's own grid, and is moved to the corner
 // that becomes voxel (0, 0, 0).
 std::shared_ptr<const Volume> finish(Volume volume, const double directions[3][3], bool oriented);
+// Whether this many voxels could be held at all: no more than the computer's
+// whole memory. A damaged file can claim any size, and is asked about before
+// anything is made for it.
+bool fitsInMemory(qint64 voxels);
 // Sets min, max, low and high from the voxels.
 void measureRange(Volume &volume);
 
@@ -178,15 +201,18 @@ std::array<double, 3> toVoxel(const Volume &volume, const std::array<double, 3> 
 struct RegionStats {
     qsizetype count = 0;
     double mean = 0, sd = 0, min = 0, max = 0;
-    double areaMm2 = 0;
+    // In square millimeters, or in square pixels where the file doesn't say
+    // how large a pixel is (see inMillimeters).
+    double area = 0;
 };
 // The voxels of a slice whose centres lie inside the ellipse, given in the
 // slice's pixels as renderSlice lays them out: pixel (c, r) covers c to c + 1
 // across and r to r + 1 down. sd is the sample standard deviation. The area is
-// the ellipse's own, in square millimeters.
+// the ellipse's own.
 RegionStats ellipseStats(const Volume &volume, int plane, int slice, int time, double centerColumn, double centerRow,
                          double radiusColumns, double radiusRows);
-// In millimeters, between points given in a slice's pixels, as above.
+// Between points given in a slice's pixels, as above: in millimeters, or in
+// pixels where the file doesn't say how large one is (see inMillimeters).
 double distance(const Volume &volume, int plane, QPointF a, QPointF b);
 // The angle at the vertex, in degrees from 0 to 180, as it lies in the patient.
 double angle(const Volume &volume, int plane, QPointF a, QPointF vertex, QPointF b);

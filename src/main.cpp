@@ -27,6 +27,16 @@ int main(int argc, char *argv[]) {
     // QGuiApplication aborts without a display, so what needs no window is
     // answered before it, by an application that needs none.
     const QString first = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString();
+    // An annotated picture has text on it, which needs fonts though still no
+    // display.
+    bool annotated = false;
+    for (int i = 2; i < argc; ++i)
+        annotated = annotated || qstrcmp(argv[i], "--annotate") == 0;
+    if (first == "export" && annotated) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+        QGuiApplication app(argc, argv);
+        return runCli(app.arguments());
+    }
     if (isCliCommand(first) || first == "--help" || first == "-h" || first == "--version" || first == "-v") {
         QCoreApplication app(argc, argv);
         if (first == "--version" || first == "-v") {

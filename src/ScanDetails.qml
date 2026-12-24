@@ -250,12 +250,17 @@ Popup {
             rows.push({ key: "file", label: qsTr("File"), value: backend.fileName })
         rows.push({ key: "size", label: qsTr("Size"),
                     value: qsTr("%1 × %2 × %3 voxels").arg(number(backend.columns, 0)).arg(number(backend.rows, 0)).arg(number(backend.depth, 0)) })
+        // Along an axis the file gives no size for, there is none to show.
+        const size = (axis, mm, decimals) => backend.sized[axis] ? number(mm, decimals) : "?"
+        const sized = backend.sized.indexOf(true) >= 0
         rows.push({ key: "voxel-size", label: qsTr("Voxel size"),
-                    value: qsTr("%1 × %2 × %3 mm").arg(number(backend.spacingX, 3)).arg(number(backend.spacingY, 3)).arg(number(backend.spacingZ, 3)) })
-        rows.push({ key: "field-of-view", label: qsTr("Field of view"),
-                    value: qsTr("%1 × %2 × %3 mm").arg(number(backend.columns * backend.spacingX, 1))
-                                                  .arg(number(backend.rows * backend.spacingY, 1))
-                                                  .arg(number(backend.depth * backend.spacingZ, 1)) })
+                    value: sized ? qsTr("%1 × %2 × %3 mm").arg(size(0, backend.spacingX, 3)).arg(size(1, backend.spacingY, 3)).arg(size(2, backend.spacingZ, 3))
+                                 : qsTr("Not in the file") })
+        if (sized)
+            rows.push({ key: "field-of-view", label: qsTr("Field of view"),
+                        value: qsTr("%1 × %2 × %3 mm").arg(size(0, backend.columns * backend.spacingX, 1))
+                                                      .arg(size(1, backend.rows * backend.spacingY, 1))
+                                                      .arg(size(2, backend.depth * backend.spacingZ, 1)) })
         if (backend.volumeCount > 1)
             rows.push({ key: "volumes", label: qsTr("Volumes"), value: number(backend.volumeCount, 0) })
         rows.push({ key: "values", label: qsTr("Values"),

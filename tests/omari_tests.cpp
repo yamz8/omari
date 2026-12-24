@@ -15,6 +15,7 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "dicomtext.h"
 #include "sidecar.h"
 #include "filepicker.h"
 #include "sliceitem.h"
@@ -157,6 +158,11 @@ struct DicomOptions {
     // Every pixel of the slice stores this.
     quint16 value = 0;
     QByteArray description = "T2 phantom";
+    // Left out of the file when empty.
+    QByteArray spacing = "0.5\\0.75";
+    QByteArray thickness = "4";
+    QByteArray charset;
+    QByteArray photometric = "MONOCHROME2";
     int seriesNumber = 1;
     int instance = 1;
     // The pixels as one compressed frame, in place of the flat slice.
@@ -171,22 +177,22 @@ struct DicomOptions {
     QList<Extra> extra;
 };
 
-// A 16 by 16 slice whose pixels climb from 1000, as 16-bit samples.
-QByteArray ramp() {
+// A 16 by 16 slice whose pixels climb from `first`, as 16-bit samples.
+QByteArray ramp(int first = 1000) {
     QByteArray bytes(16 * 16 * 2, '\0');
     for (int i = 0; i < 256; ++i)
-        put<quint16>(bytes, i * 2, 1000 + i * 7);
+        put<quint16>(bytes, i * 2, first + i * 7);
     return bytes;
 }
 
 // The ramp as ffmpeg encodes it with these arguments.
-QByteArray encoded(const QStringList &codec) {
+QByteArray encoded(const QStringList &codec, int first = 1000) {
     QProcess ffmpeg;
     ffmpeg.start("ffmpeg", QStringList{"-v", "error", "-f", "rawvideo", "-pix_fmt", "gray16le", "-s", "16x16", "-i", "pipe:0"}
                                + codec + QStringList{"-f", "image2pipe", "pipe:1"});
     if (!ffmpeg.waitForStarted())
         return {};
-    ffmpeg.write(ramp());
+    ffmpeg.write(ramp(first));
     ffmpeg.closeWriteChannel();
     ffmpeg.waitForFinished();
     return ffmpeg.readAllStandardOutput();
@@ -223,6 +229,8 @@ QByteArray dicom(const DicomOptions &o) {
     QByteArray bytes(128, '\0');
     bytes += "DICM";
     bytes += element(0x0002, 0x0010, "UI", o.syntax);
+    if (!o.charset.isEmpty())
+        bytes += element(0x0008, 0x0005, "CS", o.charset, e);
     bytes += element(0x0008, 0x0060, "CS", "MR", e);
     bytes += element(0x0008, 0x103E, "LO", o.description, e);
     // A sequence of undefined length, holding an item of undefined length:
@@ -241,17 +249,19 @@ QByteArray dicom(const DicomOptions &o) {
     sequence += QByteArray::fromHex("feff0de000000000");
     sequence += QByteArray::fromHex("feffdde000000000");
     bytes += sequence;
-    bytes += element(0x0018, 0x0050, "DS", "4", e);
+    if (!o.thickness.isEmpty())
+        bytes += element(0x0018, 0x0050, "DS", o.thickness, e);
     bytes += element(0x0020, 0x000E, "UI", o.series, e);
     bytes += element(0x0020, 0x0011, "IS", QByteArray::number(o.seriesNumber), e);
     bytes += element(0x0020, 0x0013, "IS", QByteArray::number(o.instance), e);
     bytes += element(0x0020, 0x0032, "DS", o.position, e);
     bytes += element(0x0020, 0x0037, "DS", o.orientation, e);
     bytes += element(0x0028, 0x0002, "US", word(1), e);
-    bytes += element(0x0028, 0x0004, "CS", "MONOCHROME2", e);
+    bytes += element(0x0028, 0x0004, "CS", o.photometric, e);
     bytes += element(0x0028, 0x0010, "US", word(o.rows), e);
     bytes += element(0x0028, 0x0011, "US", word(o.columns), e);
-    bytes += element(0x0028, 0x0030, "DS", "0.5\\0.75", e);
+    if (!o.spacing.isEmpty())
+        bytes += element(0x0028, 0x0030, "DS", o.spacing, e);
     bytes += element(0x0028, 0x0100, "US", word(16), e);
     bytes += element(0x0028, 0x0103, "US", word(0), e);
     bytes += element(0x0028, 0x1052, "DS", "10", e);
@@ -825,6 +835,51 @@ QRgb hotColor(double t) {
 }
 
 } // namespace
+
+// The real window with a scan open, on a language and a theme of its own.
+struct Shown {
+    explicit Shown(const QByteArray &scan, const QString &name = "scan.nii")
+        : translator(dir.path() + "/language"), theme(dir.path()), backend(&picker) {
+        QCoreApplication::installTranslator(&translator);
+        write(dir.path() + "/" + name, scan);
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine, [this](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        window = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        backend.openPath(dir.path() + "/" + name);
+    }
+    bool ready() {
+        if (!window || !QTest::qWaitForWindowExposed(window))
+            return false;
+        window->requestActivate();
+        return QTest::qWaitForWindowActive(window) && QTest::qWaitFor([this] { return backend.loaded(); });
+    }
+    QQuickItem *find(const QString &name) { return item(window->contentItem(), name); }
+    QString text(const QString &name) {
+        QQuickItem *found = find(name);
+        return found && found->isVisible() ? found->property("text").toString() : QString();
+    }
+    // Turns the wheel over the middle of the window.
+    void turn(QPoint delta, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        const QPointF at(window->width() / 2.0, window->height() / 2.0);
+        QWheelEvent event(at, window->mapToGlobal(at), QPoint(), delta, Qt::NoButton, modifiers, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &event);
+    }
+
+    QTemporaryDir dir;
+    Translator translator;
+    Theme theme;
+    FakePicker picker;
+    Backend backend;
+    QQmlApplicationEngine engine;
+    QStringList warnings;
+    QQuickWindow *window = nullptr;
+};
 
 class OmariTests : public QObject {
     Q_OBJECT
@@ -1723,7 +1778,7 @@ private slots:
         QCOMPARE(s.min, 102.0);
         QCOMPARE(s.max, 122.0);
         QCOMPARE(s.sd, std::sqrt(202.0 / 4));
-        QCOMPARE(s.areaMm2, M_PI * 2);
+        QCOMPARE(s.area, M_PI * 2);
         QCOMPARE(scan::ellipseStats(v, 0, 1, 1, 2.5, 1.5, 1, 1).mean, 1112.0);
 
         // Coronal slice y = 2: row 0 is the top, z = 2. The neighbour above
@@ -1733,7 +1788,7 @@ private slots:
         QCOMPARE(s.min, 122.0);
         QCOMPARE(s.max, 223.0);
         QCOMPARE(s.mean, (222.0 + 221 + 223 + 122) / 4);
-        QCOMPARE(s.areaMm2, M_PI * 3);
+        QCOMPARE(s.area, M_PI * 3);
 
         // Sagittal slice x = 4, columns along y: an ellipse half a pixel
         // across and one down takes the pixel and the one above it.
@@ -1741,7 +1796,7 @@ private slots:
         QCOMPARE(s.count, qsizetype(2));
         QCOMPARE(s.mean, 54.0);
         QCOMPARE(s.sd, std::sqrt(2 * 50.0 * 50.0));
-        QCOMPARE(s.areaMm2, M_PI * 0.5 * 2 * 3);
+        QCOMPARE(s.area, M_PI * 0.5 * 2 * 3);
 
         // A voxel that isn't a number is left out; one voxel has no spread.
         Volume holes = v;
@@ -1857,7 +1912,7 @@ private slots:
         QCOMPARE(stats["count"].toInt(), int(expected.count));
         QCOMPARE(stats["mean"].toDouble(), expected.mean);
         QCOMPARE(stats["sd"].toDouble(), expected.sd);
-        QCOMPARE(stats["area_mm2"].toDouble(), expected.areaMm2);
+        QCOMPARE(stats["area_mm2"].toDouble(), expected.area);
         QCOMPARE(stats["radius"].toArray(), QJsonArray({1.5, 1.0}));
         QCOMPARE(runOmari({"stats", dir.path() + "/scan.nii", "--center", "2,1", "--radius", "1"}, &out), 0);
         QVERIFY2(out.contains("voxels on axial slice 2"), out.constData());
@@ -5818,6 +5873,558 @@ private slots:
         QGuiApplication::setQuitOnLastWindowClosed(quits);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void niftiLengthsAreInTheUnitItNames_data() {
+        QTest::addColumn<int>("unit");
+        QTest::addColumn<float>("written");
+        QTest::addColumn<double>("millimeters");
+        QTest::newRow("no unit") << 0 << 0.5f << 0.5;
+        QTest::newRow("millimeters") << 2 << 0.5f << 0.5;
+        QTest::newRow("meters") << 1 << 0.0005f << 0.5;
+        QTest::newRow("microns") << 3 << 100.0f << 0.1;
+        // Millimeters by the look of them, whatever the header says.
+        QTest::newRow("meters by mistake") << 1 << 0.5f << 0.5;
+    }
+    void niftiLengthsAreInTheUnitItNames() {
+        QFETCH(int, unit);
+        QFETCH(float, written);
+        QFETCH(double, millimeters);
+        QTemporaryDir dir;
+        QByteArray bytes = nifti(false);
+        // The unit of time beside it, seconds, is no part of the length's.
+        bytes[123] = char(unit | 8);
+        for (int axis = 0; axis < 3; ++axis)
+            putFloat(bytes, 80 + axis * 4, written);
+        const float rows[3][4] = {{written, 0, 0, 10 * written}, {0, written, 0, 0}, {0, 0, written, 20 * written}};
+        put<qint16>(bytes, 254, 1);
+        putSform(bytes, rows);
+        QVERIFY(write(dir.path() + "/scan.nii", bytes));
+        const LoadResult result = loadScan(dir.path() + "/scan.nii");
+        QVERIFY2(result.volume, qPrintable(result.error));
+        const Volume &v = *result.volume;
+        for (const double size : {v.sx, v.sy, v.sz})
+            QVERIFY2(std::abs(size - millimeters) < 1e-6, qPrintable(QString::number(size)));
+        QVERIFY(v.located);
+        QVERIFY2(std::abs(v.origin[2] - 20 * millimeters) < 1e-5, qPrintable(QString::number(v.origin[2])));
+        QVERIFY(std::abs(scan::distance(v, 0, {0, 0}, {0, 2}) - 2 * millimeters) < 1e-6);
+    }
+
+    void measurementsSavedInTheWrongUnitAreStillRead() {
+        // 0.4.0 took 100 microns for 100 mm, and wrote that beside the scan.
+        const sidecar::Grid was{4, 3, 2, 100, 100, 200}, now{4, 3, 2, 0.1, 0.1, 0.2};
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/scan.nii.omari.json";
+        const QList<sidecar::Entry> entries{{0, 0, 1, {{0, 0}, {2, 1}}}};
+        QVERIFY(write(path, sidecar::format(entries, was)));
+        const sidecar::Read read = sidecar::read(path, now);
+        QCOMPARE(read.error, QString());
+        QVERIFY(read.entries == entries);
+        // Any other size is still another scan's.
+        QCOMPARE(sidecar::read(path, {4, 3, 2, 0.1, 0.1, 200}).error, QString("grid"));
+        QCOMPARE(sidecar::read(path, {4, 3, 2, 10, 10, 20}).error, QString("grid"));
+    }
+
+    void aVoxelWithNoSizeIsMeasuredInPixels() {
+        QTemporaryDir dir;
+        // Without a size of its own, a voxel takes the sform's.
+        QByteArray bytes = nifti(true);
+        for (int axis = 0; axis < 3; ++axis)
+            putFloat(bytes, 80 + axis * 4, 0);
+        QVERIFY(write(dir.path() + "/placed.nii", bytes));
+        LoadResult result = loadScan(dir.path() + "/placed.nii");
+        QVERIFY(result.volume);
+        QCOMPARE(QList<double>({result.volume->sx, result.volume->sy, result.volume->sz}), QList<double>({1, 2, 3}));
+        QVERIFY(result.volume->sized[0] && result.volume->sized[1] && result.volume->sized[2]);
+        // With neither, nobody knows, and it isn't called a millimeter.
+        bytes = nifti(false);
+        for (int axis = 0; axis < 3; ++axis)
+            putFloat(bytes, 80 + axis * 4, 0);
+        QVERIFY(write(dir.path() + "/bare.nii", bytes));
+        result = loadScan(dir.path() + "/bare.nii");
+        QVERIFY(result.volume);
+        for (int plane = 0; plane < 3; ++plane)
+            QVERIFY(!scan::inMillimeters(*result.volume, plane));
+
+        // A DICOM image with no pixel spacing, but a slice thickness.
+        DicomOptions o;
+        o.spacing.clear();
+        QVERIFY(write(dir.path() + "/plain.dcm", dicom(o)));
+        result = loadScan(dir.path() + "/plain.dcm");
+        QVERIFY(result.volume);
+        const Volume &v = *result.volume;
+        QCOMPARE(QList<bool>({v.sized[0], v.sized[1], v.sized[2]}), QList<bool>({false, false, true}));
+        // Where it lies can't be told either, nor so where a second scan goes.
+        QVERIFY(!v.located);
+        QCOMPARE(scan::distance(v, 0, {0, 0}, {3, 0}), 3.0);
+        // One side in millimeters and the other not makes a length in pixels
+        // of both, never a mixture.
+        QVERIFY(!scan::inMillimeters(v, 1));
+        QCOMPARE(scan::distance(v, 1, {0, 0}, {0, 1}), 1.0);
+        QCOMPARE(scan::ellipseStats(v, 0, 0, 0, 1.5, 1, 1, 1).area, M_PI);
+
+        Backend backend;
+        backend.openPath(dir.path() + "/plain.dcm");
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(backend.sized(), QVariantList({false, false, true}));
+        Measurements *measurements = backend.measurements();
+        measurements->add("ruler", 0, 0, {QPointF(0, 0), QPointF(3, 0)});
+        measurements->add("region", 0, 0, {QPointF(0.5, 0), QPointF(2.5, 2)});
+        QCOMPARE(measurements->items().first().toMap()["millimeters"].toBool(), false);
+        const QStringList rows = measurements->table().trimmed().split('\n');
+        const QStringList header = rows[0].split('\t');
+        QVERIFY(header.contains("Length (px)") && header.contains("Area (px²)"));
+        for (const QString &row : rows)
+            QCOMPARE(row.count('\t'), rows[0].count('\t'));
+        const QStringList ruler = rows[1].split('\t'), region = rows[2].split('\t');
+        QCOMPARE(ruler[header.indexOf("Length (px)")], QString("3.00"));
+        QCOMPARE(ruler[header.indexOf("Length (mm)")], QString());
+        QCOMPARE(region[header.indexOf("Area (px²)")], QString("3.14"));
+        QCOMPARE(region[header.indexOf("Area (mm²)")], QString());
+
+        QByteArray out;
+        QCOMPARE(runOmari({"info", dir.path() + "/plain.dcm", "--json"}, &out), 0);
+        const QJsonArray voxel = QJsonDocument::fromJson(out).object()["voxel_mm"].toArray();
+        QVERIFY(voxel[0].isNull() && voxel[1].isNull());
+        QCOMPARE(voxel[2].toDouble(), 4.0);
+        QCOMPARE(runOmari({"stats", dir.path() + "/plain.dcm", "--center", "1.5,1", "--radius", "1", "--json"}, &out), 0);
+        const QJsonObject stats = QJsonDocument::fromJson(out).object();
+        QVERIFY(stats["area_mm2"].isNull());
+        QVERIFY(std::abs(stats["area_px2"].toDouble() - M_PI) < 1e-9);
+    }
+
+    void windowSaysWhenLengthsAreInPixels() {
+        DicomOptions o;
+        o.spacing.clear();
+        Shown shown(dicom(o), "plain.dcm");
+        QVERIFY(shown.ready());
+        QTRY_VERIFY(shown.text("unsized").contains("pixels"));
+        shown.backend.measurements()->add("ruler", 0, 0, {QPointF(0, 0), QPointF(3, 0)});
+        QVariant labels;
+        QVERIFY(QMetaObject::invokeMethod(shown.window, "annotationsOn", Q_RETURN_ARG(QVariant, labels), Q_ARG(QVariant, 0),
+                                          Q_ARG(QVariant, 0), Q_ARG(QVariant, 0)));
+        QCOMPARE(labels.toList().first().toMap()["brief"].toString(), QString("3.0 px"));
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void aScanStoredWhiteFirstKeepsItsValues() {
+        QTemporaryDir dir;
+        DicomOptions o;
+        o.photometric = "MONOCHROME1";
+        for (int i = 0; i < 3; ++i) {
+            o.instance = i + 1;
+            o.position = "0\\0\\" + QByteArray::number(i * 4);
+            o.value = quint16(100 * i);
+            QVERIFY(write(dir.path() + QString("/%1.dcm").arg(i), dicom(o)));
+        }
+        const LoadResult result = loadScan(dir.path());
+        QVERIFY(result.volume);
+        const Volume &v = *result.volume;
+        QVERIFY(v.inverted);
+        // The file's values, through its rescale of 2x + 10.
+        QCOMPARE(QList<float>({v.at(0, 0, 0), v.at(0, 0, 1), v.at(0, 0, 2)}), QList<float>({10, 210, 410}));
+        // The lowest shows white and the highest black.
+        const auto gray = [&](int slice) { return qGray(scan::renderSlice(v, 0, slice, 0, 210, 400).pixel(0, 0)); };
+        QCOMPARE(gray(0), 255);
+        QCOMPARE(gray(2), 0);
+        QVERIFY(gray(1) > 120 && gray(1) < 135);
+        // On another scan's grid it is still shown so, and laid over one in
+        // color, what shows brightest alone is what glows.
+        const auto same = scan::resample(v, v, 0, nullptr);
+        QVERIFY(same && same->inverted);
+
+        Backend backend;
+        backend.openPath(dir.path());
+        QTRY_VERIFY(backend.loaded());
+        backend.setPlane(0);
+        backend.setSlice(1);
+        const int before = qGray(backend.image().pixel(0, 0));
+        backend.brighten(0.1);
+        QVERIFY(qGray(backend.image().pixel(0, 0)) > before);
+    }
+
+    void dicomTextIsReadInItsCharacterSet_data() {
+        QTest::addColumn<QByteArray>("charset");
+        QTest::addColumn<QByteArray>("raw");
+        QTest::addColumn<QString>("text");
+        QTest::newRow("none, ASCII") << QByteArray() << QByteArray("T1 ax ") << QString("T1 ax");
+        QTest::newRow("none, UTF-8") << QByteArray() << QByteArray("Sch\xc3\xa4""del") << QString("Schädel");
+        QTest::newRow("none, Latin-1") << QByteArray() << QByteArray("Sch\xe4""del") << QString("Schädel");
+        QTest::newRow("Latin-1") << QByteArray("ISO_IR 100") << QByteArray("Sch\xe4""del") << QString("Schädel");
+        QTest::newRow("Latin-2") << QByteArray("ISO_IR 101") << QByteArray("G\xb3owa") << QString("Głowa");
+        QTest::newRow("Cyrillic") << QByteArray("ISO_IR 144") << QByteArray("\xbc\xde\xd7\xd3") << QString("Мозг");
+        QTest::newRow("Greek") << QByteArray("ISO_IR 126") << QByteArray("\xca\xe5\xf6\xe1\xeb\xde") << QString("Κεφαλή");
+        QTest::newRow("Arabic") << QByteArray("ISO_IR 127") << QByteArray("\xd1\xc3\xd3") << QString("رأس");
+        QTest::newRow("Hebrew") << QByteArray("ISO_IR 138") << QByteArray("\xf8\xe0\xf9") << QString("ראש");
+        QTest::newRow("Thai") << QByteArray("ISO_IR 166") << QByteArray("\xca\xc1\xcd\xa7") << QString("สมอง");
+        QTest::newRow("UTF-8") << QByteArray("ISO_IR 192") << QByteArray("\xe8\x84\x91") << QString("脑");
+        QTest::newRow("Chinese") << QByteArray("GB18030") << QByteArray("\xc4\xd4") << QString("脑");
+        QTest::newRow("Katakana") << QByteArray("ISO_IR 13") << QByteArray("\xd4\xcf\xc0\xde") << QString("ﾔﾏﾀﾞ");
+        // The examples of the DICOM standard, PS3.5 H.3 and I.2.
+        QTest::newRow("Japanese") << QByteArray("\\ISO 2022 IR 87")
+                                  << QByteArray("Yamada^Tarou=\x1b$B;3ED\x1b(B^\x1b$BB@O:\x1b(B=\x1b$B$d$^$@\x1b(B^\x1b$B$?$m$&\x1b(B")
+                                  << QString("Yamada^Tarou=山田^太郎=やまだ^たろう");
+        QTest::newRow("Katakana and kanji") << QByteArray("ISO 2022 IR 13\\ISO 2022 IR 87")
+                                            << QByteArray("\xd4\xcf\xc0\xde^\xc0\xdb\xb3=\x1b$B;3ED\x1b(J^\x1b$BB@O:\x1b(J")
+                                            << QString("ﾔﾏﾀﾞ^ﾀﾛｳ=山田^太郎");
+        QTest::newRow("Korean") << QByteArray("\\ISO 2022 IR 149")
+                                << QByteArray("Hong^Gildong=\x1b$)C\xfb\xf3^\x1b$)C\xd1\xce\xd4\xd7=\x1b$)C\xc8\xab^\x1b$)C\xb1\xe6\xb5\xbf")
+                                << QString("Hong^Gildong=洪^吉洞=홍^길동");
+        // A set no one knows, and bytes that aren't in the one named.
+        QTest::newRow("unknown") << QByteArray("ISO_IR 999") << QByteArray("Sch\xe4""del") << QString("Schädel");
+        QTest::newRow("not what it says") << QByteArray("ISO_IR 192") << QByteArray("Sch\xe4""del") << QString("Schädel");
+    }
+    void dicomTextIsReadInItsCharacterSet() {
+        QFETCH(QByteArray, charset);
+        QFETCH(QByteArray, raw);
+        QFETCH(QString, text);
+        QCOMPARE(decodeDicomText(raw, charset), text);
+    }
+
+    void dicomNamesReadInTheirCharacterSet() {
+        QTemporaryDir dir;
+        DicomOptions o;
+        o.charset = "ISO_IR 100";
+        o.description = "T1 Sch\xe4""del";
+        o.extra << DicomOptions::Extra{0x0010, 0x0010, "PN", "M\xfcller^J\xf6rg"};
+        QVERIFY(write(dir.path() + "/scan.dcm", dicom(o)));
+        const LoadResult result = loadScan(dir.path() + "/scan.dcm");
+        QVERIFY(result.volume);
+        QCOMPARE(result.volume->description, QString("T1 Schädel"));
+        QCOMPARE(result.series.first().description, QString("T1 Schädel"));
+        QCOMPARE(detailMap(*result.volume)["series-description"], QString("T1 Schädel"));
+        QCOMPARE(detailMap(*result.volume)["patient-name"], QString("Müller, Jörg"));
+    }
+
+    void aHeaderClaimingAHugeImageIsReportedNotAllocated() {
+        QTemporaryDir dir;
+        // Few bytes, claiming 65535 by 65535 pixels.
+        QByteArray bytes = dicom(DicomOptions());
+        const QByteArray rows = element(0x0028, 0x0010, "US", word(3)), columns = element(0x0028, 0x0011, "US", word(4));
+        QCOMPARE(bytes.count(rows), 1);
+        bytes.replace(rows, element(0x0028, 0x0010, "US", word(65535)));
+        bytes.replace(columns, element(0x0028, 0x0011, "US", word(65535)));
+        QVERIFY(write(dir.path() + "/huge.dcm", bytes));
+        const LoadResult result = loadScan(dir.path() + "/huge.dcm");
+        QVERIFY(!result.volume);
+        QCOMPARE(result.error, QString("truncated"));
+        QCOMPARE(result.detail, QString("huge.dcm"));
+        QByteArray out, errors;
+        QCOMPARE(runOmari({"info", dir.path() + "/huge.dcm"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("huge.dcm"), errors.constData());
+        // No computer holds a petabyte, and every one holds a slice.
+        QVERIFY(!scan::fitsInMemory(qint64(1) << 48));
+        QVERIFY(scan::fitsInMemory(512 * 512));
+    }
+
+    void compressedImagesDecodeTogetherAsTheyDoAlone_data() {
+        QTest::addColumn<QByteArray>("syntax");
+        QTest::addColumn<QStringList>("codec");
+        QTest::newRow("JPEG-LS") << QByteArray("1.2.840.10008.1.2.4.80") << QStringList{"-c:v", "jpegls"};
+        QTest::newRow("JPEG 2000") << QByteArray("1.2.840.10008.1.2.4.90") << QStringList{"-c:v", "jpeg2000", "-format", "j2k", "-pred", "1"};
+    }
+    void compressedImagesDecodeTogetherAsTheyDoAlone() {
+        QFETCH(QByteArray, syntax);
+        QFETCH(QStringList, codec);
+        // More than one run of ffmpeg takes, each image unlike the others.
+        constexpr int images = 37, damaged = 20;
+        QTemporaryDir dir;
+        DicomOptions o;
+        o.syntax = syntax;
+        o.columns = o.rows = 16;
+        for (int i = 0; i < images; ++i) {
+            o.instance = i + 1;
+            o.position = "0\\0\\" + QByteArray::number(i * 4);
+            o.packed = encoded(codec, 1000 + i * 50);
+            QVERIFY(!o.packed.isEmpty());
+            QVERIFY(write(dir.path() + QString("/%1.dcm").arg(i, 2, 10, QChar('0')), dicom(o)));
+        }
+        LoadResult result = loadScan(dir.path());
+        QVERIFY2(result.volume, qPrintable(result.error + " " + result.detail));
+        QCOMPARE(result.volume->nz, images);
+        for (int i = 0; i < images; ++i) {
+            QCOMPARE(result.volume->at(0, 0, i), float((1000 + i * 50) * 2 + 10));
+            QCOMPARE(result.volume->at(15, 15, i), float((1000 + i * 50 + 255 * 7) * 2 + 10));
+        }
+        // One that can't be decoded is named, and isn't filled from the rest.
+        o.instance = damaged + 1;
+        o.position = "0\\0\\" + QByteArray::number(damaged * 4);
+        o.packed = QByteArray(200, 'x');
+        QVERIFY(write(dir.path() + QString("/%1.dcm").arg(damaged), dicom(o)));
+        result = loadScan(dir.path());
+        QVERIFY(!result.volume);
+        QCOMPARE(result.error, QString("truncated"));
+        QCOMPARE(result.detail, QString("%1.dcm").arg(damaged));
+    }
+
+    void aScanOpensWithOneThreadToSpare() {
+        // On a single processor, the pool the parts of the work go to has one
+        // thread, which the work itself mustn't take.
+        QThreadPool *pool = QThreadPool::globalInstance();
+        const int threads = pool->maxThreadCount();
+        pool->setMaxThreadCount(1);
+        const auto restore = qScopeGuard([&] { pool->setMaxThreadCount(threads); });
+        QTemporaryDir dir;
+        DicomOptions o;
+        o.syntax = "1.2.840.10008.1.2.4.80";
+        o.columns = o.rows = 16;
+        o.packed = encoded({"-c:v", "jpegls"});
+        QVERIFY(write(dir.path() + "/scan.dcm", dicom(o)));
+        QVERIFY(write(dir.path() + "/other.nii", nifti(true)));
+        Backend backend;
+        backend.openPath(dir.path() + "/scan.dcm");
+        QTRY_VERIFY(backend.loaded());
+        backend.openPath(dir.path() + "/other.nii");
+        QTRY_COMPARE(backend.fileName(), QString("other.nii"));
+        backend.openSecondPath(dir.path() + "/other.nii");
+        QTRY_VERIFY(backend.secondLoaded());
+    }
+
+    void wheelStepsOnceANotch() {
+        Volume v = grid(16, 16, 40, 1, 1, 1);
+        Shown shown(niftiOf(v));
+        QVERIFY(shown.ready());
+        Backend &backend = shown.backend;
+        backend.setPlane(0);
+        backend.setSlice(20);
+        // A touchpad sends a notch in many small parts.
+        for (int i = 0; i < 24; ++i)
+            shown.turn({0, 5});
+        QCOMPARE(backend.slice(), 21);
+        shown.turn({0, 120});
+        QCOMPARE(backend.slice(), 22);
+        // A fast flick can be several at once.
+        shown.turn({0, -360});
+        QCOMPARE(backend.slice(), 19);
+        // Sideways is no turn.
+        for (int i = 0; i < 10; ++i)
+            shown.turn({40, 0});
+        QCOMPARE(backend.slice(), 19);
+        // Turning back starts over, rather than finishing what was begun.
+        shown.turn({0, 100});
+        shown.turn({0, -100});
+        QCOMPARE(backend.slice(), 19);
+        shown.turn({0, -20});
+        QCOMPARE(backend.slice(), 18);
+        // Zooming by parts comes to the same as by the notch.
+        auto *view = shown.find("view");
+        QVERIFY(view);
+        const double zoom = view->property("zoom").toDouble();
+        for (int i = 0; i < 12; ++i)
+            shown.turn({0, 10}, Qt::ControlModifier);
+        QVERIFY(std::abs(view->property("zoom").toDouble() - zoom * 1.25) < 1e-6);
+        QCOMPARE(backend.slice(), 18);
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void measurementChangesAreTakenBack() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
+        Backend backend;
+        backend.openPath(dir.path() + "/scan.nii");
+        QTRY_VERIFY(backend.loaded());
+        Measurements *m = backend.measurements();
+        const auto points = [&](int index) { return m->items()[index].toMap()["points"].toList(); };
+        QVERIFY(!m->canUndo() && !m->canRedo());
+
+        // Adding a ruler and drawing it out is one change.
+        const int ruler = m->add("ruler", 0, 0, {QPointF(0, 0)});
+        m->movePoint(ruler, 1, QPointF(1, 0));
+        m->movePoint(ruler, 1, QPointF(3, 0));
+        m->settle();
+        const QVariantList drawn = points(0);
+        const QVariant length = m->items()[0].toMap()["length"];
+        // Dragging an end about is another.
+        m->movePoint(ruler, 1, QPointF(2, 1));
+        m->movePoint(ruler, 1, QPointF(1, 1));
+        m->settle();
+        m->undo();
+        QCOMPARE(points(0), drawn);
+        QCOMPARE(m->items()[0].toMap()["length"], length);
+        QCOMPARE(m->selected(), 0);
+        m->undo();
+        QCOMPARE(m->count(), 0);
+        QVERIFY(!m->canUndo());
+        m->undo();
+        m->redo();
+        m->redo();
+        QCOMPARE(m->count(), 1);
+        QCOMPARE(points(0).last().toPointF(), QPointF(1, 1));
+        QVERIFY(!m->canRedo());
+
+        // One removed, and all of them cleared.
+        m->add("region", 0, 0, {QPointF(0, 0), QPointF(2, 2)});
+        m->settle();
+        m->remove(0);
+        QCOMPARE(m->count(), 1);
+        m->clear();
+        QCOMPARE(m->count(), 0);
+        m->undo();
+        QCOMPARE(m->items()[0].toMap()["kind"].toString(), QString("region"));
+        m->undo();
+        QCOMPARE(m->count(), 2);
+        // A new change leaves nothing to do again.
+        QVERIFY(m->canRedo());
+        m->remove(1);
+        QVERIFY(!m->canRedo());
+
+        // An angle dropped halfway leaves nothing to take back, and undoing
+        // while one is drawn drops it.
+        const int angle = m->add("angle", 0, 0, {QPointF(0, 0)});
+        m->setUnfinished(angle);
+        m->settle();
+        m->undo();
+        QCOMPARE(m->count(), 1);
+        QVERIFY(!m->canRedo());
+        m->undo();
+        QCOMPARE(m->count(), 2);
+        // A whole angle, both arms, is one change.
+        const int whole = m->add("angle", 0, 0, {QPointF(1, 1)});
+        m->movePoint(whole, 1, QPointF(2, 1));
+        m->setUnfinished(whole);
+        m->settle();
+        m->movePoint(whole, 2, QPointF(1, 2));
+        m->setUnfinished(-1);
+        QCOMPARE(m->count(), 3);
+        m->undo();
+        QCOMPARE(m->count(), 2);
+
+        // Another scan has none of this one's changes.
+        QVERIFY(write(dir.path() + "/other.nii", nifti(false)));
+        backend.openPath(dir.path() + "/other.nii");
+        QTRY_COMPARE(backend.fileName(), QString("other.nii"));
+        QVERIFY(!m->canUndo() && !m->canRedo());
+    }
+
+    void windowTakesBackAMeasurement() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        Measurements *m = shown.backend.measurements();
+        const QPoint middle(shown.window->width() / 2, shown.window->height() / 2);
+        QTest::keyClick(shown.window, Qt::Key_M);
+        QTest::mousePress(shown.window, Qt::LeftButton, {}, middle);
+        for (int i = 1; i <= 5; ++i)
+            QTest::mouseMove(shown.window, middle + QPoint(i * 12, i * 4));
+        QTest::mouseRelease(shown.window, Qt::LeftButton, {}, middle + QPoint(60, 20));
+        QCOMPARE(m->count(), 1);
+        QTest::keyClick(shown.window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(m->count(), 0);
+        QTest::keyClick(shown.window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(m->count(), 1);
+        // Clearing them all says how to have them back.
+        QTest::keyClick(shown.window, Qt::Key_Delete, Qt::ShiftModifier);
+        QCOMPARE(m->count(), 0);
+        QTRY_VERIFY(shown.window->property("notice").toString().contains("Ctrl+Z"));
+        QTest::keyClick(shown.window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(m->count(), 1);
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void aFileCanAskForItsOwnWindow() {
+        QTemporaryDir dir;
+        QByteArray bytes = nifti(true);
+        putFloat(bytes, 124, 20);
+        putFloat(bytes, 128, 4);
+        QVERIFY(write(dir.path() + "/scan.nii", bytes));
+        LoadResult result = loadScan(dir.path() + "/scan.nii");
+        QVERIFY(result.volume);
+        QCOMPARE(result.volume->windows.size(), 1);
+        QCOMPARE(result.volume->windows[0].width, 16.0);
+        QCOMPARE(result.volume->windows[0].level, 12.0);
+
+        DicomOptions o;
+        o.extra << DicomOptions::Extra{0x0028, 0x1050, "DS", "40\\600\\40\\50"}
+                << DicomOptions::Extra{0x0028, 0x1051, "DS", "80\\2800\\80\\0"}
+                << DicomOptions::Extra{0x0028, 0x1055, "LO", "BRAIN\\WINDOW2"};
+        QVERIFY(write(dir.path() + "/scan.dcm", dicom(o)));
+        result = loadScan(dir.path() + "/scan.dcm");
+        QVERIFY(result.volume);
+        // The same one twice counts once, one of no width not at all, and a
+        // name that is only a number is no name.
+        QCOMPARE(result.volume->windows.size(), 2);
+        QCOMPARE(result.volume->windows[0].name, QString("BRAIN"));
+        QCOMPARE(result.volume->windows[1].name, QString());
+        QCOMPARE(result.volume->windows[1].width, 2800.0);
+        QByteArray out;
+        QCOMPARE(runOmari({"info", dir.path() + "/scan.dcm", "--json"}, &out), 0);
+        const QJsonArray windows = QJsonDocument::fromJson(out).object()["file_windows"].toArray();
+        QCOMPARE(windows.size(), 2);
+        QCOMPARE(windows[0].toObject(), QJsonObject({{"name", "BRAIN"}, {"width", 80}, {"level", 40}}));
+
+        // They are taken in turn, from the one that shows most of the scan
+        // and back to it.
+        Backend backend;
+        QVERIFY(backend.nextWindow().isEmpty());
+        backend.openPath(dir.path() + "/scan.dcm");
+        QTRY_VERIFY(backend.loaded());
+        const double width = backend.windowWidth(), level = backend.windowLevel();
+        QCOMPARE(backend.nextWindow(), QVariantMap({{"file", true}, {"name", "BRAIN"}}));
+        QCOMPARE(QList<double>({backend.windowWidth(), backend.windowLevel()}), QList<double>({80, 40}));
+        QCOMPARE(backend.nextWindow()["name"].toString(), QString());
+        QCOMPARE(backend.windowWidth(), 2800.0);
+        QCOMPARE(backend.nextWindow()["file"].toBool(), false);
+        QCOMPARE(QList<double>({backend.windowWidth(), backend.windowLevel()}), QList<double>({width, level}));
+    }
+
+    void windowTakesTheFilesOwnWindow() {
+        QByteArray bytes = nifti(true);
+        putFloat(bytes, 124, 20);
+        putFloat(bytes, 128, 4);
+        Shown shown(bytes);
+        QVERIFY(shown.ready());
+        QTest::keyClick(shown.window, Qt::Key_W);
+        QCOMPARE(shown.backend.windowWidth(), 16.0);
+        QTRY_COMPARE(shown.window->property("notice").toString(), QString("The file's own brightness and contrast"));
+        QTest::keyClick(shown.window, Qt::Key_R);
+        QVERIFY(shown.backend.windowWidth() != 16.0);
+        QVERIFY(write(shown.dir.path() + "/bare.nii", nifti(true)));
+        shown.backend.openPath(shown.dir.path() + "/bare.nii");
+        QTRY_COMPARE(shown.backend.fileName(), QString("bare.nii"));
+        QTest::keyClick(shown.window, Qt::Key_W);
+        QTRY_VERIFY(shown.window->property("notice").toString().contains("no brightness"));
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void aPictureCanCarryItsMeasurements() {
+        Shown shown(niftiOf(grid(40, 30, 6, 1, 1, 1)));
+        QVERIFY(shown.ready());
+        Backend &backend = shown.backend;
+        backend.setPlane(0);
+        backend.measurements()->add("ruler", 0, backend.slice(), {QPointF(5, 15), QPointF(35, 15)});
+        // The plain picture stays the slice and nothing else.
+        QTest::keyClick(shown.window, Qt::Key_E);
+        QVERIFY(shown.picker.offered.fileName().endsWith(".png"));
+        QVERIFY(!shown.picker.offered.fileName().contains("measured"));
+        emit shown.picker.saveSelected(QUrl::fromLocalFile(shown.dir.path() + "/plain.png"));
+        QCOMPARE(QImage(shown.dir.path() + "/plain.png").size(), QSize(40, 30));
+
+        QTest::keyClick(shown.window, Qt::Key_E, Qt::ShiftModifier);
+        QVERIFY(shown.picker.offered.fileName().endsWith("-measured.png"));
+        // It is of the moment it was asked for.
+        backend.measurements()->clear();
+        emit shown.picker.saveSelected(QUrl::fromLocalFile(shown.dir.path() + "/measured.png"));
+        const QImage picture(shown.dir.path() + "/measured.png");
+        QVERIFY(picture.width() >= 1024);
+        // The slice is gray, so whatever is in color is the measurement.
+        int colored = 0;
+        for (int y = 0; y < picture.height(); ++y)
+            for (int x = 0; x < picture.width(); ++x)
+                colored += picture.pixelColor(x, y).hsvSaturation() > 80;
+        QVERIFY2(colored > 500, qPrintable(QString::number(colored)));
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+
+        // From the terminal, with what is saved beside the scan.
+        const Volume v = *loadScan(shown.dir.path() + "/scan.nii").volume;
+        QVERIFY(write(sidecar::pathFor(shown.dir.path() + "/scan.nii", {}, {}),
+                      sidecar::format({{0, 0, 2, {{5, 15}, {35, 15}}}, {0, 0, 3, {{5, 15}, {35, 15}}}}, sidecar::gridOf(v))));
+        QByteArray out, errors;
+        const QString file = shown.dir.path() + "/terminal.png";
+        QVERIFY2(runOmari({"export", shown.dir.path() + "/scan.nii", file, "--slice", "3", "--annotate", "--json"}, &out, &errors) == 0,
+                 errors.constData());
+        QCOMPARE(QJsonDocument::fromJson(out).object()["measurements"].toInt(), 1);
+        QVERIFY(QImage(file).width() >= 1024);
+        QCOMPARE(runOmari({"export", shown.dir.path() + "/scan.nii", file, "--slice", "3"}, &out, &errors), 0);
+        QCOMPARE(QImage(file).size(), QSize(40, 30));
     }
 };
 

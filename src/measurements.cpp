@@ -40,6 +40,9 @@ QVariantList variants(const QList<QPointF> &points) {
     return list;
 }
 
+// More steps back than anyone takes, and few enough to weigh nothing.
+constexpr int maxSteps = 200;
+
 // A number for a spreadsheet: C-locale, with as many digits as it has.
 QString cell(double value) {
     return QString::number(value, 'g', 10);
@@ -129,6 +132,7 @@ QVariantMap Measurements::map(int index) const {
                     {"slice", m.slice},
                     {"volume", m_time},
                     {"points", variants(m.points)},
+                    {"millimeters", !m_backend->m_volume || scan::inMillimeters(*m_backend->m_volume, m.plane)},
                     {"selected", index == m_selected}};
     switch (m.kind) {
     case Kind::Ruler:
@@ -146,7 +150,7 @@ QVariantMap Measurements::map(int index) const {
         out["min"] = m.stats.min;
         out["max"] = m.stats.max;
         out["count"] = m.stats.count;
-        out["area"] = m.stats.areaMm2;
+        out["area"] = m.stats.area;
         if (m_backend->second())
             out["second"] = QVariantMap{{"mean", m.second.mean}, {"sd", m.second.sd}, {"min", m.second.min},
                                         {"max", m.second.max}, {"count", m.second.count}};
@@ -188,6 +192,10 @@ int Measurements::add(const QString &kind, int plane, int slice, const QVariantL
     compute(m);
     // A new measurement leaves an unfinished angle as it is.
     m_unfinished = -1;
+    settle();
+    remember();
+    // What draws it out, up to settle, is part of adding it.
+    m_changing = true;
     m_list << m;
     m_selected = int(m_list.size()) - 1;
     emit changed();
@@ -197,10 +205,15 @@ int Measurements::add(const QString &kind, int plane, int slice, const QVariantL
 void Measurements::movePoint(int index, int handle, QPointF at, bool circle) {
     if (index < 0 || index >= m_list.size())
         return;
-    Measurement &m = m_list[index];
+    // Changed as a copy and put back at the end: what undo keeps shares the
+    // list, and a reference into it taken before that would change both.
+    Measurement m = m_list.at(index);
     if (m.kind != Kind::Region) {
         if (handle < 0 || handle >= m.points.size() || m.points[handle] == at)
             return;
+        if (!m_changing)
+            remember();
+        m_changing = true;
         m.points[handle] = at;
     } else {
         if (handle < 0 || handle > 3)
@@ -221,10 +234,14 @@ void Measurements::movePoint(int index, int handle, QPointF at, bool circle) {
         QPointF &rowOf = handle < 2 ? m.points[0] : m.points[1];
         if (columnOf.x() == at.x() && rowOf.y() == at.y())
             return;
+        if (!m_changing)
+            remember();
+        m_changing = true;
         columnOf.setX(at.x());
         rowOf.setY(at.y());
     }
     compute(m);
+    m_list[index] = m;
     emit changed();
 }
 
@@ -234,6 +251,7 @@ void Measurements::select(int index) {
         return;
     m_unfinished = -1;
     m_selected = index;
+    settle();
     emit changed();
 }
 
@@ -245,12 +263,23 @@ void Measurements::setUnfinished(int index) {
     m_unfinished = index;
     if (index >= 0)
         m_selected = index;
+    else
+        settle();
     emit changed();
 }
 
 void Measurements::remove(int index) {
     if (index < 0 || index >= m_list.size())
         return;
+    // An angle dropped while it is drawn was never there, and adding it is
+    // forgotten rather than something to take back.
+    if (index == m_unfinished) {
+        if (m_changing && !m_undo.isEmpty())
+            m_undo.removeLast();
+    } else {
+        remember();
+    }
+    m_changing = false;
     m_list.removeAt(index);
     if (index == m_selected)
         m_selected = m_list.isEmpty() ? -1 : std::max(0, index - 1);
@@ -271,16 +300,69 @@ void Measurements::clear() {
     m_time = m_backend->volume();
     if (m_list.isEmpty() && m_selected < 0)
         return;
+    cancel();
+    if (!m_list.isEmpty())
+        remember();
+    m_changing = false;
     m_list.clear();
     m_selected = m_unfinished = -1;
     emit changed();
 }
 
+void Measurements::settle() {
+    // An angle's second arm is still to come, and is part of drawing it.
+    if (m_unfinished < 0)
+        m_changing = false;
+}
+
+void Measurements::remember() {
+    m_undo << Step{m_list, m_selected};
+    if (m_undo.size() > maxSteps)
+        m_undo.removeFirst();
+    m_redo.clear();
+}
+
+void Measurements::restore(const Step &step) {
+    m_list = step.list;
+    m_selected = std::min(step.selected, int(m_list.size()) - 1);
+    m_unfinished = -1;
+    m_changing = false;
+    // The volume or the second scan may have changed since.
+    for (Measurement &m : m_list)
+        compute(m);
+    emit changed();
+}
+
+void Measurements::undo() {
+    if (m_unfinished >= 0) {
+        cancel();
+        return;
+    }
+    if (m_undo.isEmpty())
+        return;
+    m_redo << Step{m_list, m_selected};
+    restore(m_undo.takeLast());
+}
+
+void Measurements::redo() {
+    if (m_redo.isEmpty() || m_unfinished >= 0)
+        return;
+    m_undo << Step{m_list, m_selected};
+    restore(m_redo.takeLast());
+}
+
 QString Measurements::table() const {
     const bool compared = m_backend->second();
+    // Lengths and areas in pixels get columns of their own, so that no
+    // spreadsheet takes one for millimeters.
+    const bool pixels = std::any_of(m_list.begin(), m_list.end(), [&](const Measurement &m) {
+        return m.kind != Kind::Angle && !scan::inMillimeters(*m_backend->m_volume, m.plane);
+    });
     QString header = "Kind\tPlane\tSlice\tVolume\tLength (mm)\tAngle (°)\tMean\tSD\tMin\tMax\tArea (mm²)\tVoxels";
     if (compared)
         header += "\tSecond scan mean\tSecond scan SD\tSecond scan min\tSecond scan max\tSecond scan voxels";
+    if (pixels)
+        header += "\tLength (px)\tArea (px²)";
     QStringList rows{header};
     for (int i = 0; i < m_list.size(); ++i) {
         if (i == m_unfinished)
@@ -290,14 +372,17 @@ QString Measurements::table() const {
         // region's numbers depend on the volume, so only it names one.
         QStringList row{kindNames[int(m.kind)], planeNames[m.plane], QString::number(m.slice + 1)};
         const bool region = m.kind == Kind::Region;
+        const bool mm = scan::inMillimeters(*m_backend->m_volume, m.plane);
+        const QString length = m.kind == Kind::Ruler ? QString::number(m.length, 'f', 2) : QString();
+        const QString area = region ? QString::number(m.stats.area, 'f', 2) : QString();
         row << (region ? QString::number(m_time + 1) : QString());
-        row << (m.kind == Kind::Ruler ? QString::number(m.length, 'f', 2) : QString());
+        row << (mm ? length : QString());
         row << (m.kind == Kind::Angle ? QString::number(m.degrees, 'f', 2) : QString());
         if (region && m.stats.count > 0)
             row << cell(m.stats.mean) << cell(m.stats.sd) << cell(m.stats.min) << cell(m.stats.max);
         else
             row << QString() << QString() << QString() << QString();
-        row << (region ? QString::number(m.stats.areaMm2, 'f', 2) : QString());
+        row << (mm ? area : QString());
         row << (region ? QString::number(m.stats.count) : QString());
         if (compared) {
             // Only the voxels the second reaches count, so a region partly
@@ -308,6 +393,8 @@ QString Measurements::table() const {
                 row << QString() << QString() << QString() << QString();
             row << (region ? QString::number(m.second.count) : QString());
         }
+        if (pixels)
+            row << (mm ? QString() : length) << (mm ? QString() : area);
         rows << row.join('\t');
     }
     return rows.join('\n') + '\n';
