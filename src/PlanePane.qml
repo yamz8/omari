@@ -70,7 +70,9 @@ Item {
     LayoutMirroring.childrenInherit: true
 
     function number(value) {
-        return Number(value).toLocaleString(Qt.locale(translator.language), 'f', 0)
+        // Read so that whatever shows the number follows a switch of language.
+        void translator.language
+        return Number(value).toLocaleString(Qt.locale(), 'f', 0)
     }
 
     SliceView {

@@ -230,7 +230,9 @@ ApplicationWindow {
 
     // A number in the user's language, with as many decimals as it needs.
     function number(value, decimals) {
-        return Number(value).toLocaleString(Qt.locale(translator.language), 'f', decimals)
+        // Read so that whatever shows the number follows a switch of language.
+        void translator.language
+        return Number(value).toLocaleString(Qt.locale(), 'f', decimals)
     }
 
     // The backend says why an open failed as a code, so that the sentence
@@ -680,10 +682,13 @@ ApplicationWindow {
                         // left don't use, which only leaves less black beside
                         // them. If that is not enough, the scan's sizes, which
                         // the scan details (I) also give, make way too, and
-                        // the lines close up. Past that the panel scrolls.
+                        // the lines close up and run nearer the edges, since
+                        // most languages take more room than English. Past
+                        // that the panel scrolls.
                         readonly property bool crowded: twin.implicitHeight + 48 > half
                         readonly property bool brief: crowded && wideTwin.implicitHeight + 32 > half
-                        readonly property real panelMargin: brief ? 12 : crowded ? 16 : 24
+                        readonly property real panelMargin: brief ? 10 : crowded ? 16 : 24
+                        readonly property real panelSide: brief ? 12 : 24
                         // The width the axial and coronal slices are drawn
                         // at, with the pane's margins either side.
                         function leftNeeds(plane) {
@@ -746,12 +751,12 @@ ApplicationWindow {
 
                                 ColumnLayout {
                                     id: panelLines
-                                    x: 24
+                                    x: grid.panelSide
                                     y: grid.panelMargin
-                                    width: panelView.width - 48
+                                    width: panelView.width - 2 * grid.panelSide
                                     // The hint, when there is room for it, at the foot.
                                     height: grid.crowded ? implicitHeight : panelView.contentHeight - 2 * grid.panelMargin
-                                    spacing: grid.brief ? 8 : 14
+                                    spacing: grid.brief ? 6 : 14
 
                                     ScanLines {
                                         id: panelAbout

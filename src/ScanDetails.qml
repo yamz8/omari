@@ -27,7 +27,9 @@ Popup {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     // Numbers and dates follow the language, and every value is written
     // again when it changes.
-    readonly property var formats: Qt.locale(translator.language)
+    // The language's own way with numbers and dates, as Omarchy has it, read
+    // again on a switch.
+    readonly property var formats: { void translator.language; return Qt.locale() }
     readonly property var sections: build(translator.language)
 
     // Which section each key of volume.h belongs in, in the order it is

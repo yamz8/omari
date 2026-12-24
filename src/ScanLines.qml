@@ -30,7 +30,9 @@ ColumnLayout {
     }
 
     function number(value, decimals) {
-        return Number(value).toLocaleString(Qt.locale(translator.language), 'f', decimals)
+        // Read so that whatever shows the number follows a switch of language.
+        void translator.language
+        return Number(value).toLocaleString(Qt.locale(), 'f', decimals)
     }
 
     Label {
@@ -70,7 +72,10 @@ ColumnLayout {
         visible: !lines.whollySized
         text: lines.sized ? qsTr("The file gives only part of the voxel size: lengths across the rest are in pixels (px)")
                           : qsTr("The file doesn't give the voxel size: lengths are in pixels (px)")
-        color: theme.colors.red || theme.accent
+        // The stage is black whatever the theme, so a light theme's dark red
+        // is lifted until it reads there.
+        readonly property color red: theme.colors.red || theme.accent
+        color: Qt.hsla(Math.max(0, red.hslHue), red.hslSaturation, Math.max(0.7, red.hslLightness), 1)
         horizontalAlignment: lines.alignment
         wrapMode: Text.Wrap
     }

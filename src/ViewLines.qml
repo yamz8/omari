@@ -34,7 +34,9 @@ ColumnLayout {
     spacing: 2
 
     function number(value, decimals) {
-        return Number(value).toLocaleString(Qt.locale(translator.language), 'f', decimals)
+        // Read so that whatever shows the number follows a switch of language.
+        void translator.language
+        return Number(value).toLocaleString(Qt.locale(), 'f', decimals)
     }
     // A voxel's value, with decimals only when it has them.
     function value(v) {
