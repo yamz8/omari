@@ -31,7 +31,7 @@ Press `O` (or `Space`) for the open dialog, or drop a file or folder on the wind
 
 ![An axial slice of a T1 head scan](demo/02-axial.png)
 
-The corner says what is open: the series name, its size in voxels, and the size of a voxel. The letters at the edges say which side of the patient is where: **R**ight and **L**eft, **A**nterior and **P**osterior, **S**uperior and **I**nferior. The patient's right is on the left of the screen, as in radiology.
+The corner says what is open, with its brightness and contrast under the name; the bar below has the planes, a slider through the slices, and which slice is showing. The scan's size and the size of a voxel are in its details ([step 12](#12-scan-details)). The letters at the edges say which side of the patient is where: **R**ight and **L**eft, **A**nterior and **P**osterior, **S**uperior and **I**nferior. The patient's right is on the left of the screen, as in radiology.
 
 ## 2. Move through it
 
@@ -57,7 +57,7 @@ The slider at the bottom shows where you are, and can be dragged.
 
 ![The same slice with more brightness and contrast](demo/05-window.png)
 
-The other corner shows the numbers radiologists use for this: the **window** (how wide a range of values is spread from black to white) and the **level** (the middle of that range).
+The corner shows the numbers radiologists use for this, under the scan's name: the **window** (how wide a range of values is spread from black to white) and the **level** (the middle of that range).
 
 ## 5. Zoom in, and read a voxel
 
@@ -65,7 +65,7 @@ The other corner shows the numbers radiologists use for this: the **window** (ho
 
 ![Zoomed in on the middle of the brain](demo/06-zoom.png)
 
-Wherever the pointer is, the corner shows the voxel under it (its place along x, y and z) and its value.
+While the slice is zoomed, the corner says by how much. Wherever the pointer is, the foot of the picture shows the voxel under it (its place along x, y and z) and its value.
 
 ## 6. Measure
 
@@ -101,32 +101,32 @@ A functional run or a diffusion set is many volumes of the same place. Omari kee
 
 ## 10. All three planes at once
 
-`V` shows the axial, coronal and sagittal planes together, with what is open in the fourth corner. They are linked through one point: click or drag in any of them, and the other two cut through the place you picked, where a crosshair marks it. Here a drag on the axial plane and one on the coronal put the point in the middle of a meningioma, and all three planes show it.
+`V` shows the axial, coronal and sagittal planes together: the one you are working on large, and the other two small beside it. They are linked through one point: click or drag in any of them, and the other two cut through the place you picked, where a crosshair marks it. Here a drag on the axial plane and one on the coronal put the point in the middle of a meningioma, and all three planes show it.
 
 ![The three planes of a head scan, the crosshair through a tumor in each](demo/11-planes.png)
 
-The plane under the pointer is the one the keys act on, outlined in the accent. `X` hides the crosshair and shows it again, `Shift` and a drag change brightness and contrast here, and `V` goes back to one plane.
+The large plane is the one the keys act on. `1`, `2`, `3` and `Tab`, the plane buttons in the bar, or a click on a small plane's name make another one large; pointing in a small plane only moves the point. `X` hides the crosshair and shows it again, `Shift` and a drag change brightness and contrast here, and `V` goes back to one plane.
 
 ## 11. Measure regions and angles
 
 `G` measures the values inside an ellipse: drag across it, holding `Shift` for a circle. Its label gives the mean and the standard deviation of the voxels inside, its area and how many voxels it holds, and the corner adds their range. Here one region lies inside the tumor and the other in the white matter across the midline from it, on the same slice:
 
-![Two regions on an axial slice: in the tumor, mean 197 and SD 12.2 over 13.6 cm²; in the white matter, mean 281 and SD 8.33 over 1.4 cm²](demo/12-regions.png)
+![Two regions on an axial slice: in the tumor, mean 197 and SD 12.3 over 13.8 cm²; in the white matter, mean 281 and SD 8.29 over 1.4 cm²](demo/12-regions.png)
 
-The tumor reads a mean of 197 (SD 12.2, over 1,365 voxels), darker than the white matter's 281 (SD 8.33, over 147 voxels), and about as even. These are the scanner's own units, which only compare within one scan.
+The tumor reads a mean of 197 (SD 12.3, over 1,376 voxels), darker than the white matter's 281 (SD 8.29, over 146 voxels), and about as even. These are the scanner's own units, which only compare within one scan.
 
-Measurements are kept together, on whichever planes they were drawn: here a ruler across the tumor in the coronal plane reads 51.7 mm, and an angle over it in the sagittal plane (`A`: drag one arm to the vertex, then click where the other ends) reads 55.9°. In the three planes each shows on its own plane, and the fourth cell lists what is on the slices showing and gives the selected one in full. The crosshair is hidden here with `X`, so that it doesn't run along the ruler.
+Measurements are kept together, on whichever planes they were drawn: here a ruler across the tumor in the coronal plane reads 52.1 mm, and an angle over it in the sagittal plane (`A`: drag one arm to the vertex, then click where the other ends) reads 56.3°. In the three planes each shows on its own plane, and the corner adds what the label of the selected one leaves out. The crosshair is hidden here with `X`, so that it doesn't run along the ruler.
 
-![The three planes zoomed in on the tumor: the two regions on the axial plane, the ruler on the coronal and the angle on the sagittal](demo/13-together.png)
+![The three planes through the tumor: the two regions on the axial plane, the ruler on the coronal and the angle on the sagittal](demo/13-together.png)
 
 With a tool on, a click on a measurement's label or handle selects it, and its handles can be dragged. `Del` removes the selected one and `Shift+Del` all of them, `Ctrl+Z` takes back any change and `Ctrl+Shift+Z` makes it again. `Ctrl+S` saves them in a file beside the scan, so that they are there again when it next opens, and `Ctrl+C` copies them as a table, ready to paste into a spreadsheet:
 
 | Kind | Plane | Slice | Volume | Length (mm) | Angle (°) | Mean | SD | Min | Max | Area (mm²) | Voxels |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| region | axial | 198 | 1 | | | 197.3545788 | 12.22475206 | 149 | 232 | 1362.97 | 1365 |
-| region | axial | 198 | 1 | | | 280.8707483 | 8.334013578 | 262 | 310 | 144.33 | 147 |
-| ruler | coronal | 168 | | 51.72 | | | | | | | |
-| angle | sagittal | 61 | | | 55.93 | | | | | | |
+| region | axial | 198 | 1 | | | 197.3895349 | 12.30530438 | 149 | 232 | 1378.44 | 1376 |
+| region | axial | 198 | 1 | | | 280.8767123 | 8.287831055 | 262 | 310 | 142.37 | 146 |
+| ruler | coronal | 169 | | 52.13 | | | | | | | |
+| angle | sagittal | 61 | | | 56.35 | | | | | | |
 
 ## 12. Scan details
 
@@ -140,7 +140,7 @@ With a tool on, a click on a measurement's label or handle selects it, and its h
 
 ![The T1 and the functional run side by side on the same axial slice through the ventricles, a ring in the second marking where the pointer is in the first](demo/15-side-by-side.png)
 
-Side by side, the two panes zoom and move together, a ring marks in each where the pointer is in the other, and the corner gives both scans' values under it. `D` goes on to the second over the first, then to either alone. In the three planes the pair shows overlaid:
+Side by side, the two panes zoom and move together, a ring marks in each where the pointer is in the other, and the foot of the picture gives both scans' values under it. `D` goes on to the second over the first, then to either alone. In the three planes the pair shows overlaid:
 
 ![The functional run over the T1 in color, in all three planes](demo/16-overlay.png)
 
@@ -150,7 +150,7 @@ Scans that don't say where they lie are lined up by their centers, and the corne
 
 ## 14. The shortcuts
 
-`?` shows every key, grouped by what it acts on. So does a click on **Shortcuts**, at the end of the bar.
+`?` shows every key, grouped by what it acts on. So does a click on **Shortcuts**, at the end of the bar. Type to search them: only the rows that match stay, the arrows move through them, and `Return` does what the chosen row says.
 
 ![The shortcuts overlay, in six groups](demo/17-shortcuts.png)
 

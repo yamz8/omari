@@ -14,7 +14,7 @@ Omari is for looking at scans, not for diagnosis.
 
 ## What it does
 
-- **One plane, or all three.** `1`, `2` and `3` show the axial, coronal and sagittal planes, and `V` shows all three at once. In the three, a click or a drag moves a crosshair, and the other two planes cut through the point you picked. `X` hides the crosshair.
+- **One plane, or all three.** `1`, `2` and `3` show the axial, coronal and sagittal planes, and `V` shows all three at once, the one you are working on large and the other two beside it. In the three, a click or a drag moves a crosshair, and the other two planes cut through the point you picked. `X` hides the crosshair.
 - **Measurements that stay.** `M` draws a ruler in millimeters, `A` an angle, and `G` an ellipse that gives the mean, standard deviation, range, area and voxel count of what is inside it. Draw as many as you like, on any plane: each stays on its slice, and you can select it, drag its handles, or remove it, and `Ctrl+Z` takes back any change. `Ctrl+S` saves them beside the scan, and they are there again the next time it opens; the window says when some aren't saved, and asks before closing or opening another scan would lose them. `Ctrl+C` copies them all as a table for a spreadsheet.
 - **Two scans compared.** `Shift+O` opens a second scan (a T2 or FLAIR beside a T1, after contrast beside before), and `Shift+S` takes another series of the same study. `D` shows them side by side, the second over the first, or either alone. The overlay is in color or gray, stronger or fainter, and each scan has its own brightness and contrast. The pointer reads both scans' values at once, and a region gives both scans' numbers. `F` fits the second to the first when the patient moved between them.
 - **Scan details.** `I` shows what the file says about the patient, the study, the acquisition (sequence, TR, TE, flip angle, field strength and so on), the grid and the scanner.
@@ -38,7 +38,7 @@ Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't r
 
 ## Shortcuts
 
-`?` shows them all in the window, grouped as here.
+`?` shows them all in the window, grouped as here; type there to search them, and `Return` does what the chosen row says.
 
 **Scan**
 
