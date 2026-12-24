@@ -7504,6 +7504,157 @@ private slots:
                 offered = QString::fromUtf8(line.mid(9)).split(';', Qt::SkipEmptyParts);
         QCOMPARE(offered, types);
     }
+
+    void aBrightSpeckIsNotThePatient() {
+        // Something bright in a patient too dim to tell from the air beside
+        // it: a third of the grid or more is believed, less is not, and the
+        // whole grid is shown rather than a part that cuts the patient off.
+        auto whole = [](const Volume &v) {
+            return v.content[0][0] == 0 && v.content[0][1] == v.nx - 1 && v.content[1][0] == 0 && v.content[1][1] == v.ny - 1
+                   && v.content[2][0] == 0 && v.content[2][1] == v.nz - 1;
+        };
+        QVERIFY(whole(airAround(48, 48, 24, {20, 27}, {12, 35}, {6, 17})));
+        QVERIFY(whole(airAround(48, 48, 24, {12, 35}, {12, 35}, {10, 12})));
+        QVERIFY(!whole(airAround(48, 48, 24, {16, 31}, {12, 35}, {6, 17})));
+    }
+
+    void aZoomedSliceKeepsItsPlaceInAnotherRoom() {
+        // The three planes change a pane's size when another is made the
+        // large one: what the user zoomed in on stays in the middle.
+        SliceItem view;
+        view.setSize({600, 600});
+        QImage image(100, 100, QImage::Format_Grayscale8);
+        image.fill(200);
+        view.setImage(image);
+        view.zoomBy(4, 300, 300);
+        view.panBy(240, -150);
+        QVERIFY(!view.fitted());
+        const QPointF middle = view.toImage(300, 300);
+        QSignalSpy moved(&view, &SliceItem::offsetChanged);
+        view.setSize({200, 300});
+        QCOMPARE(view.property("zoom").toDouble(), 4.0);
+        QVERIFY((view.toImage(100, 150) - middle).manhattanLength() < 0.01);
+        QCOMPARE(moved.count(), 1);
+        view.setSize({600, 600});
+        QVERIFY((view.toImage(300, 300) - middle).manhattanLength() < 0.01);
+        // With room around a fitted slice, the same.
+        view.setMargin(30);
+        const QPointF withRoom = view.toImage(300, 300);
+        view.setSize({330, 260});
+        QVERIFY((view.toImage(165, 130) - withRoom).manhattanLength() < 0.01);
+    }
+
+    void aSliceShowingAnothersViewIsNotFitted() {
+        // Side by side, the pane that follows one the user zoomed is given
+        // its view. Given the view it has already, it still isn't fitted, or
+        // the two would part at the next change of size.
+        SliceItem view;
+        view.setSize({400, 400});
+        QImage image(100, 100, QImage::Format_Grayscale8);
+        image.fill(200);
+        view.setImage(image);
+        view.setContent(QRectF(0.1, 0.2, 0.5, 0.5));
+        QVERIFY(view.fitted());
+        const double zoom = view.property("zoom").toDouble();
+        const QPointF offset = view.property("offset").toPointF();
+        view.setView(zoom, offset);
+        QVERIFY(!view.fitted());
+        QCOMPARE(view.property("zoom").toDouble(), zoom);
+        QCOMPARE(view.property("offset").toPointF(), offset);
+    }
+
+    void labelsGrowWithTheText() {
+        SliceItem view;
+        view.setSize({600, 600});
+        QImage image(600, 600, QImage::Format_Grayscale8);
+        image.fill(0);
+        view.setImage(image);
+        const QVariantList points{QPointF(150, 200), QPointF(300, 200)};
+        view.setProperty("annotations", QVariantList{QVariantMap{{"kind", "ruler"}, {"points", points}, {"handles", points},
+                                                                 {"label", QStringList{"40.0 mm"}}, {"brief", "40.0 mm"}}});
+        QCOMPARE(view.labelPlates().size(), 1);
+        const QRectF plate = view.labelPlates().first().toRectF();
+        QVERIFY(plate.isValid());
+        view.setProperty("labelScale", 1.5);
+        const QRectF larger = view.labelPlates().first().toRectF();
+        QVERIFY2(larger.height() > plate.height() * 1.2 && larger.width() > plate.width() * 1.2,
+                 qPrintable(QString("%1x%2 after %3x%4").arg(larger.width()).arg(larger.height()).arg(plate.width()).arg(plate.height())));
+        view.setProperty("labelScale", 1.0);
+        QCOMPARE(view.labelPlates().first().toRectF(), plate);
+
+        // The window gives it the desktop's size.
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        QQuickItem *pane = shown.find("view");
+        QVERIFY(pane);
+        QCOMPARE(pane->property("labelScale").toDouble(), shown.theme.textSize() / 12.0);
+    }
+
+    void theShortcutsRemoveEveryMeasurement() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto *help = shown.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        auto type = [&](const QString &text) {
+            for (const QChar c : text)
+                QTest::keyClick(shown.window, c.toLatin1());
+        };
+        auto open = [&] {
+            QTest::keyClick(shown.window, '?');
+            return QTest::qWaitFor([&] { return help->property("opened").toBool(); }, 2000);
+        };
+        auto closed = [&] { return QTest::qWaitFor([&] { return !help->property("visible").toBool(); }, 2000); };
+        auto *all = shown.backend.measurements();
+        all->add("ruler", 0, 0, {QPointF(0, 0), QPointF(3, 0)});
+        all->add("ruler", 0, 0, {QPointF(0, 2), QPointF(3, 2)});
+        // With one selected, the row removes that one.
+        all->select(0);
+        QVERIFY(open());
+        type("remove");
+        QCOMPARE(help->property("found").toList().size(), 1);
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QVERIFY(closed());
+        QTRY_COMPARE(all->count(), 1);
+        // With none selected it removes them all, as Shift+Del does.
+        all->add("ruler", 0, 0, {QPointF(0, 2), QPointF(3, 2)});
+        all->select(-1);
+        QCOMPARE(all->selected(), -1);
+        QCOMPARE(all->count(), 2);
+        QVERIFY(open());
+        type("remove");
+        QCOMPARE(help->property("found").toList().size(), 1);
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QVERIFY(closed());
+        QTRY_COMPARE(all->count(), 0);
+        // With none to remove there is nothing to do.
+        QVERIFY(open());
+        type("remove");
+        QVERIFY(help->property("found").toList().isEmpty());
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+    }
+
+    void searchingOnFromFarDownTheListIsQuiet() {
+        // The rows ask which of the found is chosen while the list of them
+        // shrinks under the place the arrows had reached.
+        QTest::failOnWarning(QRegularExpression("TypeError"));
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto *help = shown.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        QTest::keyClick(shown.window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        QTest::keyClick(shown.window, 's');
+        const int found = int(help->property("found").toList().size());
+        QVERIFY(found > 6);
+        for (int i = 0; i < found - 1; ++i)
+            QTest::keyClick(shown.window, Qt::Key_Down);
+        QCOMPARE(help->property("current").toInt(), found - 1);
+        for (const char c : {'a', 'v', 'e'})
+            QTest::keyClick(shown.window, c);
+        QVERIFY(help->property("found").toList().size() < found);
+        QCOMPARE(help->property("current").toInt(), 0);
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+    }
 };
 
 QTEST_MAIN(OmariTests)
