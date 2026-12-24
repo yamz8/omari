@@ -3,6 +3,7 @@
 #include <QImage>
 #include <QObject>
 #include <QPointF>
+#include <QRectF>
 #include <QSize>
 
 #include <array>
@@ -26,6 +27,9 @@ class PlaneView : public QObject {
     Q_PROPERTY(QImage secondImage READ secondImage NOTIFY secondImageChanged)
     // Width over height of the slice as it lies in the patient.
     Q_PROPERTY(double aspect READ aspect NOTIFY scanChanged)
+    // The part of the slice that holds the patient, as fractions of its
+    // width and height; all of it where that can't be told.
+    Q_PROPERTY(QRectF content READ content NOTIFY scanChanged)
     Q_PROPERTY(int sliceCount READ sliceCount NOTIFY scanChanged)
     Q_PROPERTY(int slice READ slice NOTIFY pointChanged)
     // The shared point in the slice's pixels, at the middle of its voxel.
@@ -44,6 +48,7 @@ public:
     QImage image() const { return m_image; }
     QImage secondImage() const { return m_secondImage; }
     double aspect() const;
+    QRectF content() const;
     int sliceCount() const;
     int slice() const;
     QPointF crosshair() const;

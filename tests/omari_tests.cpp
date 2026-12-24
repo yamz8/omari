@@ -476,6 +476,22 @@ Volume grid(int nx, int ny, int nz, double sx, double sy, double sz, int nt = 1)
     return v;
 }
 
+// Air, with a block of something in it: each axis' first and last voxel of
+// the block.
+Volume airAround(int nx, int ny, int nz, std::array<int, 2> x, std::array<int, 2> y, std::array<int, 2> z) {
+    Volume v;
+    v.nx = nx, v.ny = ny, v.nz = nz, v.nt = 1;
+    v.sx = v.sy = v.sz = 1;
+    v.oriented = true;
+    v.voxels.fill(0, qsizetype(nx) * ny * nz);
+    for (int k = z[0]; k <= z[1]; ++k)
+        for (int j = y[0]; j <= y[1]; ++j)
+            for (int i = x[0]; i <= x[1]; ++i)
+                v.voxels[(qsizetype(k) * ny + j) * nx + i] = 100;
+    scan::measureRange(v);
+    return v;
+}
+
 // The volume as a NIfTI-1 file of 32-bit floats that says nothing of how it
 // lies, so that it opens with its axes and values as they are.
 QByteArray niftiOf(const Volume &v) {
@@ -2429,7 +2445,10 @@ private slots:
         QVERIFY(position && position->isVisible());
         QCOMPARE(plain(position->property("text").toString()), QString("Slice 2 of 2"));
         QCOMPARE(plain(item(window->contentItem(), "name")->property("text").toString()), QString("T1 phantom"));
-        QCOMPARE(plain(item(window->contentItem(), "size")->property("text").toString()), QString("4 × 3 × 2 voxels"));
+        // The corner says how the scan shows; what its grid is, the details do.
+        QVERIFY(!item(window->contentItem(), "size"));
+        QCOMPARE(plain(item(window->contentItem(), "window")->property("text").toString()),
+                 QString("Window %1 · Level %2").arg(std::lround(backend.windowWidth())).arg(std::lround(backend.windowLevel())));
         QCOMPARE(window->title(), QString("scan.nii — Omari"));
 
         QTest::keyClick(window, Qt::Key_Down);
@@ -2504,8 +2523,14 @@ private slots:
         QVERIFY(drawn().isEmpty());
         QTest::keyClick(window, Qt::Key_R);
 
+        // The tool is named for as long as it is chosen, and how to use it
+        // is said beside it for a while.
         QTest::keyClick(window, Qt::Key_M);
         QVERIFY(item(window->contentItem(), "measuring")->isVisible());
+        QCOMPARE(plain(item(window->contentItem(), "measuring")->property("text").toString()), QString("Ruler"));
+        QVERIFY(item(window->contentItem(), "hint")->isVisible());
+        QCOMPARE(plain(item(window->contentItem(), "hint")->property("text").toString()),
+                 QString("Ruler: drag from one end to the other"));
         QTest::mousePress(window, Qt::LeftButton, {}, place(0.5, 0.5));
         QTest::mouseMove(window, place(2, 1));
         QTest::mouseMove(window, place(3.5, 2.5));
@@ -2549,7 +2574,9 @@ private slots:
         emit picker.openSelected(QUrl::fromLocalFile(dir.path() + "/study"));
         QTRY_COMPARE(backend.fileName(), QString("study"));
         QVERIFY(seriesLine->isVisible());
-        QCOMPARE(plain(seriesLine->property("text").toString()), QString("Series 1 of 2 · S to choose"));
+        QCOMPARE(plain(seriesLine->property("text").toString()), QString("Series 1 of 2"));
+        // How to get to the other is said once, for a while.
+        QCOMPARE(plain(window->property("hint").toString()), QString("Series 1 of 2 · S to choose"));
         auto *seriesList = window->findChild<QObject *>("seriesList");
         QVERIFY(seriesList);
         QTest::keyClick(window, Qt::Key_S);
@@ -2755,12 +2782,23 @@ private slots:
             QVERIFY(panes[plane] && views[plane] && views[plane]->isVisible());
             QVERIFY(views[plane]->property("crosshairVisible").toBool());
         }
-        QVERIFY(item(root, "panel.name")->isVisible());
-        QCOMPARE(plain(item(root, "panel.size")->property("text").toString()), QString("4 × 3 × 2 voxels"));
+        // The words are over the large pane, as over a single one, and no
+        // panel takes a pane's place.
+        QVERIFY(item(root, "name")->isVisible());
+        QVERIFY(!item(root, "panel") && !item(root, "panel.name"));
         QCOMPARE(plain(item(root, "pane2.label")->property("text").toString()), QString("Slice 3 of 4"));
-        // Axial top left, sagittal top right, coronal below.
-        QVERIFY(panes[2]->x() > panes[0]->x() && panes[2]->y() == panes[0]->y());
-        QVERIFY(panes[1]->y() > panes[0]->y() && panes[1]->x() == panes[0]->x());
+        // What a click does here is said the first time, for a while.
+        QCOMPARE(plain(window->property("hint").toString()),
+                 QString("Click to move the crosshair, Shift and drag for brightness and contrast"));
+        // The active plane large on the left, without a caption, which the
+        // bar below is; sagittal and coronal small beside it, captioned.
+        QVERIFY(panes[0]->property("large").toBool() && !panes[1]->property("large").toBool());
+        QCOMPARE(panes[0]->position(), QPointF(0, 0));
+        QVERIFY(panes[0]->width() > 1.8 * panes[2]->width() && panes[0]->height() > 1.8 * panes[2]->height());
+        QVERIFY(panes[2]->x() >= panes[0]->x() + panes[0]->width() && panes[2]->y() == 0);
+        QVERIFY(panes[1]->x() == panes[2]->x() && panes[1]->y() >= panes[2]->y() + panes[2]->height());
+        QVERIFY(!item(root, "pane0.caption")->isVisible());
+        QVERIFY(item(root, "pane1.caption")->isVisible() && item(root, "pane2.caption")->isVisible());
         QTest::keyClick(window, Qt::Key_V);
         QCOMPARE(backend.layout(), 0);
         QVERIFY(single->isVisible());
@@ -2776,21 +2814,23 @@ private slots:
             return QList<int>({backend.planeView(0)->slice(), backend.planeView(1)->slice(), backend.planeView(2)->slice()});
         };
 
-        // A click in one pane makes it the active one and moves the other
-        // two to the place, and their crosshairs follow.
+        // A click in one pane moves the other two to the place, and their
+        // crosshairs follow.
         QCOMPARE(slices(), QList<int>({1, 1, 2}));
         QTest::mouseMove(window, place(0, 3.5, 2.5));
         QTest::mouseClick(window, Qt::LeftButton, {}, place(0, 3.5, 2.5));
         QCOMPARE(slices(), QList<int>({1, 2, 3}));
         QCOMPARE(backend.plane(), 0);
-        QVERIFY(panes[0]->property("active").toBool());
         QCOMPARE(views[1]->property("crosshair").toPointF(), QPointF(3.5, 0.5));
         QCOMPARE(views[2]->property("crosshair").toPointF(), QPointF(2.5, 0.5));
-        QCOMPARE(plain(item(root, "panel.probe")->property("text").toString()), QString("Voxel 4, 3, 2 · Value 12"));
-        // A drag keeps pointing, in the pane it started in.
+        QCOMPARE(plain(item(root, "probe")->property("text").toString()), QString("Voxel 4, 3, 2 · Value 12"));
+        // A drag keeps pointing, in the pane it started in. Pointing in a
+        // small pane leaves the large one large: nothing jumps under the hand.
         QTest::mouseMove(window, place(2, 0.5, 1.5));
+        QCOMPARE(backend.plane(), 0);
         QTest::mousePress(window, Qt::LeftButton, {}, place(2, 0.5, 1.5));
-        QCOMPARE(backend.plane(), 2);
+        QCOMPARE(backend.plane(), 0);
+        QVERIFY(panes[0]->property("large").toBool());
         QCOMPARE(slices(), QList<int>({0, 0, 3}));
         QTest::mouseMove(window, place(2, 1.5, 0.5));
         QTest::mouseRelease(window, Qt::LeftButton, {}, place(2, 1.5, 0.5));
@@ -2803,26 +2843,30 @@ private slots:
             QGuiApplication::sendEvent(window, &event);
         };
         QTest::mouseMove(window, place(1, 2, 1));
-        QCOMPARE(backend.plane(), 1);
         wheel(place(1, 2, 1), -120);
+        QCOMPARE(backend.plane(), 0);
         QCOMPARE(slices(), QList<int>({1, 0, 3}));
         QCOMPARE(plain(item(root, "pane1.label")->property("text").toString()), QString("Slice 1 of 3"));
 
-        // 1, 2 and 3 choose the active pane, which the keys act on.
+        // 1, 2 and 3 choose the large pane, which the keys act on, and no
+        // pane is outlined: the large one is the active one.
         QTest::keyClick(window, Qt::Key_3);
-        QVERIFY(panes[2]->property("active").toBool());
-        QVERIFY(!panes[1]->property("active").toBool());
-        QVERIFY(item(root, "pane2.outline")->isVisible());
-        QVERIFY(!item(root, "pane1.outline")->isVisible());
+        QVERIFY(panes[2]->property("large").toBool());
+        QVERIFY(!panes[0]->property("large").toBool() && !panes[1]->property("large").toBool());
+        QCOMPARE(panes[2]->position(), QPointF(0, 0));
+        QVERIFY(panes[2]->width() > 1.8 * panes[1]->width());
+        QVERIFY(!item(root, "pane2.outline") && !item(root, "pane1.outline"));
         QTest::keyClick(window, Qt::Key_Down);
         QCOMPARE(slices(), QList<int>({1, 0, 2}));
         QTest::keyClick(window, Qt::Key_1);
-        QVERIFY(panes[0]->property("active").toBool());
+        QVERIFY(panes[0]->property("large").toBool());
         QTest::keyClick(window, Qt::Key_Plus);
         QCOMPARE(views[0]->property("zoom").toDouble(), 1.25);
         QCOMPARE(views[2]->property("zoom").toDouble(), 1.0);
-        QCOMPARE(plain(item(root, "panel.zoom")->property("text").toString()), QString("Zoom 125%"));
+        QCOMPARE(plain(item(root, "zoom")->property("text").toString()), QString("Zoom 125%"));
+        QVERIFY(item(root, "zoom")->isVisible());
         QTest::keyClick(window, Qt::Key_0);
+        QVERIFY(!item(root, "zoom")->isVisible());
 
         // Shift and a drag change brightness and contrast, and point nowhere.
         const double width = backend.windowWidth();
@@ -2845,7 +2889,7 @@ private slots:
         // points nowhere; the ruler shows on that plane only.
         auto drawn = [&](int plane) { return int(views[plane]->property("annotations").toList().size()); };
         QTest::keyClick(window, Qt::Key_M);
-        QVERIFY(item(root, "panel.measuring")->isVisible());
+        QVERIFY(item(root, "measuring")->isVisible());
         QTest::mouseMove(window, place(1, 0.5, 0.5));
         QTest::mousePress(window, Qt::LeftButton, {}, place(1, 0.5, 0.5));
         QTest::mouseMove(window, place(1, 2, 1));
@@ -3111,7 +3155,9 @@ private slots:
         // a pixel round pixel (2, 1) holds it and its four neighbours.
         QTest::keyClick(window, Qt::Key_G);
         QCOMPARE(window->property("tool").toString(), QString("region"));
-        QCOMPARE(text("measuring"), QString("Region: drag across the ellipse, Shift for a circle"));
+        // The corner names the tool, and says how to use it for a while.
+        QCOMPARE(text("measuring"), QString("Region"));
+        QCOMPARE(text("hint"), QString("Region: drag across the ellipse, Shift for a circle"));
         drag(place(1.4, 0.4), place(3.6, 2.6));
         QCOMPARE(m.count(), 1);
         QCOMPARE(m.current()["count"].toInt(), 5);
@@ -3129,7 +3175,8 @@ private slots:
         // M draws a ruler, and the drag leaves the brightness alone.
         const double width = backend.windowWidth();
         QTest::keyClick(window, Qt::Key_M);
-        QCOMPARE(text("measuring"), QString("Ruler: drag from one end to the other"));
+        QCOMPARE(text("measuring"), QString("Ruler"));
+        QCOMPARE(text("hint"), QString("Ruler: drag from one end to the other"));
         drag(place(0.5, 0.5), place(3.5, 2.5));
         QCOMPARE(m.count(), 2);
         QVERIFY2(near(m.current()["length"].toDouble(), 5), qPrintable(text("selection0")));
@@ -3139,11 +3186,17 @@ private slots:
         // pointer until a click places it. Three pixels across are 3 mm,
         // three down 6 mm: a right angle in the patient.
         QTest::keyClick(window, Qt::Key_A);
-        QCOMPARE(text("measuring"), QString("Angle: drag the first arm to the vertex, then click"));
+        QCOMPARE(text("measuring"), QString("Angle"));
+        QCOMPARE(text("hint"), QString("Angle: drag the first arm to the vertex, then click"));
         drag(place(6.5, 1.5), place(3.5, 1.5));
         QCOMPARE(m.count(), 3);
         QCOMPARE(m.unfinished(), 2);
-        QCOMPARE(text("measuring"), QString("Angle: click to place the second arm, Esc to drop it"));
+        // Half drawn, it says what finishes it for as long as it waits,
+        // whatever hint has run out meanwhile.
+        QCOMPARE(text("measuring"), QString("Angle"));
+        QCOMPARE(text("hint"), QString("Angle: click to place the second arm, Esc to drop it"));
+        QMetaObject::invokeMethod(window, "suggest", Q_ARG(QVariant, QString()));
+        QCOMPARE(text("hint"), QString("Angle: click to place the second arm, Esc to drop it"));
         QTest::mouseMove(window, place(3.5, 3.5));
         QTest::mouseMove(window, place(3.5, 4.5));
         QVERIFY(near(m.current()["degrees"].toDouble(), 90));
@@ -3168,6 +3221,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QCOMPARE(window->property("tool").toString(), QString());
         QCOMPARE(text("measuring"), QString());
+        QCOMPARE(text("hint"), QString());
         QCOMPARE(drawn().size(), 3);
         // Without a tool, a drag over a measurement changes the brightness.
         drag(place(0.5, 0.5), place(1.5, 0.5));
@@ -3321,7 +3375,8 @@ private slots:
         // With a tool, a drag in a pane draws in it rather than pointing.
         // A region on the sagittal slice, whose pixels are 2 by 3 mm.
         QTest::keyClick(window, Qt::Key_G);
-        QCOMPARE(text("panel.measuring"), QString("Region: drag across the ellipse, Shift for a circle"));
+        QCOMPARE(text("measuring"), QString("Region"));
+        QCOMPARE(text("hint"), QString("Region: drag across the ellipse, Shift for a circle"));
         drag(place(2, 0.4, 0.4), place(2, 2.6, 2.6));
         QCOMPARE(slices(), QList<int>({2, 3, 4}));
         QCOMPARE(m.count(), 1);
@@ -3344,8 +3399,10 @@ private slots:
         QVERIFY(std::abs(m.current()["length"].toDouble() - 5) < 0.2);
         QCOMPARE(slices(), QList<int>({2, 3, 4}));
         QCOMPARE(drawn(), QList<int>({1, 1, 1}));
-        QVERIFY2(text("panel.measured").startsWith("Measured here: Mean 214 · "), qPrintable(text("panel.measured")));
-        QVERIFY(text("panel.selection0").startsWith("Ruler "));
+        // What shows is labelled where it is, and the label in the large
+        // pane says all there is to say of a ruler.
+        QCOMPARE(text("measured"), QString());
+        QCOMPARE(text("selection0"), QString());
 
         // Its end is dragged by its handle, in its pane.
         drag(place(0, 3.5, 2.5), place(0, 3.5, 0.5));
@@ -3359,7 +3416,7 @@ private slots:
         QTest::mouseClick(window, Qt::LeftButton, {}, place(0, 0.5, 0.5));
         QCOMPARE(slices(), QList<int>({2, 0, 0}));
         QCOMPARE(drawn(), QList<int>({1, 0, 0}));
-        QVERIFY2(text("panel.measured").endsWith(" · 2 on other slices"), qPrintable(text("panel.measured")));
+        QCOMPARE(text("measured"), QString("2 on other slices"));
         QTest::mouseClick(window, Qt::LeftButton, {}, place(0, 4.5, 3.5));
         QCOMPARE(slices(), QList<int>({2, 3, 4}));
         QCOMPARE(drawn(), QList<int>({1, 1, 1}));
@@ -3368,6 +3425,9 @@ private slots:
         QTest::keyClick(window, Qt::Key_Delete);
         QCOMPARE(drawn(), QList<int>({0, 1, 1}));
         QCOMPARE(m.current()["kind"].toString(), QString("angle"));
+        // The selected one is now in a small pane, whose label may be brief,
+        // so the corner says it in full.
+        QVERIFY2(text("selection0").startsWith("Angle "), qPrintable(text("selection0")));
         QTest::keyClick(window, Qt::Key_Delete, Qt::ShiftModifier);
         QCOMPARE(drawn(), QList<int>({0, 0, 0}));
 
@@ -4058,12 +4118,23 @@ private slots:
         QTRY_VERIFY(secondPane->isVisible());
         QCOMPARE(second->size(), first->size());
         QVERIFY(second->mapToScene({0, 0}).x() > first->mapToScene({first->width(), 0}).x());
-        QCOMPARE(text("second.label"), QString("Slice 2 of 2"));
-        QCOMPARE(text("secondName"), QString("Compared with FLAIR · Shift+D to close"));
-        QCOMPARE(text("compare"), QString("Side by side · D to change"));
-        QVERIFY(text("window").startsWith("First scan: window "));
-        QVERIFY(item(root, "secondWindow")->isVisible());
+        // Each pane says its own scan's name and window in its own corner:
+        // the first's plate, and the second pane's caption. Two panes side
+        // by side say so themselves, and the keys are said for a while.
+        const auto windowOf = [](double width, double level) {
+            return QString("Window %1 · Level %2").arg(std::lround(width)).arg(std::lround(level));
+        };
+        QCOMPARE(text("window"), windowOf(backend.windowWidth(), backend.windowLevel()));
+        QVERIFY(item(root, "second.caption")->isVisible());
+        QCOMPARE(text("second.label"), windowOf(backend.secondWindowWidth(), backend.secondWindowLevel()));
+        QVERIFY(!item(root, "secondName")->isVisible());
+        QVERIFY(!item(root, "compare")->isVisible());
+        QVERIFY(!item(root, "secondWindow")->isVisible());
         QVERIFY(!item(root, "linedUp")->isVisible());
+        QVERIFY(!item(root, "fit")->isVisible());
+        QCOMPARE(plain(window->property("hint").toString()), QString("D to change · F to fit by the pictures · Shift+D to close"));
+        QVERIFY(item(root, "hint")->isVisible());
+        QCOMPARE(text("hint").replace('\n', " · "), plain(window->property("hint").toString()));
 
         // Zoom and pan are shared, from the keys and from either pane.
         auto offset = [](QQuickItem *view) { return view->property("offset").toPointF(); };
@@ -4099,7 +4170,7 @@ private slots:
         QVERIFY(!firstMarker->isVisible());
         const QPointF ring = marker->mapToScene({marker->width() / 2, marker->height() / 2});
         QVERIFY((ring - QPointF(place(second, 3.5, 2.5))).manhattanLength() <= 2);
-        QCOMPARE(text("probe"), QString("Voxel 4, 3, 2 · Value 23, second scan 22"));
+        QCOMPARE(text("probe").replace('\n', " · "), QString("Voxel 4, 3, 2 · Value 23, second scan 22"));
 
         // Brightness and contrast follow the pointer's pane; with Alt they
         // are always the second's.
@@ -4126,7 +4197,13 @@ private slots:
         QTest::keyClick(window, Qt::Key_D);
         QCOMPARE(backend.compareMode(), int(Backend::Overlay));
         QVERIFY(!secondPane->isVisible());
-        QCOMPARE(text("compare"), QString("Overlay 50% · D to change"));
+        // One over the other, the second is named in the opposite corner,
+        // with how the pair shows and its own window.
+        QVERIFY(item(root, "secondName")->isVisible() && item(root, "compare")->isVisible());
+        QCOMPARE(text("secondName"), QString("FLAIR"));
+        QCOMPARE(text("compare"), QString("Overlay 50%"));
+        QVERIFY(item(root, "secondWindow")->isVisible());
+        QCOMPARE(text("secondWindow"), windowOf(backend.secondWindowWidth(), backend.secondWindowLevel()));
         QTest::keyClick(window, Qt::Key_Comma);
         QCOMPARE(backend.overlayOpacity(), 40);
         QTest::keyClick(window, Qt::Key_Period);
@@ -4134,13 +4211,13 @@ private slots:
         QCOMPARE(backend.overlayOpacity(), 60);
         QTest::keyClick(window, Qt::Key_H, Qt::ShiftModifier);
         QVERIFY(!backend.overlayColored());
-        QCOMPARE(text("compare"), QString("Overlay 60% in gray · D to change"));
+        QCOMPARE(text("compare"), QString("Overlay 60% in gray"));
         QTest::keyClick(window, Qt::Key_H, Qt::ShiftModifier);
-        QCOMPARE(text("compare"), QString("Overlay 60% · D to change"));
+        QCOMPARE(text("compare"), QString("Overlay 60%"));
         QTest::keyClick(window, Qt::Key_D);
-        QCOMPARE(text("compare"), QString("Second scan alone · D to change"));
+        QCOMPARE(text("compare"), QString("Second scan alone"));
         QTest::keyClick(window, Qt::Key_D);
-        QCOMPARE(text("compare"), QString("First scan alone · D to change"));
+        QCOMPARE(text("compare"), QString("First scan alone"));
         QTest::keyClick(window, Qt::Key_D);
         QCOMPARE(backend.compareMode(), int(Backend::SideBySide));
         QVERIFY(secondPane->isVisible());
@@ -4150,7 +4227,9 @@ private slots:
         QTest::keyClick(window, Qt::Key_V);
         QCOMPARE(backend.layout(), 1);
         QVERIFY(!secondPane->isVisible());
-        QCOMPARE(text("panel.compare"), QString("Overlay 60% · D to change"));
+        QVERIFY(item(root, "compare")->isVisible());
+        QCOMPARE(text("compare"), QString("Overlay 60%"));
+        QCOMPARE(text("secondName"), QString("FLAIR"));
         QList<int> modes;
         for (int i = 0; i < 3; ++i) {
             QTest::keyClick(window, Qt::Key_D);
@@ -4474,8 +4553,10 @@ private slots:
         QCOMPARE(labels(second), QStringList({"Mean 16.5 · SD 3.62"}));
         // The lines beside them give both, naming each.
         QVERIFY2(text("selection0").startsWith("Region · "), qPrintable(text("selection0")));
-        QCOMPARE(text("selection1"), QString("First scan: mean 17.5 · SD 3.62 · Range 13–22 · 6 voxels"));
-        QCOMPARE(text("selection2"), QString("Second scan: mean 16.5 · SD 3.62 · Range 12–21 · 6 voxels"));
+        // A line too long for its corner breaks at its dots, which go.
+        auto whole = [&](const QString &name) { return text(name).replace('\n', " · "); };
+        QCOMPARE(whole("selection1"), QString("First scan: mean 17.5 · SD 3.62 · Range 13–22 · 6 voxels"));
+        QCOMPARE(whole("selection2"), QString("Second scan: mean 16.5 · SD 3.62 · Range 12–21 · 6 voxels"));
         // In a narrow window the panes' labels say it, and the lines make way
         // for the slice.
         const QSize size = window->size();
@@ -4513,9 +4594,9 @@ private slots:
 
         // The pointer says where the second has no value.
         QTest::mouseMove(window, place(first, 0.5, 0.5));
-        QTRY_COMPARE(text("probe"), QString("Voxel 1, 1, 2 · Value 12, outside the second scan"));
+        QTRY_COMPARE(whole("probe"), QString("Voxel 1, 1, 2 · Value 12, outside the second scan"));
         QTest::mouseMove(window, place(second, 1.5, 0.5));
-        QTRY_COMPARE(text("probe"), QString("Voxel 2, 1, 2 · Value 13, second scan 12"));
+        QTRY_COMPARE(whole("probe"), QString("Voxel 2, 1, 2 · Value 13, second scan 12"));
 
         // An angle's first arm drawn in the second's pane; its second arm
         // follows the pointer there, and is dropped when the slice changes.
@@ -4688,24 +4769,28 @@ private slots:
                             said << std::pair{pane + "label" + QString::number(i), label};
                         }
                     }
-                    // The plates beside the picture, or the panel beside the
-                    // three planes, are inside the stage, and at 720 by 583
-                    // and over hold all they say without scrolling, but for
-                    // the grid's panel in Arabic, whose lines are taller,
-                    // below 900 by 700.
-                    const QStringList boxes = layout.layout == 1 ? QStringList{"panel"} : QStringList{"aboutPlate", "showingPlate"};
+                    // The three planes share the stage and none covers another.
+                    if (layout.layout == 1)
+                        for (int i = 0; i < 3; ++i)
+                            for (int j = i + 1; j < 3; ++j) {
+                                const QRectF both = scene(shown(QString("pane%1").arg(i))).intersected(scene(shown(QString("pane%1").arg(j))));
+                                QVERIFY2(both.width() < 0.5 || both.height() < 0.5, qPrintable(where + "panes overlap"));
+                            }
+                    // The plates in the corners of the picture, over the
+                    // single pane or the large one of the three, are inside
+                    // the stage, and at 720 by 583 and over hold all they
+                    // say without scrolling.
+                    const QStringList boxes = QStringList{"aboutPlate", "showingPlate"};
                     for (const QString &box : boxes) {
                         QQuickItem *it = shown(box);
                         QVERIFY2(it, qPrintable(where + box));
                         QVERIFY2(stage.adjusted(-0.5, -0.5, 0.5, 0.5).contains(scene(it)), qPrintable(where + box + " leaves the stage"));
                         said << std::pair{box, scene(it)};
                     }
-                    const QStringList scrollers = layout.layout == 1 ? QStringList{"panelView"} : QStringList{"aboutView", "showingView"};
-                    const bool tallScript = language == "ar" && layout.layout == 1 && (size.width() < 900 || size.height() < 700);
-                    for (const QString &name : scrollers) {
+                    for (const QString &name : QStringList{"aboutView", "showingView"}) {
                         QQuickItem *flick = item(root, name);
                         const double over = flick->property("contentHeight").toDouble() - flick->height();
-                        if (roomy && !tallScript)
+                        if (roomy)
                             QVERIFY2(over <= 0.5, qPrintable(where + name + " scrolls by " + QString::number(over)));
                     }
                     // Nothing that says something covers anything else that does.
@@ -4717,9 +4802,8 @@ private slots:
                         }
                     // The lines that say how to use the tool, and what is
                     // measured, are said in full.
-                    const QString lines = layout.layout == 1 ? "panel." : "";
-                    for (const char *name : {"measuring", "measured", "probe", "compare", "window"})
-                        if (QQuickItem *line = shown(lines + name))
+                    for (const char *name : {"measuring", "hint", "measured", "probe", "compare", "window", "secondWindow", "fit"})
+                        if (QQuickItem *line = shown(name))
                             QVERIFY2(!line->property("truncated").toBool(), qPrintable(where + name + " is cut short"));
                     if (!grabs.isEmpty())
                         window->grabWindow().save(grabs + "/" + what + ".png");
@@ -4735,8 +4819,10 @@ private slots:
         backend.setCompareMode(0);
         QTest::keyClick(window, Qt::Key_A);
         QTRY_VERIFY(item(root, "measuring")->isVisible());
-        QVERIFY(plain(item(root, "measuring")->property("text").toString()).startsWith("Angle: "));
-        QVERIFY(!item(root, "measuring")->property("truncated").toBool());
+        QCOMPARE(plain(item(root, "measuring")->property("text").toString()), QString("Angle"));
+        QVERIFY(item(root, "hint")->isVisible());
+        QVERIFY(plain(item(root, "hint")->property("text").toString()).startsWith("Angle: "));
+        QVERIFY(!item(root, "hint")->property("truncated").toBool());
 
         // On a dark theme, what a popup dims behind it stays dark: the bar
         // below the picture turns darker, not paler.
@@ -5226,29 +5312,33 @@ private slots:
 
         backend.openSecondPath(dir.path() + "/t2.nii");
         QTRY_VERIFY(backend.secondLoaded());
-        QTRY_VERIFY(item(root, "fit")->isVisible());
-        QCOMPARE(text("fit"), QString("Placed by position · F to fit by the pictures"));
+        // That it is where the files place it goes without saying; that F
+        // fits it is said for a while as it opens.
+        QVERIFY(!item(root, "fit")->isVisible());
+        QVERIFY(plain(window->property("hint").toString()).contains("F to fit by the pictures"));
 
         // F fits it, saying so while it works, and then how far it moved.
         QTest::keyClick(window, Qt::Key_F);
         QVERIFY(backend.fitting());
-        QCOMPARE(text("fit"), QString("Fitting to the first by the pictures · F to stop"));
+        QVERIFY(item(root, "fit")->isVisible());
+        QCOMPARE(text("fit"), QString("Fitting to the first by the pictures"));
         QTRY_VERIFY_WITH_TIMEOUT(backend.fitted(), 20000);
-        const QString fitted = QString("Fitted by the pictures: moved %1 mm, turned %2° · F to place by position")
+        const QString fitted = QString("Fitted by the pictures: moved %1 mm, turned %2°")
                                    .arg(backend.fitShift(), 0, 'f', 1)
                                    .arg(backend.fitAngle(), 0, 'f', 1);
+        QVERIFY(item(root, "fit")->isVisible());
         QCOMPARE(text("fit"), fitted);
         QVERIFY(backend.fitShift() > 6 && backend.fitAngle() > 4);
-        // The three planes' panel says the same.
+        // Over the large one of the three planes it says the same.
         QTest::keyClick(window, Qt::Key_V);
-        QTRY_VERIFY(item(root, "panel.fit")->isVisible());
-        QCOMPARE(text("panel.fit"), fitted);
+        QTRY_VERIFY(item(root, "fit")->isVisible());
+        QCOMPARE(text("fit"), fitted);
         QTest::keyClick(window, Qt::Key_V);
 
         // F again places it by position, and the line says so.
         QTest::keyClick(window, Qt::Key_F);
         QVERIFY(!backend.fitted());
-        QCOMPARE(text("fit"), QString("Placed by position · F to fit by the pictures"));
+        QVERIFY(!item(root, "fit")->isVisible());
 
         // A scan that doesn't say where it lies is lined up by its centre
         // until fitted.
@@ -5256,7 +5346,7 @@ private slots:
         QVERIFY(write(dir.path() + "/plain.nii", niftiOf(unplaced)));
         backend.openSecondPath(dir.path() + "/plain.nii");
         QTRY_VERIFY(item(root, "linedUp")->isVisible());
-        QCOMPARE(text("fit"), QString("F to fit by the pictures"));
+        QVERIFY(!item(root, "fit")->isVisible());
         QTest::keyClick(window, Qt::Key_F);
         QTRY_VERIFY_WITH_TIMEOUT(backend.fitted(), 20000);
         QVERIFY(!item(root, "linedUp")->isVisible());
@@ -5787,7 +5877,7 @@ private slots:
         // Drawn, the window says they aren't saved, and Ctrl+S saves them.
         m.add("ruler", 0, 2, {QPointF(0.5, 0.5), QPointF(3.5, 2.5)});
         m.add("region", 0, 2, {QPointF(1.4, 0.4), QPointF(3.6, 2.6)});
-        QCOMPARE(text("unsaved"), QString("Measurements not saved · Ctrl+S to save"));
+        QCOMPARE(text("unsaved"), QString("Measurements not saved"));
         QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
         QVERIFY(QFile::exists(file));
         QCOMPARE(text("unsaved"), QString());
@@ -5821,7 +5911,7 @@ private slots:
 
         // Removed and saved, the file goes.
         QTest::keyClick(window, Qt::Key_Delete, Qt::ShiftModifier);
-        QCOMPARE(text("unsaved"), QString("Measurements not saved · Ctrl+S to save"));
+        QCOMPARE(text("unsaved"), QString("Measurements not saved"));
         QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
         QVERIFY(!QFile::exists(file));
         QCOMPARE(text("error"), QString("Removed the saved measurements"));
@@ -5864,7 +5954,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
         QCOMPARE(text("error"), QString("Couldn't save the measurements in %1. They are still here.").arg(folder));
         QCOMPARE(m.count(), 1);
-        QCOMPARE(text("unsaved"), QString("Measurements not saved · Ctrl+S to save"));
+        QCOMPARE(text("unsaved"), QString("Measurements not saved"));
         // Asked to save on the way to another scan, it stays when it can't.
         QTest::keyClick(window, Qt::Key_O);
         QTRY_VERIFY(unsavedQuestion->property("opened").toBool());
@@ -6492,7 +6582,8 @@ private slots:
         QVERIFY(write(shown.dir.path() + "/language", "ar\n"));
         QTRY_COMPARE(shown.translator.language(), QString("ar"));
         QTRY_VERIFY2(shown.text("position").contains('2'), qPrintable(shown.text("position")));
-        QTRY_VERIFY2(shown.text("size").contains('4'), qPrintable(shown.text("size")));
+        QTRY_VERIFY2(shown.text("window").contains(QRegularExpression("[0-9]")), qPrintable(shown.text("window")));
+        QVERIFY2(!shown.text("window").contains(QRegularExpression("[\u0660-\u0669]")), qPrintable(shown.text("window")));
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
@@ -6549,25 +6640,786 @@ private slots:
         QTRY_VERIFY2(drawn().lightnessF() > 0.75, qPrintable(drawn().name()));
     }
 
-    void aNoticeKeepsToTheFourthCell() {
+    void aNoticeKeepsToTheLargePane() {
+        // With the three planes it is at the foot of the large one, over no
+        // line between panes and no small pane, whichever plane is large
+        // and wherever the small ones go.
         Shown shown(nifti(true));
         QVERIFY(shown.ready());
         shown.window->resize(1100, 760);
         shown.backend.setLayout(1);
-        QTRY_VERIFY(shown.find("panel") && shown.find("panel.hint"));
+        QTRY_VERIFY(shown.find("pane0") && shown.find("pane0")->isVisible());
         shown.window->setProperty("notice", QString("Copied 2 measurements"));
         auto *plate = shown.find("noticePlate");
         QTRY_VERIFY(plate->isVisible());
         auto scene = [](QQuickItem *it) { return it->mapRectToScene(QRectF(0, 0, it->width(), it->height())); };
-        QTRY_VERIFY(scene(shown.find("panel")).contains(scene(plate)));
-        QCOMPARE(shown.find("panel.hint")->opacity(), 0.0);
+        for (const QSize size : {QSize(1100, 760), QSize(760, 1000)}) {
+            shown.window->resize(size);
+            QTRY_COMPARE(shown.window->size(), size);
+            for (int plane = 0; plane < 3; ++plane) {
+                shown.backend.setPlane(plane);
+                QQuickItem *large = shown.find(QString("pane%1").arg(plane));
+                QTRY_VERIFY(scene(large).contains(scene(plate)));
+                QVERIFY(std::abs(scene(plate).center().x() - scene(large).center().x()) < 1);
+                QVERIFY(scene(plate).bottom() > scene(large).bottom() - 60);
+            }
+        }
+        shown.backend.setPlane(0);
+        shown.window->resize(1100, 760);
         shown.window->setProperty("notice", QString());
-        QTRY_COMPARE(shown.find("panel.hint")->opacity(), 1.0);
+        QTRY_VERIFY(!plate->isVisible());
         // In one plane it is in the middle, as before.
         shown.backend.setLayout(0);
         shown.window->setProperty("notice", QString("Copied 2 measurements"));
         QTRY_VERIFY(std::abs(scene(plate).center().x() - shown.window->width() / 2.0) < 1);
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void contentIsWhereTheScanIsBright() {
+        // Air around a block: 6 to 25 of 40 across, 8 to 19 of 32 down and
+        // 5 to 12 of 20 through.
+        const Volume block = airAround(40, 32, 20, {6, 25}, {8, 19}, {5, 12});
+        // The block and a little room round it: a voxel, here.
+        QCOMPARE(block.content[0][0], 5);
+        QCOMPARE(block.content[0][1], 26);
+        QCOMPARE(block.content[1][0], 7);
+        QCOMPARE(block.content[1][1], 20);
+        QCOMPARE(block.content[2][0], 4);
+        QCOMPARE(block.content[2][1], 13);
+
+        // A few bright voxels out in the air are noise, not the scan.
+        Volume noisy = block;
+        for (int z = 6; z < 9; ++z)
+            noisy.voxels[(qsizetype(z) * 32 + 10) * 40 + 0] = 100;
+        scan::measureRange(noisy);
+        QCOMPARE(noisy.content[0][0], 5);
+        QCOMPARE(noisy.content[0][1], 26);
+
+        // The whole volume when there is nothing to tell apart: a picture
+        // shown white on black the other way round, one with no brighter
+        // part, and one too small to crop.
+        auto whole = [](const Volume &v) {
+            return v.content[0][0] == 0 && v.content[0][1] == v.nx - 1 && v.content[1][0] == 0 && v.content[1][1] == v.ny - 1
+                   && v.content[2][0] == 0 && v.content[2][1] == v.nz - 1;
+        };
+        Volume inverted = block;
+        inverted.inverted = true;
+        scan::measureRange(inverted);
+        QVERIFY(whole(inverted));
+        Volume flat = block;
+        flat.voxels.fill(7);
+        scan::measureRange(flat);
+        QVERIFY(whole(flat));
+        QVERIFY(whole(grid(8, 6, 4, 1, 2, 3)));
+        // A block that reaches the edges stays within them.
+        QVERIFY(whole(airAround(40, 32, 20, {0, 39}, {0, 31}, {0, 19})));
+
+        // Each plane's picture has it as a part of itself, z running up.
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/block.nii", niftiOf(block)));
+        FakePicker picker;
+        Backend backend(&picker);
+        QCOMPARE(backend.planeView(0)->content(), QRectF(0, 0, 1, 1));
+        backend.openPath(dir.path() + "/block.nii");
+        QTRY_VERIFY(backend.loaded());
+        auto near = [](const QRectF &a, const QRectF &b) {
+            return std::abs(a.left() - b.left()) < 1e-9 && std::abs(a.top() - b.top()) < 1e-9
+                   && std::abs(a.right() - b.right()) < 1e-9 && std::abs(a.bottom() - b.bottom()) < 1e-9;
+        };
+        const QRectF axial = backend.planeView(0)->content(), coronal = backend.planeView(1)->content(),
+                     sagittal = backend.planeView(2)->content();
+        QVERIFY2(near(axial, QRectF(QPointF(5 / 40.0, 7 / 32.0), QPointF(27 / 40.0, 21 / 32.0))),
+                 qPrintable(QString("%1 %2 %3 %4").arg(axial.left()).arg(axial.top()).arg(axial.right()).arg(axial.bottom())));
+        QVERIFY2(near(coronal, QRectF(QPointF(5 / 40.0, 6 / 20.0), QPointF(27 / 40.0, 16 / 20.0))),
+                 qPrintable(QString("%1 %2 %3 %4").arg(coronal.left()).arg(coronal.top()).arg(coronal.right()).arg(coronal.bottom())));
+        QVERIFY2(near(sagittal, QRectF(QPointF(7 / 32.0, 6 / 20.0), QPointF(21 / 32.0, 16 / 20.0))),
+                 qPrintable(QString("%1 %2 %3 %4").arg(sagittal.left()).arg(sagittal.top()).arg(sagittal.right()).arg(sagittal.bottom())));
+    }
+
+    void aSliceFitsItsContent() {
+        SliceItem view;
+        view.setSize({400, 400});
+        QImage image(100, 100, QImage::Format_Grayscale8);
+        image.fill(200);
+        view.setImage(image);
+        QVERIFY(view.fitted());
+        QCOMPARE(view.property("zoom").toDouble(), 1.0);
+        auto close = [](QPointF a, QPointF b) { return (a - b).manhattanLength() < 0.01; };
+
+        // Half of the slice each way, off its middle: drawn twice as large,
+        // its corners in the view's.
+        view.setContent(QRectF(0.1, 0.2, 0.5, 0.5));
+        QVERIFY(view.fitted());
+        QCOMPARE(view.property("zoom").toDouble(), 2.0);
+        QVERIFY(close(view.fromImage(10, 20), QPointF(0, 0)));
+        QVERIFY(close(view.fromImage(60, 70), QPointF(400, 400)));
+
+        // In another room it fits again: the content fills the height, and
+        // the slice, now only as wide as the view, stays in the middle.
+        view.setSize({600, 300});
+        QVERIFY(view.fitted());
+        QCOMPARE(view.property("zoom").toDouble(), 2.0);
+        QCOMPARE(view.fromImage(0, 20).y(), 0.0);
+        QCOMPARE(view.fromImage(0, 70).y(), 300.0);
+        QVERIFY(close(view.fromImage(0, 20), QPointF(0, 0)));
+        QVERIFY(close(view.fromImage(100, 70), QPointF(600, 300)));
+        // The room left around it is kept.
+        view.setSize({400, 400});
+        view.setMargin(40);
+        QVERIFY(close(view.fromImage(10, 20), QPointF(40, 40)));
+        QVERIFY(close(view.fromImage(60, 70), QPointF(360, 360)));
+        view.setMargin(0);
+        QVERIFY(close(view.fromImage(10, 20), QPointF(0, 0)));
+
+        // Zoomed by hand it is no longer fitted, and keeps its zoom in
+        // another room, until it is reset.
+        QSignalSpy fittedChanged(&view, &SliceItem::fittedChanged);
+        view.zoomBy(1.25, 200, 200);
+        QVERIFY(!view.fitted());
+        QCOMPARE(fittedChanged.count(), 1);
+        QCOMPARE(view.property("zoom").toDouble(), 2.5);
+        view.setSize({600, 300});
+        QCOMPARE(view.property("zoom").toDouble(), 2.5);
+        view.setSize({400, 400});
+        QCOMPARE(view.property("zoom").toDouble(), 2.5);
+        view.resetZoom();
+        QVERIFY(view.fitted());
+        QCOMPARE(fittedChanged.count(), 2);
+        QCOMPARE(view.property("zoom").toDouble(), 2.0);
+        QVERIFY(close(view.fromImage(10, 20), QPointF(0, 0)));
+        // Moved, or set to a view of someone else's, the same.
+        view.panBy(10, 0);
+        QVERIFY(!view.fitted());
+        QVERIFY(close(view.fromImage(10, 20), QPointF(10, 0)));
+        view.setSize({500, 500});
+        QCOMPARE(view.property("zoom").toDouble(), 2.0);
+        view.setSize({400, 400});
+        view.resetZoom();
+        QVERIFY(view.fitted());
+        view.setView(1.5, QPointF(3, 4));
+        QVERIFY(!view.fitted());
+        QCOMPARE(view.property("zoom").toDouble(), 1.5);
+        view.resetZoom();
+
+        // A content that is nearly the whole slice leaves the slice whole,
+        // and a speck is not blown up past three times.
+        view.setContent(QRectF(0.02, 0.03, 0.95, 0.95));
+        QVERIFY(view.fitted());
+        QCOMPARE(view.property("zoom").toDouble(), 1.0);
+        QVERIFY(close(view.fromImage(0, 0), QPointF(0, 0)));
+        view.setContent(QRectF(0.45, 0.45, 0.1, 0.1));
+        QCOMPARE(view.property("zoom").toDouble(), 3.0);
+        QVERIFY(close(view.fromImage(50, 50), QPointF(200, 200)));
+        // A content near a corner doesn't pull the slice's edge into the
+        // view: the slice covers it from side to side.
+        view.setContent(QRectF(0, 0, 0.5, 0.5));
+        QCOMPARE(view.property("zoom").toDouble(), 2.0);
+        QVERIFY(close(view.fromImage(0, 0), QPointF(0, 0)));
+        // Nothing, or something outside the slice, is the whole slice.
+        view.setContent(QRectF());
+        QCOMPARE(view.content(), QRectF(0, 0, 1, 1));
+        QCOMPARE(view.property("zoom").toDouble(), 1.0);
+        view.setContent(QRectF(-0.5, 0.25, 1, 0.5));
+        QCOMPARE(view.content(), QRectF(0, 0.25, 0.5, 0.5));
+    }
+
+    void windowFitsTheSliceToTheHead() {
+        // A block in the middle half of a scan that is mostly air.
+        Shown shown(niftiOf(airAround(48, 48, 24, {12, 35}, {12, 35}, {6, 17})));
+        QVERIFY(shown.ready());
+        shown.window->resize(900, 700);
+        QTRY_COMPARE(shown.window->size(), QSize(900, 700));
+        QQuickItem *view = shown.find("view");
+        auto zoom = [&] { return view->property("zoom").toDouble(); };
+        // The block's corners in the view, from the content of the plane.
+        auto block = [&] {
+            const QRectF content = shown.backend.planeView(0)->content();
+            QPointF from, to;
+            QMetaObject::invokeMethod(view, "fromImage", Q_RETURN_ARG(QPointF, from), Q_ARG(double, content.left() * 48), Q_ARG(double, content.top() * 48));
+            QMetaObject::invokeMethod(view, "fromImage", Q_RETURN_ARG(QPointF, to), Q_ARG(double, content.right() * 48), Q_ARG(double, content.bottom() * 48));
+            return QRectF(from, to);
+        };
+        auto inside = [&] { return QRectF(-0.5, -0.5, view->width() + 1, view->height() + 1).contains(block()); };
+
+        // It opens larger than the whole slice would be, the block all in
+        // view and filling most of the height, and the corner doesn't call
+        // that a zoom.
+        QTRY_VERIFY(zoom() > 1.5);
+        // Once the bar below has taken its room.
+        QTest::qWait(200);
+        QVERIFY(view->property("fitted").toBool());
+        QVERIFY(inside());
+        QVERIFY2(block().height() > view->height() * 0.75, qPrintable(QString::number(block().height())));
+        QVERIFY(!shown.find("zoom")->isVisible());
+
+        // A smaller window fits it again.
+        const double before = zoom(), tall = block().height();
+        shown.window->resize(720, 600);
+        QTRY_COMPARE(shown.window->size(), QSize(720, 600));
+        QTRY_VERIFY(block().height() < tall - 20);
+        QVERIFY(view->property("fitted").toBool());
+        QVERIFY(inside());
+        QVERIFY(block().height() > view->height() * 0.75);
+        QVERIFY(!shown.find("zoom")->isVisible());
+        shown.window->resize(900, 700);
+        QTRY_COMPARE(shown.window->size(), QSize(900, 700));
+        QTRY_VERIFY(std::abs(block().height() - tall) < 1);
+        QCOMPARE(zoom(), before);
+
+        // + zooms from there, and the corner says by how much of the whole
+        // slice; the window's size then leaves the zoom alone.
+        QTest::keyClick(shown.window, Qt::Key_Plus);
+        QVERIFY(!view->property("fitted").toBool());
+        QCOMPARE(zoom(), before * 1.25);
+        QTRY_VERIFY(shown.find("zoom")->isVisible());
+        QCOMPARE(shown.text("zoom"), QString("Zoom %1%").arg(std::lround(before * 125)));
+        shown.window->resize(720, 600);
+        QTRY_COMPARE(shown.window->size(), QSize(720, 600));
+        QTest::qWait(50);
+        QCOMPARE(zoom(), before * 1.25);
+        QVERIFY(!view->property("fitted").toBool());
+        shown.window->resize(900, 700);
+        QTRY_COMPARE(shown.window->size(), QSize(900, 700));
+
+        // 0 fits it again.
+        QTest::keyClick(shown.window, Qt::Key_0);
+        QVERIFY(view->property("fitted").toBool());
+        QTRY_COMPARE(zoom(), before);
+        QVERIFY(inside());
+        QTRY_VERIFY(!shown.find("zoom")->isVisible());
+
+        // Each of the three planes is fitted to its own picture.
+        QTest::keyClick(shown.window, Qt::Key_V);
+        for (int plane = 0; plane < 3; ++plane) {
+            QQuickItem *pane = shown.find(QString("pane%1.view").arg(plane));
+            QTRY_VERIFY(pane->isVisible() && pane->width() > 0);
+            QVERIFY(pane->property("fitted").toBool());
+            QVERIFY2(pane->property("zoom").toDouble() > 1.3, qPrintable(QString::number(pane->property("zoom").toDouble())));
+        }
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void backendStepsAPlaneOfItsOwn() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/grid.nii", niftiOf(grid(8, 6, 4, 1, 2, 3))));
+        FakePicker picker;
+        Backend backend(&picker);
+        // Nothing to step without a scan.
+        backend.stepPlane(1, 1);
+        backend.openPath(dir.path() + "/grid.nii");
+        QTRY_VERIFY(backend.loaded());
+        auto slices = [&] {
+            return QList<int>({backend.planeView(0)->slice(), backend.planeView(1)->slice(), backend.planeView(2)->slice()});
+        };
+        QCOMPARE(backend.plane(), 0);
+        QCOMPARE(slices(), QList<int>({2, 3, 4}));
+
+        // A plane that isn't the one the keys act on steps by itself, and
+        // the keys' plane stays.
+        backend.stepPlane(2, 1);
+        QCOMPARE(slices(), QList<int>({2, 3, 5}));
+        backend.stepPlane(1, -2);
+        QCOMPARE(slices(), QList<int>({2, 1, 5}));
+        QCOMPARE(backend.plane(), 0);
+        // The keys' own plane, as step does.
+        backend.stepPlane(0, 1);
+        QCOMPARE(slices(), QList<int>({3, 1, 5}));
+        QCOMPARE(backend.slice(), 3);
+        // It stops at the ends.
+        backend.stepPlane(2, 100);
+        QCOMPARE(slices(), QList<int>({3, 1, 7}));
+        backend.stepPlane(1, -100);
+        QCOMPARE(slices(), QList<int>({3, 0, 7}));
+        // The planes are linked through one point, which moved with them.
+        QCOMPARE(QList<int>({backend.pointX(), backend.pointY(), backend.pointZ()}), QList<int>({7, 0, 3}));
+        // No such plane, nothing happens.
+        backend.stepPlane(3, 1);
+        backend.stepPlane(-1, 1);
+        QCOMPARE(slices(), QList<int>({3, 0, 7}));
+    }
+
+    void threePlanesAreOneLargeAndTwoSmall() {
+        Shown shown(niftiOf(grid(8, 6, 4, 1, 2, 3)));
+        QVERIFY(shown.ready());
+        shown.window->setMinimumSize(QSize(0, 0));
+        shown.backend.setLayout(1);
+        QQuickItem *panes[3];
+        for (int plane = 0; plane < 3; ++plane) {
+            panes[plane] = shown.find(QString("pane%1").arg(plane));
+            QVERIFY(panes[plane]);
+            QTRY_VERIFY(panes[plane]->isVisible());
+        }
+        auto scene = [](QQuickItem *it) { return it->mapRectToScene(QRectF(0, 0, it->width(), it->height())); };
+        // Axial, sagittal, coronal: the small ones keep that order.
+        const QList<int> order{0, 2, 1};
+
+        struct Case {
+            QSize size;
+            bool beside;
+        };
+        for (const Case &c : {Case{{720, 600}, true}, Case{{960, 720}, true}, Case{{760, 1000}, false}}) {
+            shown.window->resize(c.size);
+            QTRY_COMPARE(shown.window->size(), c.size);
+            QTRY_COMPARE(shown.window->contentItem()->size(), QSizeF(c.size));
+            QTRY_COMPARE(scene(shown.find("stage")).width(), double(c.size.width()));
+            QTest::qWait(50);
+            const QRectF stage = scene(shown.find("stage"));
+            for (int large = 0; large < 3; ++large) {
+                const QString where = QString("%1x%2, plane %3: ").arg(c.size.width()).arg(c.size.height()).arg(large);
+                shown.backend.setPlane(large);
+                QTRY_VERIFY2(panes[large]->property("large").toBool(), qPrintable(where));
+                QList<int> small = order;
+                small.removeAll(large);
+                QTRY_VERIFY2(panes[large]->width() > panes[small[0]]->width() || panes[large]->height() > panes[small[0]]->height(), qPrintable(where));
+                const QRectF big = scene(panes[large]), first = scene(panes[small[0]]), second = scene(panes[small[1]]);
+                // The large one starts the stage's room for the planes, and
+                // has about four times the room of a small one.
+                QCOMPARE(panes[large]->position(), QPointF(0, 0));
+                for (int plane : small) {
+                    QVERIFY2(!panes[plane]->property("large").toBool(), qPrintable(where));
+                    const QRectF it = scene(panes[plane]);
+                    QVERIFY2(big.width() * big.height() > 3.5 * it.width() * it.height(), qPrintable(where + "the large pane is not large"));
+                }
+                QVERIFY2(std::abs(first.width() - second.width()) < 1 && std::abs(first.height() - second.height()) < 1, qPrintable(where));
+                if (c.beside) {
+                    // Beside it, one above the other.
+                    QVERIFY2(first.left() > big.right() && second.left() > big.right(), qPrintable(where + "not beside"));
+                    QVERIFY2(std::abs(first.top() - big.top()) < 1 && second.top() > first.bottom(), qPrintable(where + "out of order"));
+                    QVERIFY2(std::abs(second.bottom() - big.bottom()) < 1, qPrintable(where));
+                } else {
+                    // Below it, one beside the other, whichever way the
+                    // language runs: left and right are the patient's.
+                    QVERIFY2(first.top() > big.bottom() && second.top() > big.bottom(), qPrintable(where + "not below"));
+                    QVERIFY2(std::abs(first.left() - big.left()) < 1 && second.left() > first.right(), qPrintable(where + "out of order"));
+                    QVERIFY2(std::abs(second.right() - big.right()) < 1, qPrintable(where));
+                }
+                // None covers another, and none leaves the stage.
+                const QRectF all[3] = {big, first, second};
+                for (int i = 0; i < 3; ++i) {
+                    QVERIFY2(stage.adjusted(-0.5, -0.5, 0.5, 0.5).contains(all[i]), qPrintable(where + "a pane leaves the stage"));
+                    for (int j = i + 1; j < 3; ++j) {
+                        const QRectF both = all[i].intersected(all[j]);
+                        QVERIFY2(both.width() < 0.5 || both.height() < 0.5, qPrintable(where + "panes overlap"));
+                    }
+                }
+                // A small pane says which plane it is and where its slice
+                // is; the large one is the one the corner lines are about.
+                QVERIFY2(!shown.find(QString("pane%1.caption").arg(large))->isVisible(), qPrintable(where));
+                for (int plane : small) {
+                    QQuickItem *caption = shown.find(QString("pane%1.caption").arg(plane));
+                    QVERIFY2(caption->isVisible(), qPrintable(where));
+                    QVERIFY2(scene(panes[plane]).adjusted(-0.5, -0.5, 0.5, 0.5).contains(scene(caption)), qPrintable(where + "a caption leaves its pane"));
+                    const int at = shown.backend.planeView(plane)->slice() + 1, of = shown.backend.planeView(plane)->sliceCount();
+                    const QString label = shown.text(QString("pane%1.label").arg(plane));
+                    QVERIFY2(label == QString("Slice %1 of %2").arg(at).arg(of) || label == QString("%1 / %2").arg(at).arg(of), qPrintable(where + label));
+                }
+                const QRectF about = scene(shown.find("aboutPlate"));
+                QVERIFY2(big.adjusted(-0.5, -0.5, 0.5, 0.5).contains(about), qPrintable(where + "the scan's lines leave the large pane"));
+            }
+        }
+
+        // A click on a small pane's caption makes its plane the large one;
+        // a click on its slice only points.
+        shown.window->resize(960, 720);
+        QTRY_COMPARE(shown.window->size(), QSize(960, 720));
+        QTRY_COMPARE(scene(shown.find("stage")).width(), 960.0);
+        QTest::qWait(50);
+        shown.backend.setPlane(0);
+        QTRY_VERIFY(panes[0]->property("large").toBool());
+        auto middle = [&](QQuickItem *it) { return scene(it).center().toPoint(); };
+        QQuickItem *coronalCaption = shown.find("pane1.captionArea");
+        QVERIFY(coronalCaption && coronalCaption->isVisible());
+        QTest::mouseClick(shown.window, Qt::LeftButton, {}, middle(panes[2]));
+        QCOMPARE(shown.backend.plane(), 0);
+        QTest::mouseClick(shown.window, Qt::LeftButton, {}, middle(coronalCaption));
+        QCOMPARE(shown.backend.plane(), 1);
+        QTRY_VERIFY(panes[1]->property("large").toBool());
+        QTRY_COMPARE(panes[1]->position(), QPointF(0, 0));
+        QVERIFY(!panes[0]->property("large").toBool());
+        QVERIFY(!shown.find("pane1.captionArea")->isVisible());
+        // And the keys now walk that plane.
+        const int coronal = shown.backend.planeView(1)->slice();
+        QTest::keyClick(shown.window, Qt::Key_Up);
+        QCOMPARE(shown.backend.planeView(1)->slice(), coronal + 1);
+
+        // The wheel over a small pane steps that pane's plane, and leaves
+        // the large one large.
+        auto turn = [&](QQuickItem *over, int delta) {
+            const QPointF at = scene(over).center();
+            QWheelEvent event(at, shown.window->mapToGlobal(at), QPoint(), QPoint(0, delta), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(shown.window, &event);
+        };
+        auto slices = [&] {
+            return QList<int>({shown.backend.planeView(0)->slice(), shown.backend.planeView(1)->slice(), shown.backend.planeView(2)->slice()});
+        };
+        // From the middle of the scan: x 4, y 3, z 2.
+        shown.backend.pointAt(0, 4.5, 3.5);
+        shown.backend.stepPlane(0, 2 - shown.backend.planeView(0)->slice());
+        QCOMPARE(slices(), QList<int>({2, 3, 4}));
+        turn(shown.find("pane2.view"), 120);
+        QCOMPARE(slices(), QList<int>({2, 3, 5}));
+        turn(shown.find("pane0.view"), -120);
+        QCOMPARE(slices(), QList<int>({1, 3, 5}));
+        QCOMPARE(shown.backend.plane(), 1);
+        QVERIFY(panes[1]->property("large").toBool());
+        // Their captions follow.
+        const QString sagittal = shown.text("pane2.label");
+        QVERIFY2(sagittal == "Slice 6 of 8" || sagittal == "6 / 8", qPrintable(sagittal));
+        // Over the large one it steps the large one's.
+        turn(shown.find("pane1.view"), 120);
+        QCOMPARE(slices(), QList<int>({1, 4, 5}));
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void hintsComeAndGo() {
+        // A scan of three volumes says once how to get to the others.
+        Shown shown(niftiOf(grid(8, 6, 4, 1, 2, 3, 3)));
+        QVERIFY(shown.ready());
+        QQuickItem *hint = shown.find("hint");
+        QVERIFY(hint);
+        auto said = [&] { return plain(shown.window->property("hint").toString()); };
+        QTRY_COMPARE(said(), QString("Volume 1 of 3 · [ ] to step"));
+        QTRY_VERIFY(hint->isVisible());
+        QCOMPARE(shown.text("hint").replace('\n', " · "), said());
+        // What stays true stays said, in the scan's own corner.
+        QCOMPARE(shown.text("volumeLine"), QString("Volume 1 of 3"));
+
+        // A tool says how it is used, in place of what was said before.
+        QTest::keyClick(shown.window, Qt::Key_M);
+        QCOMPARE(said(), QString("Ruler: drag from one end to the other"));
+        QCOMPARE(shown.text("hint"), said());
+        // Put away, its hint goes with it.
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QCOMPARE(said(), QString());
+        QVERIFY(!hint->isVisible());
+        QCOMPARE(shown.text("measuring"), QString());
+
+        // The first time the three planes show, how to point in them; not
+        // every time.
+        QTest::keyClick(shown.window, Qt::Key_V);
+        QCOMPARE(said(), QString("Click to move the crosshair, Shift and drag for brightness and contrast"));
+        QTRY_VERIFY(hint->isVisible());
+        QTest::keyClick(shown.window, Qt::Key_V);
+        QMetaObject::invokeMethod(shown.window, "suggest", Q_ARG(QVariant, QString()));
+        QCOMPARE(said(), QString());
+        QTest::keyClick(shown.window, Qt::Key_V);
+        QCOMPARE(shown.backend.layout(), 1);
+        QCOMPARE(said(), QString());
+        QTest::keyClick(shown.window, Qt::Key_V);
+
+        // With nothing else to say, the corner's plate goes with the hint.
+        QQuickItem *plate = shown.find("showingPlate");
+        QMetaObject::invokeMethod(shown.window, "suggest", Q_ARG(QVariant, QString("Something to know")));
+        QCOMPARE(shown.text("hint"), QString("Something to know"));
+        QTRY_VERIFY(plate->isVisible());
+        QMetaObject::invokeMethod(shown.window, "suggest", Q_ARG(QVariant, QString()));
+        QTRY_VERIFY(!plate->isVisible());
+
+        // Another language takes a hint in the old one away.
+        QMetaObject::invokeMethod(shown.window, "suggest", Q_ARG(QVariant, QString("Something to know")));
+        QVERIFY(write(shown.dir.path() + "/language", "de\n"));
+        QTRY_COMPARE(shown.translator.language(), QString("de"));
+        QTRY_COMPARE(said(), QString());
+        QVERIFY(write(shown.dir.path() + "/language", "en\n"));
+        QTRY_COMPARE(shown.translator.language(), QString("en"));
+
+        // A hint goes by itself after a few seconds, and the tool's name
+        // stays for as long as the tool is held.
+        QTest::keyClick(shown.window, Qt::Key_G);
+        QCOMPARE(said(), QString("Region: drag across the ellipse, Shift for a circle"));
+        QVERIFY(hint->isVisible());
+        QElapsedTimer timer;
+        timer.start();
+        QTRY_VERIFY_WITH_TIMEOUT(said().isEmpty(), 9000);
+        QVERIFY2(timer.elapsed() > 4000, qPrintable(QString::number(timer.elapsed())));
+        QVERIFY(!hint->isVisible());
+        QCOMPARE(shown.text("measuring"), QString("Region"));
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void theShortcutsAreAMenu() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto *help = shown.window->findChild<QObject *>("help");
+        auto *details = shown.window->findChild<QObject *>("details");
+        QVERIFY(help && details);
+        auto *content = help->property("contentItem").value<QQuickItem *>();
+        QQuickItem *search = item(content, "helpSearch");
+        QQuickItem *searchHint = item(content, "helpSearchHint");
+        QVERIFY(search && searchHint);
+        auto open = [&] {
+            QTest::keyClick(shown.window, '?');
+            return QTest::qWaitFor([&] { return help->property("opened").toBool(); }, 2000);
+        };
+        auto closed = [&] { return QTest::qWaitFor([&] { return !help->property("visible").toBool(); }, 2000); };
+        auto type = [&](const QString &text) {
+            for (const QChar c : text)
+                QTest::keyClick(shown.window, c.toLatin1());
+        };
+        auto found = [&] { return help->property("found").toList(); };
+        // The row Enter would do, as its section and its place in it.
+        auto chosen = [&] {
+            const QVariantMap hit = found().value(help->property("current").toInt()).toMap();
+            return QPair<int, int>(hit.value("section", -1).toInt(), hit.value("row", -1).toInt());
+        };
+        // A row's item, by what it says it does.
+        std::function<QQuickItem *(QQuickItem *, const QString &)> saying = [&](QQuickItem *from, const QString &text) -> QQuickItem * {
+            for (auto *child : from->childItems()) {
+                if (plain(child->property("text").toString()) == text)
+                    return child;
+                if (auto *hit = saying(child, text))
+                    return hit;
+            }
+            return nullptr;
+        };
+        auto shows = [&](const QString &text) {
+            QQuickItem *row = saying(content, text);
+            return row && row->isVisible();
+        };
+
+        // It opens ready to type in, saying so, with every row there.
+        QVERIFY(open());
+        QVERIFY(search->hasActiveFocus());
+        QVERIFY(searchHint->isVisible());
+        QCOMPARE(plain(searchHint->property("text").toString()), QString("Search"));
+        QVERIFY(found().isEmpty());
+        QVERIFY(shows("Scan details") && shows("Quit") && shows("Next plane"));
+
+        // What is typed is looked for, not done: these letters are all
+        // shortcuts of the window's.
+        const int slice = shown.backend.slice();
+        type("details");
+        QCOMPARE(search->property("text").toString(), QString("details"));
+        QVERIFY(!searchHint->isVisible());
+        QVERIFY(help->property("opened").toBool());
+        QVERIFY(!details->property("visible").toBool());
+        QCOMPARE(shown.backend.layout(), 0);
+        QCOMPARE(shown.backend.plane(), 0);
+        QCOMPARE(shown.backend.slice(), slice);
+        QCOMPARE(shown.window->property("tool").toString(), QString());
+        // Only what was found is left.
+        QCOMPARE(found().size(), 1);
+        QCOMPARE(chosen(), (QPair<int, int>(0, 2)));
+        QVERIFY(shows("Scan details"));
+        QVERIFY(!shows("Quit") && !shows("Next plane"));
+        // Enter does it, with the sheet out of the way.
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QVERIFY(closed());
+        QTRY_VERIFY(details->property("opened").toBool());
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QTRY_VERIFY(!details->property("visible").toBool());
+
+        // It opens empty again, and looks in the keys and the sections' names
+        // too; the arrows and Tab go from one found to the next, and round.
+        QVERIFY(open());
+        QCOMPARE(search->property("text").toString(), QString());
+        QVERIFY(shows("Quit"));
+        type("measure");
+        QVERIFY(found().size() >= 4);
+        QVERIFY(shows("Save the measurements beside the scan"));
+        QVERIFY(!shows("Quit"));
+        const int count = int(found().size());
+        const auto first = chosen();
+        QCOMPARE(help->property("current").toInt(), 0);
+        QTest::keyClick(shown.window, Qt::Key_Down);
+        QCOMPARE(help->property("current").toInt(), 1);
+        QVERIFY(chosen() != first);
+        QTest::keyClick(shown.window, Qt::Key_Tab);
+        QCOMPARE(help->property("current").toInt(), 2);
+        QTest::keyClick(shown.window, Qt::Key_Up);
+        QTest::keyClick(shown.window, Qt::Key_Up);
+        QCOMPARE(chosen(), first);
+        QTest::keyClick(shown.window, Qt::Key_Up);
+        QCOMPARE(help->property("current").toInt(), count - 1);
+        QTest::keyClick(shown.window, Qt::Key_Down);
+        QCOMPARE(chosen(), first);
+        QCOMPARE(shown.backend.slice(), slice);
+        // Typing on starts from the nearest again.
+        QTest::keyClick(shown.window, Qt::Key_Down);
+        type(" a d");
+        QCOMPARE(help->property("current").toInt(), 0);
+        QCOMPARE(found().size(), 1);
+        // Enter takes the ruler up.
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QVERIFY(closed());
+        QTRY_COMPARE(shown.window->property("tool").toString(), QString("ruler"));
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QCOMPARE(shown.window->property("tool").toString(), QString());
+
+        // A row's own key finds it first, whatever else has the letter.
+        QVERIFY(open());
+        type("i");
+        QVERIFY(found().size() > 1);
+        QCOMPARE(chosen(), (QPair<int, int>(0, 2)));
+        QVERIFY(shows("Scan details"));
+        QTest::keyClick(shown.window, Qt::Key_Backspace);
+        QVERIFY(found().isEmpty());
+        QVERIFY(shows("Next plane"));
+
+        // A row that can't be done now is found, quieter, and not done:
+        // there is no second scan to close.
+        type("close the second");
+        QVERIFY(shows("Close the second scan"));
+        QVERIFY(found().isEmpty());
+        QQuickItem *row = saying(content, "Close the second scan");
+        while (row && !row->property("able").isValid())
+            row = row->parentItem();
+        QVERIFY(row && !row->property("able").toBool());
+        QVERIFY(row->opacity() < 0.6);
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QTest::qWait(100);
+        QVERIFY(help->property("opened").toBool());
+        QVERIFY(shown.backend.error().isEmpty());
+        // Nothing found, nothing done either.
+        for (int i = 0; i < 16; ++i)
+            QTest::keyClick(shown.window, Qt::Key_Backspace);
+        type("zzz");
+        QVERIFY(found().isEmpty());
+        QVERIFY(!shows("Quit"));
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QTest::qWait(100);
+        QVERIFY(help->property("opened").toBool());
+
+        // With something typed, ? is typed too; Escape closes the sheet.
+        QTest::keyClick(shown.window, '?');
+        QCOMPARE(search->property("text").toString(), QString("zzz?"));
+        QVERIFY(help->property("opened").toBool());
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QVERIFY(closed());
+        // With nothing typed, ? closes it as it opened it.
+        QVERIFY(open());
+        QTest::keyClick(shown.window, '?');
+        QVERIFY(closed());
+
+        // After a search closed with Escape, ? opens it again, empty: once
+        // it has gone, and in a smaller window too.
+        QVERIFY(open());
+        type("fit");
+        QVERIFY(!found().isEmpty());
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QVERIFY(closed());
+        shown.window->resize(720, 600);
+        QTRY_COMPARE(shown.window->size(), QSize(720, 600));
+        QVERIFY(open());
+        QCOMPARE(search->property("text").toString(), QString());
+        QVERIFY(search->hasActiveFocus());
+        QVERIFY(shows("Quit"));
+        // A ? that comes at once, while the sheet is still going, may be
+        // lost with it; the next one opens it, empty, all the same.
+        type("fit");
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QTest::keyClick(shown.window, '?');
+        const bool atOnce = QTest::qWaitFor([&] { return help->property("opened").toBool(); }, 1000);
+        if (!atOnce) {
+            QVERIFY(closed());
+            QVERIFY(open());
+        }
+        QCOMPARE(search->property("text").toString(), QString());
+        QVERIFY(shows("Quit"));
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QVERIFY(closed());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void themeReadsTheShellsTextSize() {
+        QTemporaryDir dir;
+        const QString shell = dir.path() + "/shell.toml";
+        // Without the file, or without the entry, the desktop's usual size.
+        QCOMPARE(Theme::readTextSize(QString()), 12);
+        QCOMPARE(Theme::readTextSize(shell), 12);
+        QVERIFY(write(shell, "[bar]\nheight = 26\n"));
+        QCOMPARE(Theme::readTextSize(shell), 12);
+        // The size under [font], quoted or not, whatever else is there.
+        QVERIFY(write(shell, "# The shell\n[bar]\nbase-size = 30\nheight = 26\n\n[ font ]\nfamily = \"JetBrainsMono Nerd Font\"\nbase-size = 14 # points\n\n[osd]\nbase-size = 18\n"));
+        QCOMPARE(Theme::readTextSize(shell), 14);
+        QVERIFY(write(shell, "[font]\nbase-size = \"16\"\n"));
+        QCOMPARE(Theme::readTextSize(shell), 16);
+        // Only under [font], and no size is absurd.
+        QVERIFY(write(shell, "base-size = 15\n[bar]\nbase-size = 17\n"));
+        QCOMPARE(Theme::readTextSize(shell), 12);
+        QVERIFY(write(shell, "[font]\nbase-size = 4\n"));
+        QCOMPARE(Theme::readTextSize(shell), 9);
+        QVERIFY(write(shell, "[font]\nbase-size = 72\n"));
+        QCOMPARE(Theme::readTextSize(shell), 20);
+        QVERIFY(write(shell, "[font]\nbase-size = large\n"));
+        QCOMPARE(Theme::readTextSize(shell), 12);
+
+        // A theme directory of a test's own reads no one's shell.toml.
+        Theme plain(dir.path());
+        QCOMPARE(plain.textSize(), 12);
+        // Given one, the theme has its size, and follows it.
+        QVERIFY(write(shell, "[font]\nbase-size = 15\n"));
+        Theme theme(dir.path(), nullptr, QString(), QString(), shell);
+        QCOMPARE(theme.textSize(), 15);
+        QCOMPARE(theme.property("textSize").toInt(), 15);
+        QSignalSpy changed(&theme, &Theme::changed);
+        QVERIFY(write(shell, "[font]\nbase-size = 10\n"));
+        QTRY_COMPARE(theme.textSize(), 10);
+        QVERIFY(changed.count() >= 1);
+    }
+
+    void windowTextFollowsTheDesktops() {
+        QTemporaryDir dir;
+        const QString shell = dir.path() + "/shell.toml";
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        const auto remove = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
+        FakePicker picker;
+        Backend backend(&picker);
+        backend.openPath(dir.path() + "/scan.nii");
+        QTRY_VERIFY(backend.loaded());
+        // The pixel size of the window's text with this in shell.toml.
+        auto sizeWith = [&](const QByteArray &config, int *nameSize = nullptr) {
+            QFile::remove(shell);
+            if (!config.isNull() && !write(shell, config))
+                return -1;
+            Theme theme(dir.path(), nullptr, QString(), QString(), shell);
+            QQmlApplicationEngine engine;
+            engine.rootContext()->setContextProperty("translator", &translator);
+            engine.rootContext()->setContextProperty("theme", &theme);
+            engine.rootContext()->setContextProperty("backend", &backend);
+            engine.load(QUrl("qrc:/Main.qml"));
+            auto *window = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+            if (!window || !QTest::qWaitForWindowExposed(window))
+                return -1;
+            if (nameSize)
+                *nameSize = item(window->contentItem(), "name")->property("font").value<QFont>().pixelSize();
+            return window->property("font").value<QFont>().pixelSize();
+        };
+        // The desktop's usual 12 is the window's 14, and the rest in step.
+        int name = 0, largeName = 0;
+        QCOMPARE(sizeWith(QByteArray(), &name), 14);
+        QCOMPARE(sizeWith("[font]\nbase-size = 12\n"), 14);
+        QCOMPARE(sizeWith("[font]\nbase-size = 9\n"), 11);
+        QCOMPARE(sizeWith("[font]\nbase-size = 18\n", &largeName), 21);
+        QVERIFY2(largeName > name, qPrintable(QString("%1 %2").arg(name).arg(largeName)));
+
+        // An open window follows a change of it.
+        QVERIFY(write(shell, "[font]\nbase-size = 12\n"));
+        Theme theme(dir.path(), nullptr, QString(), QString(), shell);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        auto size = [&] { return window->property("font").value<QFont>().pixelSize(); };
+        QQuickItem *line = item(window->contentItem(), "window");
+        QVERIFY(line);
+        QCOMPARE(size(), 14);
+        const double height = line->height();
+        QVERIFY(write(shell, "[font]\nbase-size = 16\n"));
+        QTRY_COMPARE(size(), 19);
+        QTRY_VERIFY(line->height() > height);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void aZoomedSliceFillsItsPane() {

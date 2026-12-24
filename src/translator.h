@@ -17,6 +17,9 @@
 class Translator : public QTranslator {
     Q_OBJECT
     Q_PROPERTY(QString language READ language NOTIFY changed)
+    // The family text is set in for this language: the desktop's own, or
+    // the plain sans of a script the desktop's would leave to chance.
+    Q_PROPERTY(QString fontFamily READ fontFamily NOTIFY changed)
 
 public:
     explicit Translator(const QString &languageFile = {}, const QString &catalogDirectory = ":/i18n",
@@ -24,6 +27,7 @@ public:
     ~Translator() override;
 
     QString language() const;
+    QString fontFamily() const;
     bool isEmpty() const override;
     QString translate(const char *context, const char *sourceText, const char *disambiguation = nullptr,
                       int n = -1) const override;

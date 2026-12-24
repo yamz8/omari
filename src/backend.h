@@ -224,6 +224,9 @@ public:
 
     // Moves through the slices of the plane, stopping at the first and last.
     Q_INVOKABLE void step(int slices);
+    // The same for any plane, whichever is the active one: the wheel over a
+    // pane walks that pane's slices.
+    Q_INVOKABLE void stepPlane(int plane, int slices);
     // The next slice, starting over after the last, for playing through.
     Q_INVOKABLE void advance();
     // Brightens (positive) or darkens by a fraction of the range on screen.

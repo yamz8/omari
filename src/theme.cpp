@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -43,9 +44,13 @@ double luminance(const QColor &c) {
 
 } // namespace
 
-Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents)
+Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents,
+             const QString &shellConfig)
     : QObject(parent),
-      m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory) {
+      m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory),
+      // A test's own theme directory never reads the user's text size.
+      m_shellConfig(!shellConfig.isEmpty() ? shellConfig
+                    : directory.isEmpty() ? QDir::homePath() + "/.config/omarchy/shell.toml" : QString()) {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
@@ -186,6 +191,25 @@ QColor Theme::accentForeground() const {
     return luminance(accent()) > .179 ? QColor("black") : QColor("white");
 }
 
+// The first `base-size` under `[font]`, as omarchy-display-text-size writes
+// it, kept within the sizes that command allows.
+int Theme::readTextSize(const QString &path) {
+    QFile file(path);
+    if (path.isEmpty() || !file.open(QIODevice::ReadOnly))
+        return 12;
+    static const QRegularExpression section(R"re(^\[\s*([^\]]*?)\s*\])re");
+    static const QRegularExpression entry(R"re(^base-size\s*=\s*["']?(\d+))re");
+    bool inFont = false;
+    while (!file.atEnd()) {
+        const QString line = QString::fromUtf8(file.readLine()).trimmed();
+        if (const auto match = section.match(line); match.hasMatch())
+            inFont = match.captured(1) == "font";
+        else if (const auto size = entry.match(line); inFont && size.hasMatch())
+            return std::clamp(size.captured(1).toInt(), 9, 20);
+    }
+    return 12;
+}
+
 void Theme::reload() {
     const auto paths = m_watcher.files() + m_watcher.directories();
     if (!paths.isEmpty())
@@ -199,6 +223,9 @@ void Theme::reload() {
         ancestor = QFileInfo(ancestor).absolutePath();
     QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), m_directory,
                            m_directory + "/theme", m_directory + "/theme/colors.toml"};
+    // The text size is in a file that may not exist yet, in a folder that does.
+    if (!m_shellConfig.isEmpty())
+        candidates << QFileInfo(m_shellConfig).absolutePath() << m_shellConfig;
     candidates.removeDuplicates();
     for (const auto &path : candidates)
         if (QFileInfo::exists(path))
@@ -206,9 +233,11 @@ void Theme::reload() {
 
     const Palette palette = readThemeColors(m_directory + "/theme/colors.toml");
     const bool light = palette.colors.isEmpty() ? false : palette.light;
-    if (palette.colors != m_colors || light != m_light) {
+    const int textSize = readTextSize(m_shellConfig);
+    if (palette.colors != m_colors || light != m_light || textSize != m_textSize) {
         m_colors = palette.colors;
         m_light = light;
+        m_textSize = textSize;
         emit changed();
     }
 }

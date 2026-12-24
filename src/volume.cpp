@@ -18,6 +18,66 @@ LoadResult failure(const QString &error, const QString &detail) {
     return result;
 }
 
+// Where the patient is in the grid: along each axis, from the first slab to
+// the last in which more than a sliver of the voxels stand out from the
+// background. Air is noisy, so a slab counts only once a part of it is well
+// above the darkest values, and the box is given a little room around it.
+void measureContent(Volume &volume) {
+    const int n[3] = {volume.nx, volume.ny, volume.nz};
+    for (int axis = 0; axis < 3; ++axis) {
+        volume.content[axis][0] = 0;
+        volume.content[axis][1] = std::max(0, n[axis] - 1);
+    }
+    // A picture that shows its lowest value white has a bright background.
+    if (volume.inverted || volume.voxels.isEmpty() || n[0] < 16 || n[1] < 16 || n[2] < 1)
+        return;
+    const float threshold = volume.low + 0.15f * (volume.high - volume.low);
+    // Every other voxel along each axis says as much as every one.
+    const int step[3] = {n[0] >= 64 ? 2 : 1, n[1] >= 64 ? 2 : 1, n[2] >= 64 ? 2 : 1};
+    QVector<int> bright[3] = {QVector<int>(n[0], 0), QVector<int>(n[1], 0), QVector<int>(n[2], 0)};
+    for (int z = 0; z < n[2]; z += step[2])
+        for (int y = 0; y < n[1]; y += step[1]) {
+            const float *row = volume.voxels.constData() + (qsizetype(z) * n[1] + y) * n[0];
+            for (int x = 0; x < n[0]; x += step[0])
+                if (row[x] > threshold) {
+                    ++bright[0][x];
+                    ++bright[1][y];
+                    ++bright[2][z];
+                }
+        }
+    for (int axis = 0; axis < 3; ++axis) {
+        const int a = (axis + 1) % 3, b = (axis + 2) % 3;
+        // How many voxels of a slab were looked at, and the sliver of them.
+        const double slab = double((n[a] + step[a] - 1) / step[a]) * ((n[b] + step[b] - 1) / step[b]);
+        const double sliver = std::max(4.0, slab * 0.004);
+        int first = -1, last = -1;
+        for (int i = 0; i < n[axis]; ++i)
+            if (bright[axis][i] > sliver) {
+                if (first < 0)
+                    first = i;
+                last = i;
+            }
+        if (first < 0)
+            continue;
+        const int room = std::max(step[axis], int(std::lround(n[axis] * 0.02)));
+        volume.content[axis][0] = std::max(0, first - room);
+        volume.content[axis][1] = std::min(n[axis] - 1, last + room);
+    }
+    // A patient fills a fair part of the grid along every axis. A box much
+    // smaller than that is around something bright in a patient who is dim
+    // beside it (a vessel, an organ that took up a tracer), and fitting the
+    // slice to it would cut the rest of the patient off: the whole grid is
+    // shown then.
+    for (int axis = 0; axis < 3; ++axis)
+        if (n[axis] >= 16 && (volume.content[axis][1] - volume.content[axis][0] + 1) * 3 < n[axis]) {
+            for (int each = 0; each < 3; ++each) {
+                volume.content[each][0] = 0;
+                volume.content[each][1] = std::max(0, n[each] - 1);
+            }
+            break;
+        }
+}
+
 void measureRange(Volume &volume) {
     // The display range comes from a histogram of a sample of the voxels: a
     // few very bright ones (fat, flow, noise spikes) would otherwise leave
@@ -65,6 +125,7 @@ void measureRange(Volume &volume) {
         volume.low = lowest;
         volume.high = highest;
     }
+    measureContent(volume);
 }
 
 std::shared_ptr<const Volume> finish(Volume in, const double directions[3][3], bool oriented) {

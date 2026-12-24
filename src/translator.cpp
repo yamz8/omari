@@ -4,6 +4,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFont>
+#include <QFontDatabase>
+#include <QHash>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -20,6 +23,10 @@ Translator::Translator(const QString &languageFile, const QString &catalogDirect
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_debounce.start(); });
     connect(&m_debounce, &QTimer::timeout, this, &Translator::reload);
     reload();
+}
+
+QString Translator::fontFamily() const {
+    return QGuiApplication::font().family();
 }
 
 QString Translator::language() const {
@@ -159,5 +166,20 @@ void Translator::reload() {
     const QLocale locale = formatLocale(language);
     QLocale::setDefault(locale);
     QGuiApplication::setLayoutDirection(locale.textDirection());
+    // Left to itself the desktop's font falls back, for a script it lacks,
+    // on whatever covers it: a book hand for Arabic, with figures of its
+    // own, and a cut of another weight for Chinese, Japanese and Korean.
+    // The plain sans of each script, where it is installed, has figures and
+    // signs that sit beside its letters as their own; Arabic's in the cut
+    // made for windows, whose lines are no taller than Latin ones.
+    static const QFont desktop = QGuiApplication::font();
+    static const QHash<QString, QString> sans{
+        {"ar", "Noto Sans Arabic UI"}, {"fa", "Noto Sans Arabic UI"}, {"ur", "Noto Sans Arabic UI"}, {"ja", "Noto Sans CJK JP"},
+        {"ko", "Noto Sans CJK KR"}, {"zh-CN", "Noto Sans CJK SC"}, {"zh-TW", "Noto Sans CJK TC"}};
+    QFont font = desktop;
+    if (sans.contains(language) && QFontDatabase::hasFamily(sans.value(language)))
+        font.setFamily(sans.value(language));
+    if (font.family() != QGuiApplication::font().family())
+        QGuiApplication::setFont(font);
     emit changed();
 }

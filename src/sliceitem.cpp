@@ -29,6 +29,91 @@ void SliceItem::setAspect(double aspect) {
         return;
     m_aspect = aspect;
     emit aspectChanged();
+    fit();
+    update();
+}
+
+void SliceItem::setContent(const QRectF &content) {
+    const QRectF within = content.intersected(QRectF(0, 0, 1, 1));
+    const QRectF to = within.width() > 0 && within.height() > 0 ? within : QRectF(0, 0, 1, 1);
+    if (to == m_content)
+        return;
+    m_content = to;
+    emit contentChanged();
+    fit();
+    update();
+}
+
+void SliceItem::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) {
+    QQuickPaintedItem::geometryChange(newGeometry, oldGeometry);
+    if (newGeometry.size() == oldGeometry.size())
+        return;
+    if (m_fitted) {
+        fit();
+        return;
+    }
+    // A slice the user zoomed or moved keeps showing the same part of the
+    // patient: its shift is in pixels, so it grows and shrinks with the
+    // slice, which is drawn as large as the room allows.
+    auto across = [this](const QSizeF &size) {
+        const double w = std::max(0.0, size.width() - 2 * m_margin), h = std::max(0.0, size.height() - 2 * m_margin);
+        return std::min(w, h * m_aspect);
+    };
+    const double before = across(oldGeometry.size()), after = across(newGeometry.size());
+    const QPointF old = m_offset;
+    if (before > 0 && after > 0)
+        m_offset *= after / before;
+    keepInView();
+    if (m_offset != old)
+        emit offsetChanged();
+    update();
+}
+
+void SliceItem::setFitted(bool fitted) {
+    if (fitted == m_fitted)
+        return;
+    m_fitted = fitted;
+    emit fittedChanged();
+}
+
+void SliceItem::fit() {
+    if (!m_fitted)
+        return;
+    // The whole slice at its size of 1, and how much larger its content can
+    // be drawn in the same room. A content that is nearly all of the slice
+    // is left as the whole slice, and none is blown up beyond recognition.
+    const double roomWidth = std::max(0.0, width() - 2 * m_margin), roomHeight = std::max(0.0, height() - 2 * m_margin);
+    double w = roomWidth, h = w / m_aspect;
+    if (h > roomHeight) {
+        h = roomHeight;
+        w = h * m_aspect;
+    }
+    double zoom = 1;
+    QPointF offset;
+    if (w > 0 && h > 0) {
+        zoom = std::min({roomWidth / (m_content.width() * w), roomHeight / (m_content.height() * h), 3.0});
+        if (zoom < 1.08)
+            zoom = 1;
+        else
+            offset = QPointF((0.5 - m_content.center().x()) * w * zoom, (0.5 - m_content.center().y()) * h * zoom);
+        // The slice's own edge shows against the black around it, so it is
+        // never left inside the view on one side while the other is cut: a
+        // slice that fits across stays in the middle, and a larger one
+        // covers the view from side to side.
+        auto held = [](double shift, double drawn, double room) {
+            const double most = std::max(0.0, (drawn - room) / 2);
+            return std::clamp(shift, -most, most);
+        };
+        offset = QPointF(held(offset.x(), w * zoom, width()), held(offset.y(), h * zoom, height()));
+    }
+    if (qFuzzyCompare(zoom, m_zoom) && (offset - m_offset).manhattanLength() < 0.01)
+        return;
+    const bool zoomed = !qFuzzyCompare(zoom, m_zoom);
+    m_zoom = zoom;
+    m_offset = offset;
+    if (zoomed)
+        emit zoomChanged();
+    emit offsetChanged();
     update();
 }
 
@@ -37,6 +122,7 @@ void SliceItem::setMargin(double margin) {
         return;
     m_margin = margin;
     emit marginChanged();
+    fit();
     update();
 }
 
@@ -88,6 +174,7 @@ void SliceItem::zoomBy(double factor, double x, double y) {
     const QPointF fromCenter = QPointF(x, y) - center;
     m_offset = fromCenter - (fromCenter - m_offset) * (zoom / m_zoom);
     m_zoom = zoom;
+    setFitted(false);
     keepInView();
     emit zoomChanged();
     emit offsetChanged();
@@ -98,23 +185,22 @@ void SliceItem::panBy(double dx, double dy) {
     if (m_zoom <= 1)
         return;
     m_offset += QPointF(dx, dy);
+    setFitted(false);
     keepInView();
     emit offsetChanged();
     update();
 }
 
 void SliceItem::resetZoom() {
-    if (m_zoom == 1 && m_offset.isNull())
-        return;
-    m_zoom = 1;
-    m_offset = {};
-    emit zoomChanged();
-    emit offsetChanged();
-    update();
+    setFitted(true);
+    fit();
 }
 
 void SliceItem::setView(double zoom, QPointF offset) {
     zoom = std::clamp(zoom, 1.0, 32.0);
+    // It shows what another item shows, whatever its own content, also when
+    // that is what it showed already.
+    setFitted(false);
     if (zoom == m_zoom && offset == m_offset)
         return;
     const bool zoomed = zoom != m_zoom;
@@ -196,6 +282,12 @@ void SliceItem::paintCrosshair(QPainter *painter, const QRectF &rect) {
 
 QFont SliceItem::labelFont() const {
     QFont font = QGuiApplication::font();
+    if (m_labelScale > 0 && m_labelScale != 1) {
+        if (font.pointSizeF() > 0)
+            font.setPointSizeF(font.pointSizeF() * m_labelScale);
+        else
+            font.setPixelSize(std::max(1, int(std::lround(font.pixelSize() * m_labelScale))));
+    }
     font.setBold(true);
     return font;
 }

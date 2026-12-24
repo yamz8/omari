@@ -32,6 +32,23 @@ double PlaneView::aspect() const {
     return (pixels.width() * mm.width()) / (pixels.height() * mm.height());
 }
 
+QRectF PlaneView::content() const {
+    const QSize pixels = size();
+    if (pixels.isEmpty())
+        return QRectF(0, 0, 1, 1);
+    const Volume &v = *m_backend->m_volume;
+    // Across and down as size() has them; z runs up the picture.
+    const int across = m_plane == 2 ? 1 : 0;
+    const double left = v.content[across][0], right = v.content[across][1] + 1;
+    double top = v.content[1][0], bottom = v.content[1][1] + 1;
+    if (m_plane != 0) {
+        top = v.nz - 1 - v.content[2][1];
+        bottom = v.nz - v.content[2][0];
+    }
+    return QRectF(QPointF(left / pixels.width(), top / pixels.height()),
+                  QPointF(right / pixels.width(), bottom / pixels.height()));
+}
+
 int PlaneView::sliceCount() const {
     return m_backend->m_volume ? scan::sliceCount(*m_backend->m_volume, m_plane) : 0;
 }

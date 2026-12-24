@@ -84,6 +84,11 @@ struct Volume {
     float min = 0, max = 1;
     // The range that shows most scans well: the 0.5th to 99.5th percentile.
     float low = 0, high = 1;
+    // The part of the grid that holds the patient rather than the air around:
+    // the first and last voxel along x, y and z of the slabs that are more
+    // than a sliver brighter than the background. The whole grid where that
+    // can't be told. A scan opens fitted to it.
+    int content[3][2] = {{0, 0}, {0, 0}, {0, 0}};
     // Whether the lowest value is meant to show white (DICOM's MONOCHROME1).
     // Only the picture is turned over; the values stay the file's own.
     bool inverted = false;

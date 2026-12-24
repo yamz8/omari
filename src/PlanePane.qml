@@ -5,9 +5,9 @@ import Omari
 import "stage.js" as Stage
 
 // One plane of the scan as a picture: the slice, the sides of the patient at
-// its edges, and the mouse on it. The window shows one alone, or three in a
-// grid where they are linked: a click points all three at one place, and
-// each draws a crosshair through it.
+// its edges, and the mouse on it. The window shows one alone, or all three,
+// one large and two small, where they are linked: a click points all three
+// at one place, and each draws a crosshair through it.
 Item {
     id: pane
 
@@ -18,11 +18,9 @@ Item {
     // Put before the objectName of each part, so that the panes' parts can
     // be told apart: "" names them view and pointer, "pane0." pane0.view.
     property string prefix: ""
-    // In the grid: a left click or drag points, Shift and a drag changes
-    // brightness and contrast, hovering makes the pane the active one, and
-    // the pane says which plane and slice it shows.
+    // With the three planes: a left click or drag points, and Shift and a
+    // drag changes brightness and contrast.
     property bool linked: false
-    property bool active: false
     property bool crosshairShown: false
     // What a left drag draws: "ruler", "angle", "region", or "" for nothing.
     property string tool: ""
@@ -34,8 +32,15 @@ Item {
     // Whether it shows the second scan alone, beside the first's pane,
     // rather than what the plane shows by backend.compareMode.
     property bool showsSecond: false
-    // Whether the corner says the title and the slice; linked panes do.
+    // Whether the corner says the title, and for a linked pane its slice:
+    // the small panes of the three do, and the second scan's own pane. The
+    // large one is the plane the bar below is about.
     property bool captioned: linked
+    // What the caption says under the title where it doesn't say the slice,
+    // and whether that reads brighter: the second scan's window, and whether
+    // the keys change it.
+    property string subtitle: ""
+    property bool subtitleLit: false
     // A point to mark, in the slice's pixels: where the pointer is in the
     // pane beside this one.
     property bool markerShown: false
@@ -44,22 +49,38 @@ Item {
     // window's plates of text: the measurements' labels keep clear of them,
     // as of the pane's own letters and caption, where there is room.
     property var covered: []
+    // Whether the slice's number has no room for its words here, and whether
+    // it goes without them anyway, as when a pane beside this one must: the
+    // captions of panes that show together read alike.
+    readonly property bool wantsBrief: captioned && linked && sliceWidth.advanceWidth > sliceLabel.room
+    property bool briefly: false
 
     // How far down the letter at the top and the caption reach.
     readonly property real topClear: Math.max(edgeTop.visible ? edgeTop.y + edgeTop.height : 0,
                                               captionPlate.visible ? captionPlate.y + captionPlate.height : 0) + 4
     readonly property real zoom: view.zoom
+    // Whether the slice is as it opened, fitted to the patient.
+    readonly property bool fitted: view.fitted
     readonly property point offset: view.offset
     readonly property int plane: planeView ? planeView.plane : 0
 
     // What is under the pointer, from backend.probe; empty when it leaves.
     signal probed(var voxel)
+    // The caption was clicked: a small pane asks to be the large one.
+    signal chosen()
 
     function zoomBy(factor) { view.zoomBy(factor, view.width / 2, view.height / 2) }
     function panBy(dx, dy) { view.panBy(dx, dy) }
     function resetZoom() { view.resetZoom() }
     // Shows the same part of the slice as another pane of the same size.
-    function follow(other) { view.setView(other.zoom, other.offset) }
+    // One that is fitted is followed by fitting, which gives the same view
+    // and stays fitted as the window is resized.
+    function follow(other) {
+        if (other.fitted)
+            view.resetZoom()
+        else
+            view.setView(other.zoom, other.offset)
+    }
 
     // A plane's slices are its own, so a pane that turns to another plane
     // starts fitted to it.
@@ -85,12 +106,14 @@ Item {
         margin: pane.margin
         image: pane.planeView ? (pane.showsSecond ? pane.planeView.secondImage : pane.planeView.image) : undefined
         aspect: pane.planeView ? pane.planeView.aspect : 1
+        content: pane.planeView ? pane.planeView.content : Qt.rect(0, 0, 1, 1)
         crosshairVisible: pane.crosshairShown
         crosshair: pane.planeView ? pane.planeView.crosshair : Qt.point(0, 0)
         crosshairColor: Stage.lifted(theme.accent)
         annotations: pane.annotations
         annotationColor: Stage.lifted(theme.accent)
         labelRadius: Math.min(4, theme.radius)
+        labelScale: theme.textSize / 12
         avoid: pane.covered.concat([edgeLeft, edgeRight, edgeTop, edgeBottom, captionPlate])
                            .filter(it => it.visible === undefined || it.visible)
                            .map(it => Qt.rect(it.x - view.x, it.y - view.y, it.width, it.height))
@@ -141,12 +164,9 @@ Item {
         visible: pane.captioned
         anchors.left: parent.left
         anchors.top: parent.top
-        // Beside the first scan's plate it keeps that plate's measures, so
-        // that the two names stand in line.
-        readonly property bool beside: !pane.linked
-        anchors.margins: beside ? 8 : 6
-        width: Math.min(parent.width / 2 - 24, caption.implicitWidth + (beside ? 16 : 12))
-        height: caption.implicitHeight + (beside ? 12 : 8)
+        anchors.margins: 6
+        width: Math.min(parent.width / 2 - 24, caption.implicitWidth + 12)
+        height: caption.implicitHeight + 8
         radius: Math.min(4, theme.radius)
         color: "#b0000000"
 
@@ -155,38 +175,41 @@ Item {
         ColumnLayout {
             id: caption
             anchors.fill: parent
-            anchors.leftMargin: captionPlate.beside ? 8 : 6
-            anchors.rightMargin: captionPlate.beside ? 8 : 6
-            anchors.topMargin: captionPlate.beside ? 6 : 4
-            anchors.bottomMargin: captionPlate.beside ? 6 : 4
-            spacing: captionPlate.beside ? 2 : 0
+            anchors.leftMargin: 6
+            anchors.rightMargin: 6
+            anchors.topMargin: 4
+            anchors.bottomMargin: 4
+            spacing: 2
 
             Label {
                 Layout.fillWidth: true
                 text: pane.title
-                color: pane.active ? Stage.lifted(theme.accent) : "#e0e0e0"
-                font.bold: true
+                color: "#e0e0e0"
                 elide: Text.ElideRight
             }
             Label {
+                id: sliceLabel
                 objectName: pane.prefix + "label"
                 Layout.fillWidth: true
-                text: pane.planeView ? qsTr("Slice %1 of %2").arg(pane.number(pane.planeView.slice + 1)).arg(pane.number(pane.planeView.sliceCount)) : ""
-                color: "#a0a0a0"
-                elide: Text.ElideRight
+                // The second scan's pane shows the slice the bar gives, and
+                // says how that scan shows instead.
+                visible: pane.linked || pane.subtitle !== ""
+                font.features: { "tnum": 1 }
+                readonly property string full: pane.planeView ? qsTr("Slice %1 of %2").arg(pane.number(pane.planeView.slice + 1)).arg(pane.number(pane.planeView.sliceCount)) : ""
+                // The numbers alone, where a small pane has no room for the
+                // words: cut short they would read as other numbers.
+                readonly property string brief: pane.planeView ? pane.number(pane.planeView.slice + 1) + " / " + pane.number(pane.planeView.sliceCount) : ""
+                readonly property real room: pane.width / 2 - 24 - 12
+                // The subtitle breaks at its dots, like the plates' lines.
+                text: !pane.linked ? Stage.line(pane.subtitle, Qt.application.layoutDirection === Qt.RightToLeft, room, text => captionMetrics.advanceWidth(text))
+                    : pane.wantsBrief || pane.briefly ? brief : full
+                color: !pane.linked && pane.subtitleLit ? "#e0e0e0" : "#a0a0a0"
+                wrapMode: pane.linked ? Text.NoWrap : Text.Wrap
+                elide: pane.linked ? Text.ElideRight : Text.ElideNone
+                TextMetrics { id: sliceWidth; font: sliceLabel.font; text: sliceLabel.full }
+                FontMetrics { id: captionMetrics; font: sliceLabel.font }
             }
         }
-    }
-
-    // The active pane, which the keys act on, has a quiet outline.
-    Rectangle {
-        objectName: pane.prefix + "outline"
-        anchors.fill: parent
-        visible: pane.linked && pane.active
-        color: "transparent"
-        border.width: 1
-        border.color: Stage.lifted(theme.accent)
-        opacity: 0.6
     }
 
     // The wheel walks the slices, or zooms with Ctrl held. A left drag
@@ -220,10 +243,6 @@ Item {
 
         readonly property var measurements: backend.measurements
 
-        function activate() {
-            if (pane.linked)
-                backend.plane = pane.plane
-        }
         function look(mouse) {
             const at = view.toImage(mouse.x, mouse.y)
             pane.probed(backend.probe(pane.plane, at.x, at.y))
@@ -253,9 +272,7 @@ Item {
             startAt = at
             return "draw"
         }
-        onEntered: activate()
         onPressed: mouse => {
-            activate()
             last = Qt.point(mouse.x, mouse.y)
             const at = view.toImage(mouse.x, mouse.y)
             if (mouse.button !== Qt.LeftButton)
@@ -319,7 +336,6 @@ Item {
         // sends many small turns instead, which add up to a notch, and may
         // move sideways, which is no turn at all.
         onWheel: wheel => {
-            activate()
             const turn = wheel.angleDelta.y
             if (turn === 0)
                 return
@@ -334,9 +350,22 @@ Item {
                 const slices = Math.trunc(turned / 120)
                 turned -= slices * 120
                 if (slices !== 0)
-                    backend.step(slices)
+                    backend.stepPlane(pane.plane, slices)
             }
             look(wheel)
         }
+    }
+
+    // A click on a small pane's caption makes its plane the large one. Over
+    // the pointer's own area, which would take the click for the slice.
+    MouseArea {
+        objectName: pane.prefix + "captionArea"
+        x: captionPlate.x
+        y: captionPlate.y
+        width: captionPlate.width
+        height: captionPlate.height
+        visible: captionPlate.visible && pane.linked
+        cursorShape: Qt.PointingHandCursor
+        onClicked: pane.chosen()
     }
 }

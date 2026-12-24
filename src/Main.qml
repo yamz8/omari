@@ -20,6 +20,13 @@ ApplicationWindow {
     Material.background: theme.background
     Material.foreground: theme.foreground
 
+    // Text is as large as the desktop's: 14 pixels at its usual size of 12,
+    // and what is measured in pixels around it grows by the same.
+    font.pixelSize: Math.round(14 * theme.textSize / 12)
+    // The window keeps the font it opened with unless told of another.
+    font.family: translator.fontFamily
+    readonly property real em: font.pixelSize / 14
+
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     // Whether the slices are being played through, like a film.
     property bool playing: false
@@ -32,6 +39,13 @@ ApplicationWindow {
     property var probed: ({})
     // What was just saved, shown for a few seconds.
     property string notice: ""
+    // How to use what was just chosen, said for a few seconds in the corner
+    // and then left to the shortcuts (?).
+    property string hint: ""
+    // Whether a second scan was open, to tell one opening from one changing,
+    // and whether the three planes have been explained.
+    property bool comparing: false
+    property bool pointingExplained: false
     // Whether the three planes draw the crosshair through the shared point.
     property bool crosshair: true
     // Set once the user has answered for the measurements, so that the
@@ -40,25 +54,13 @@ ApplicationWindow {
     // Why the measurements saved beside the scan couldn't be read, if they
     // couldn't.
     readonly property string fileProblem: win.fileProblemText(backend.measurements.problem, backend.measurements.skipped, translator.language)
-    // The pane the keys act on: the single one, or the active plane's in the
-    // grid.
+    // The pane the keys act on: the single one, or the large one of the
+    // three, which is the active plane's.
     readonly property PlanePane activePane: backend.layout === 1 && panes.count === 3 ? panes.itemAt(backend.plane) as PlanePane : single
     // Which scan the picture shows, and so whose numbers a region's label
     // gives: the second when it shows alone, otherwise the first (beside it,
     // the second's own pane gives the second's).
     readonly property int shownScan: backend.secondLoaded && backend.compareMode === 2 ? 1 : 0
-    // The measurements on the slices that show, briefly, and the selected
-    // one in full, for the lines beside the picture.
-    readonly property string measuredLine: {
-        const all = backend.measurements.items
-        const here = all.filter(m => win.showing(m))
-        const elsewhere = all.length - here.length
-        const others = elsewhere > 0 ? qsTr("%Ln on other slices", "", elsewhere) : ""
-        if (here.length === 0)
-            return others
-        const listed = qsTr("Measured here: %1").arg(here.map(m => Stage.item(win.plate(m, win.shownScan).brief, win.rightToLeft)).join(" · "))
-        return others !== "" ? listed + " · " + others : listed
-    }
     // Whether the selected measurement is on the slice that shows.
     readonly property bool selectionShows: backend.measurements.current.plane === backend.plane && backend.measurements.current.slice === backend.slice
     readonly property var selectionLines: {
@@ -80,10 +82,9 @@ ApplicationWindow {
                 m.second.count > 0 ? win.regionLine(qsTr("Second scan: mean %1 · SD %2"), m.second)
                                    : qsTr("Second scan: doesn't reach the region")]
     }
-    // The same two for the corner of a single slice, without what the labels
-    // on it say already: the selected one's label is always there in full.
-    // The panel beside the three planes, with small labels and more room of
-    // its own, says it all.
+    // What the corner says of the measurements: how many are out of sight,
+    // and of the selected one what its label on a single slice doesn't say
+    // already, where it is always there in full.
     readonly property string cornerMeasured: {
         const elsewhere = backend.measurements.items.filter(m => !win.showing(m)).length
         return elsewhere > 0 ? qsTr("%Ln on other slices", "", elsewhere) : ""
@@ -108,6 +109,9 @@ ApplicationWindow {
         if (backend.measurements.unfinished >= 0)
             backend.measurements.cancel()
         win.tool = name
+        win.suggest(name === "ruler" ? qsTr("Ruler: drag from one end to the other")
+                  : name === "region" ? qsTr("Region: drag across the ellipse, Shift for a circle")
+                  : name === "angle" ? qsTr("Angle: drag the first arm to the vertex, then click") : "")
     }
     function toggleTool(name) {
         win.chooseTool(win.tool === name ? "" : name)
@@ -143,7 +147,9 @@ ApplicationWindow {
             return { label: [length], brief: length }
         }
         if (m.kind === "angle") {
-            const degrees = qsTr("%1°").arg(win.number(m.degrees, 1))
+            // A number and its sign read left to right in any language;
+            // alone in a right-to-left line the sign would lead.
+            const degrees = "\u200e" + qsTr("%1°").arg(win.number(m.degrees, 1)) + "\u200e"
             return { label: [degrees], brief: degrees }
         }
         const stats = scan === 1 && m.second !== undefined ? m.second : m
@@ -158,8 +164,11 @@ ApplicationWindow {
     // The measurements a pane draws on the slice it shows, with their labels
     // in the numbers of the scan it shows.
     function annotationsOn(plane, slice, scan) {
-        return backend.measurements.items.filter(m => m.plane === plane && m.slice === slice)
-                                         .map(m => Object.assign(win.plate(m, scan), m))
+        // An angle with one arm has no number to give yet.
+        const waiting = backend.measurements.unfinished
+        return backend.measurements.items.map((m, index) => index === waiting ? Object.assign({ label: [], brief: "" }, m)
+                                                                               : Object.assign(win.plate(m, scan), m))
+                                         .filter(m => m.plane === plane && m.slice === slice)
     }
 
     // Saves the slice with its measurements and the patient's sides on it, in
@@ -233,6 +242,50 @@ ApplicationWindow {
         noticeTimer.restart()
     }
 
+    // Says how to use something for a few seconds, in the corner.
+    function suggest(text) {
+        win.hint = text
+        if (text !== "")
+            hintTimer.restart()
+    }
+
+    // What the keys do that takes more than a line, so that the shortcuts
+    // sheet can do the same.
+    function playOrOpen() {
+        if (backend.loaded)
+            win.playing = !win.playing
+        else
+            backend.chooseScan()
+    }
+    function changeCompare() {
+        if (backend.secondLoaded)
+            backend.cycleCompare()
+        else
+            win.tell(qsTr("Shift+O opens a second scan to compare with this one"))
+    }
+    function fitSecond() {
+        if (backend.secondLoaded)
+            backend.toggleFit()
+        else
+            win.tell(qsTr("Shift+O opens a second scan to compare with this one"))
+    }
+    function chooseSeries(forSecond) {
+        seriesList.forSecond = forSecond
+        seriesList.open()
+    }
+    function removeAll() {
+        const removed = backend.measurements.count - (backend.measurements.unfinished >= 0 ? 1 : 0)
+        backend.measurements.clear()
+        if (removed > 0)
+            win.tell(qsTr("Removed %Ln measurements · Ctrl+Z to undo", "", removed))
+    }
+    function copyMeasurements() {
+        const copied = backend.measurements.copy()
+        if (copied > 0)
+            win.tell(qsTr("Copied %Ln measurements", "", copied))
+    }
+    function showDetails() { details.open() }
+
     // A series' name: its description, or its number when it has none,
     // and for a part of a series cut in parts, which part it is.
     function seriesName(series) {
@@ -282,6 +335,10 @@ ApplicationWindow {
         function onScanChanged() {
             win.playing = false
             win.probed = ({})
+            // A study of several series, or a scan of several volumes, says
+            // once how to get to the others.
+            win.suggest(backend.series.length > 1 ? qsTr("Series %1 of %2 · S to choose").arg(win.number(backend.seriesIndex + 1, 0)).arg(win.number(backend.series.length, 0))
+                      : backend.volumeCount > 1 ? qsTr("Volume %1 of %2 · [ ] to step").arg(win.number(backend.volume + 1, 0)).arg(win.number(backend.volumeCount, 0)) : "")
             single.resetZoom()
             second.resetZoom()
             for (let i = 0; i < panes.count; ++i)
@@ -294,7 +351,22 @@ ApplicationWindow {
         // have; it reads again once the pointer moves.
         function onSecondChanged() {
             win.probed = ({})
+            if (backend.secondLoaded && !win.comparing)
+                win.suggest([qsTr("D to change"), qsTr("F to fit by the pictures"), qsTr("Shift+D to close")].join(" · "))
+            win.comparing = backend.secondLoaded
         }
+        // The three planes say once what a click does there.
+        function onLayoutChanged() {
+            if (backend.layout === 1 && !win.pointingExplained) {
+                win.pointingExplained = true
+                win.suggest(qsTr("Click to move the crosshair, Shift and drag for brightness and contrast"))
+            }
+        }
+    }
+    // A hint is in the language it was given in.
+    Connections {
+        target: translator
+        function onChanged() { win.hint = "" }
     }
     // What was saved beside the scan is said as it opens.
     Connections {
@@ -320,6 +392,7 @@ ApplicationWindow {
     }
 
     Timer { id: noticeTimer; interval: 4000; onTriggered: win.notice = "" }
+    Timer { id: hintTimer; interval: 6000; onTriggered: win.hint = "" }
 
     // Playing stops while the window is in the background.
     Timer {
@@ -337,10 +410,7 @@ ApplicationWindow {
     Shortcut { sequence: "Q"; onActivated: win.close() }
     Shortcut { sequence: "O"; onActivated: win.whenSaved(() => backend.chooseScan()) }
     Shortcut { sequence: "Ctrl+S"; enabled: win.viewing; onActivated: win.saveMeasurements(null) }
-    Shortcut {
-        sequence: "Space"
-        onActivated: backend.loaded ? win.playing = !win.playing : backend.chooseScan()
-    }
+    Shortcut { sequence: "Space"; onActivated: win.playOrOpen() }
     Shortcut { sequence: "1"; enabled: win.viewing; onActivated: backend.plane = 0 }
     Shortcut { sequence: "2"; enabled: win.viewing; onActivated: backend.plane = 1 }
     Shortcut { sequence: "3"; enabled: win.viewing; onActivated: backend.plane = 2 }
@@ -371,24 +441,12 @@ ApplicationWindow {
     // A second scan, to compare with the first: opened, shown in one of four
     // ways, overlaid more or less strongly, and windowed on its own.
     Shortcut { sequence: "Shift+O"; enabled: win.viewing; onActivated: backend.chooseSecondScan() }
-    Shortcut {
-        sequence: "Shift+S"
-        enabled: win.viewing && backend.series.length > 1
-        onActivated: { seriesList.forSecond = true; seriesList.open() }
-    }
+    Shortcut { sequence: "Shift+S"; enabled: win.viewing && backend.series.length > 1; onActivated: win.chooseSeries(true) }
     Shortcut { sequence: "Shift+D"; enabled: win.viewing && (backend.secondLoaded || backend.secondLoading); onActivated: backend.closeSecond() }
-    Shortcut {
-        sequence: "D"
-        enabled: win.viewing
-        onActivated: backend.secondLoaded ? backend.cycleCompare() : win.tell(qsTr("Shift+O opens a second scan to compare with this one"))
-    }
+    Shortcut { sequence: "D"; enabled: win.viewing; onActivated: win.changeCompare() }
     // Fits the second to the first by the pictures, only when asked, and
     // goes back to placing it by position.
-    Shortcut {
-        sequence: "F"
-        enabled: win.viewing
-        onActivated: backend.secondLoaded ? backend.toggleFit() : win.tell(qsTr("Shift+O opens a second scan to compare with this one"))
-    }
+    Shortcut { sequence: "F"; enabled: win.viewing; onActivated: win.fitSecond() }
     Shortcut { sequence: ","; enabled: win.viewing && backend.secondLoaded; onActivated: backend.overlayOpacity = backend.overlayOpacity - 10 }
     Shortcut { sequence: "."; enabled: win.viewing && backend.secondLoaded; onActivated: backend.overlayOpacity = backend.overlayOpacity + 10 }
     Shortcut { sequence: "Shift+H"; enabled: win.viewing && backend.secondLoaded; onActivated: backend.overlayColored = !backend.overlayColored }
@@ -411,12 +469,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Shift+Del"
         enabled: win.viewing && backend.measurements.count > 0
-        onActivated: {
-            const removed = backend.measurements.count - (backend.measurements.unfinished >= 0 ? 1 : 0)
-            backend.measurements.clear()
-            if (removed > 0)
-                win.tell(qsTr("Removed %Ln measurements · Ctrl+Z to undo", "", removed))
-        }
+        onActivated: win.removeAll()
     }
     // An unfinished angle is something to take back too.
     Shortcut {
@@ -432,15 +485,11 @@ ApplicationWindow {
     Shortcut {
         sequences: [StandardKey.Copy]
         enabled: win.viewing && backend.measurements.count > 0
-        onActivated: {
-            const copied = backend.measurements.copy()
-            if (copied > 0)
-                win.tell(qsTr("Copied %Ln measurements", "", copied))
-        }
+        onActivated: win.copyMeasurements()
     }
     Shortcut { sequence: "E"; enabled: win.viewing; onActivated: backend.exportSlice() }
     Shortcut { sequence: "Shift+E"; enabled: win.viewing; onActivated: win.exportAnnotated() }
-    Shortcut { sequence: "S"; enabled: win.viewing && backend.series.length > 1; onActivated: seriesList.open() }
+    Shortcut { sequence: "S"; enabled: win.viewing && backend.series.length > 1; onActivated: win.chooseSeries(false) }
     Shortcut { sequence: "I"; enabled: win.viewing; onActivated: details.open() }
     // Escape puts the ruler away, first the ruler and then the mode.
     // What it puts away is an angle still being drawn, and then the tool;
@@ -500,27 +549,6 @@ ApplicationWindow {
                         readonly property bool sideBySide: backend.secondLoaded && backend.compareMode === 0
                         readonly property real gap: 2
                         readonly property real paneWidth: sideBySide ? (width - gap) / 2 : width
-                        // The plates of text go in the top corners of the
-                        // picture, beside the letter at its top edge. Side by
-                        // side, where that leaves them too narrow to read,
-                        // each spans its own pane instead, below the letter
-                        // and the pane's caption, where a narrow pane has
-                        // black to spare above the slice. They are over the
-                        // picture rather than beside it, so that the slice
-                        // never moves as what they say grows or shrinks.
-                        readonly property real cornerWidth: paneWidth / 2 - 40
-                        readonly property bool across: sideBySide && cornerWidth < 200
-                        // A plate may run down past the letter at the side,
-                        // which moves down out of its way, so long as it
-                        // leaves that letter room; beyond that it scrolls.
-                        function room(top) {
-                            return height - top - 56
-                        }
-                        readonly property var plates: [aboutPlate, showingPlate].map(it => Qt.rect(it.x, it.y, it.width, it.height))
-                        // The plates, in the pixels of a pane.
-                        function platesOver(pane) {
-                            return page.plates.map(r => Qt.rect(r.x - pane.x, r.y - pane.y, r.width, r.height))
-                        }
 
                         // The two panes show the same part of the slice.
                         function share(from, to) {
@@ -546,7 +574,7 @@ ApplicationWindow {
                             x: 0
                             width: page.paneWidth
                             height: page.height
-                            covered: page.platesOver(single)
+                            covered: stage.platesOver(single, stage.plates)
                             planeView: backend.planes[backend.plane]
                             title: win.planes[backend.plane]
                             tool: win.tool
@@ -569,11 +597,14 @@ ApplicationWindow {
                             x: page.paneWidth + page.gap
                             width: page.paneWidth
                             height: page.height
-                            covered: page.platesOver(second)
+                            covered: stage.platesOver(second, stage.plates)
                             planeView: backend.planes[backend.plane]
                             showsSecond: true
                             captioned: true
                             title: backend.secondName
+                            // As the first's plate says the first's.
+                            subtitle: qsTr("Window %1 · Level %2").arg(win.number(backend.secondWindowWidth, 0)).arg(win.number(backend.secondWindowLevel, 0))
+                            subtitleLit: backend.windowScan === 1
                             // Measurements are geometry, so they are drawn,
                             // and can be drawn, in either pane; a region's
                             // label here gives the second's numbers.
@@ -585,263 +616,274 @@ ApplicationWindow {
                             onZoomChanged: page.share(second, single)
                             onOffsetChanged: page.share(second, single)
                         }
-
-                        // What is open, in a corner of the picture, on a dark
-                        // plate so it reads over a zoomed slice. The corner
-                        // follows the language's direction, and stays over
-                        // the first scan's pane.
-                        Rectangle {
-                            id: aboutPlate
-                            objectName: "aboutPlate"
-                            x: win.rightToLeft ? single.x + single.width - width - 8 : single.x + 8
-                            y: page.across ? single.topClear : 8
-                            width: Math.min(page.across ? single.width - 16 : page.cornerWidth, about.implicitWidth + 16)
-                            height: Math.min(page.room(y), about.implicitHeight + 12)
-                            radius: Math.min(4, theme.radius)
-                            color: "#b0000000"
-
-                            Flickable {
-                                id: aboutView
-                                objectName: "aboutView"
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                anchors.topMargin: 6
-                                anchors.bottomMargin: 6
-                                contentWidth: width
-                                contentHeight: about.implicitHeight
-                                interactive: contentHeight > height
-                                clip: interactive
-                                boundsBehavior: Flickable.StopAtBounds
-                                // In the plate's margin, so that it takes no width
-                                // from the text: text that wraps shorter when it is
-                                // narrower would send the bar away, and call it back.
-                                ScrollBar.vertical: QuietScrollBar {
-                                    parent: aboutPlate
-                                    anchors.top: parent.top
-                                    anchors.bottom: parent.bottom
-                                    anchors.right: parent.right
-                                    horizontalPadding: 2
-                                }
-
-                                ScanLines {
-                                    id: about
-                                    objectName: "about"
-                                    width: aboutView.width
-                                    // Across a narrow pane height is what is short, so
-                                    // there the lines fill up.
-                                    room: page.across ? 0 : page.cornerWidth - 16
-                                    alignment: Text.AlignLeft
-                                }
-                            }
-                        }
-
-                        // How it is shown, and what is under the pointer, in
-                        // the opposite corner. Side by side it stays over the
-                        // second scan's pane, which never mirrors, so that
-                        // each pane carries one plate in any language.
-                        Rectangle {
-                            id: showingPlate
-                            objectName: "showingPlate"
-                            LayoutMirroring.enabled: win.rightToLeft && !page.sideBySide
-                            LayoutMirroring.childrenInherit: true
-                            x: win.rightToLeft && !page.sideBySide ? 8 : page.width - width - 8
-                            y: page.across ? second.topClear : 8
-                            width: Math.min(page.across ? second.width - 16 : page.cornerWidth, showing.implicitWidth + 16)
-                            height: Math.min(page.room(y), showing.implicitHeight + 12)
-                            radius: Math.min(4, theme.radius)
-                            color: "#b0000000"
-
-                            Flickable {
-                                id: showingView
-                                objectName: "showingView"
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                anchors.topMargin: 6
-                                anchors.bottomMargin: 6
-                                contentWidth: width
-                                contentHeight: showing.implicitHeight
-                                interactive: contentHeight > height
-                                clip: interactive
-                                boundsBehavior: Flickable.StopAtBounds
-                                ScrollBar.vertical: QuietScrollBar {
-                                    parent: showingPlate
-                                    anchors.top: parent.top
-                                    anchors.bottom: parent.bottom
-                                    anchors.right: parent.right
-                                    horizontalPadding: 2
-                                }
-
-                                ViewLines {
-                                    id: showing
-                                    objectName: "showing"
-                                    width: showingView.width
-                                    room: page.across ? 0 : page.cornerWidth - 16
-                                    alignment: Text.AlignRight
-                                    zoom: single.zoom
-                                    probed: win.probed
-                                    tool: win.tool
-                                    unfinished: backend.measurements.unfinished >= 0
-                                    measured: win.cornerMeasured
-                                    // Side by side in a narrow window, each pane's
-                                    // own label has the numbers, and saying them
-                                    // again here would cover the slice. The
-                                    // range is still given in the other modes.
-                                    selection: page.across && page.paneWidth < 460 && win.selectionShows ? [] : win.cornerSelection
-                                    unsaved: backend.measurements.unsaved
-                                    fileProblem: win.fileProblem
-                                }
-                            }
-                        }
                     }
 
-                    // The three planes, linked through one point: axial top
-                    // left, sagittal top right, coronal below it, and what
-                    // the plates say in the fourth cell, so that the pictures
-                    // stay uncovered. Where each plane sits is part of how it
-                    // is read, so the grid never mirrors; the panel does.
+                    // The three planes, linked through one point: the active
+                    // one large, for working on, and the other two small
+                    // beside it, always in the same order, for seeing where
+                    // the point lies. The keys 1, 2, 3 and Tab, the plane
+                    // buttons below, and a click on a small pane's caption
+                    // choose which is large; pointing in a small pane only
+                    // moves the point, so that nothing jumps under the hand.
+                    // Which side of the patient is where is part of how a
+                    // picture is read, so the panes never mirror.
                     Item {
                         id: grid
                         LayoutMirroring.enabled: false
                         LayoutMirroring.childrenInherit: true
                         readonly property real gap: 2
-                        readonly property real half: (height - gap) / 2
-                        readonly property real cellHeight: half
-                        // When what the panel says doesn't fit its cell, as
-                        // laid out by the panel's twins below, the hint, which
-                        // the shortcuts (?) also give, makes way, and the
-                        // right column takes whatever width the slices on the
-                        // left don't use, which only leaves less black beside
-                        // them. If that is not enough, the scan's sizes, which
-                        // the scan details (I) also give, make way too, and
-                        // the lines close up and run nearer the edges, since
-                        // most languages take more room than English. Past
-                        // that the panel scrolls.
-                        readonly property bool crowded: twin.implicitHeight + 48 > half
-                        readonly property bool brief: crowded && wideTwin.implicitHeight + 32 > half
-                        readonly property real panelMargin: brief ? 10 : crowded ? 16 : 24
-                        readonly property real panelSide: brief ? 12 : 24
-                        // The width the axial and coronal slices are drawn
-                        // at, with the pane's margins either side.
-                        function leftNeeds(plane) {
-                            const view = backend.planes[plane]
-                            return view ? (half - 56) * view.aspect + 56 : width
+                        // The small panes go beside the large one, or below
+                        // it in a tall window: whichever leaves the large
+                        // one's slice, about as wide as it is tall, larger.
+                        readonly property bool beside: Math.min(width * 2 / 3, height) >= Math.min(width, height * 2 / 3)
+                        // Whether either small pane has no room for the words of its
+                        // slice's number, so that neither says them.
+                        readonly property bool brief: {
+                            let any = false
+                            for (let i = 0; i < panes.count; ++i) {
+                                const it = panes.itemAt(i)
+                                any = any || (it !== null && it.wantsBrief)
+                            }
+                            return any
                         }
-                        readonly property real cellWidth: crowded ? Math.max(width * 0.3, Math.min((width - gap) / 2, Math.max(leftNeeds(0), leftNeeds(1))))
-                                                                  : (width - gap) / 2
-                        readonly property real rightWidth: width - gap - cellWidth
+                        readonly property real largeWidth: beside ? Math.round((width - gap) * 2 / 3) : width
+                        readonly property real largeHeight: beside ? height : Math.round((height - gap) * 2 / 3)
+                        readonly property real smallWidth: beside ? width - gap - largeWidth : (width - gap) / 2
+                        readonly property real smallHeight: beside ? (height - gap) / 2 : height - gap - largeHeight
+                        // Axial, sagittal, coronal, less the large one.
+                        readonly property var order: [0, 2, 1].filter(plane => plane !== backend.plane)
 
-                        Rectangle { x: grid.cellWidth; width: grid.gap; height: grid.height; color: "#2a2a2a" }
-                        Rectangle { y: grid.cellHeight; width: grid.width; height: grid.gap; color: "#2a2a2a" }
+                        Rectangle {
+                            x: grid.beside ? grid.largeWidth : 0
+                            y: grid.beside ? 0 : grid.largeHeight
+                            width: grid.beside ? grid.gap : grid.width
+                            height: grid.beside ? grid.height : grid.gap
+                            color: "#2a2a2a"
+                        }
+                        Rectangle {
+                            x: grid.beside ? grid.largeWidth + grid.gap : grid.smallWidth
+                            y: grid.beside ? grid.smallHeight : grid.largeHeight + grid.gap
+                            width: grid.beside ? grid.smallWidth : grid.gap
+                            height: grid.beside ? grid.gap : grid.smallHeight
+                            color: "#2a2a2a"
+                        }
 
                         // Indexed by plane, so that itemAt(backend.plane) is
-                        // the active pane.
+                        // the large pane.
                         Repeater {
                             id: panes
                             model: 3
                             delegate: PlanePane {
                                 required property int index
+                                readonly property bool large: backend.plane === index
+                                // Which of the two small places it has.
+                                readonly property int place: Math.max(0, grid.order.indexOf(index))
                                 objectName: "pane" + index
                                 prefix: "pane" + index + "."
-                                x: index === 2 ? grid.cellWidth + grid.gap : 0
-                                y: index === 1 ? grid.cellHeight + grid.gap : 0
-                                width: index === 2 ? grid.rightWidth : grid.cellWidth
-                                height: grid.cellHeight
-                                margin: 28
+                                x: large ? 0 : grid.beside ? grid.largeWidth + grid.gap : place * (grid.smallWidth + grid.gap)
+                                y: large ? 0 : grid.beside ? place * (grid.smallHeight + grid.gap) : grid.largeHeight + grid.gap
+                                width: large ? grid.largeWidth : grid.smallWidth
+                                height: large ? grid.largeHeight : grid.smallHeight
+                                margin: large ? 36 : 28
+                                covered: large ? stage.platesOver(this, stage.plates) : []
                                 planeView: backend.planes[index]
                                 title: win.planes[index]
                                 linked: true
-                                active: backend.plane === index
+                                captioned: !large
+                                briefly: grid.brief
                                 crosshairShown: win.crosshair
                                 tool: win.tool
                                 annotations: win.annotationsOn(index, planeView.slice, win.shownScan)
                                 onProbed: voxel => win.probed = voxel
+                                onChosen: backend.plane = index
                             }
                         }
+                    }
+                }
 
-                        // What is open and how it shows, as a quiet panel
-                        // that reads in the language's direction.
-                        Item {
-                            objectName: "panel"
-                            x: grid.cellWidth + grid.gap
-                            y: grid.cellHeight + grid.gap
-                            width: grid.rightWidth
-                            height: grid.cellHeight
-                            clip: true
-                            LayoutMirroring.enabled: win.rightToLeft
-                            LayoutMirroring.childrenInherit: true
+                // The pane the plates of text are over: the single one, or
+                // the large one of the three. Side by side the second plate
+                // goes over the second scan's pane, so that each pane carries
+                // what is said of its own scan.
+                readonly property Item firstPane: win.activePane
+                readonly property Item lastPane: backend.layout === 0 && page.sideBySide ? second : win.activePane
+                // The plates go in the top corners of the picture, beside
+                // the letter at its top edge. Side by side in a narrow
+                // window, where that leaves the second too narrow to read,
+                // it spans its pane instead, below the letter and the
+                // pane's caption, where a narrow pane has black to spare
+                // above the slice. They are over the picture rather than
+                // beside it, so that the slice never moves as what they say
+                // grows or shrinks.
+                readonly property real cornerWidth: firstPane.width / 2 - 40
+                readonly property bool across: backend.layout === 0 && page.sideBySide && cornerWidth < 150
+                // A plate may run down past the letter at the side, which
+                // moves down out of its way, so long as it leaves that
+                // letter room; beyond that it scrolls.
+                function room(pane, top) {
+                    return pane.y + pane.height - top - 56
+                }
+                readonly property var plates: [aboutPlate, showingPlate, probePlate].map(it => it.visible ? Qt.rect(it.x, it.y, it.width, it.height) : Qt.rect(0, 0, 0, 0))
+                // The plates, in the pixels of a pane.
+                function platesOver(pane, plates) {
+                    return plates.filter(r => r.width > 0).map(r => Qt.rect(r.x - pane.x, r.y - pane.y, r.width, r.height))
+                }
 
-                            Flickable {
-                                id: panelView
-                                objectName: "panelView"
-                                anchors.fill: parent
-                                contentWidth: width
-                                contentHeight: Math.max(height, panelLines.implicitHeight + 2 * grid.panelMargin)
-                                interactive: contentHeight > height
-                                boundsBehavior: Flickable.StopAtBounds
-                                ScrollBar.vertical: QuietScrollBar {}
+                // What is open and how it is shown, in a corner of the
+                // picture, on a dark plate so it reads over a zoomed slice.
+                // The corner follows the language's direction, and stays over
+                // the first scan's pane.
+                Rectangle {
+                    id: aboutPlate
+                    objectName: "aboutPlate"
+                    visible: backend.loaded
+                    x: win.rightToLeft ? stage.firstPane.x + stage.firstPane.width - width - 6 : stage.firstPane.x + 6
+                    y: stage.firstPane.y + 6
+                    width: Math.min(stage.cornerWidth, about.implicitWidth + 12)
+                    height: Math.min(stage.room(stage.firstPane, y), about.implicitHeight + 8)
+                    radius: Math.min(4, theme.radius)
+                    color: "#b0000000"
 
-                                ColumnLayout {
-                                    id: panelLines
-                                    x: grid.panelSide
-                                    y: grid.panelMargin
-                                    width: panelView.width - 2 * grid.panelSide
-                                    // The hint, when there is room for it, at the foot.
-                                    height: grid.crowded ? implicitHeight : panelView.contentHeight - 2 * grid.panelMargin
-                                    spacing: grid.brief ? 6 : 14
-
-                                    ScanLines {
-                                        id: panelAbout
-                                        Layout.fillWidth: true
-                                        prefix: "panel."
-                                        alignment: Text.AlignLeft
-                                        brief: grid.brief
-                                        spacing: grid.brief ? 0 : 2
-                                    }
-                                    ViewLines {
-                                        id: panelShowing
-                                        Layout.fillWidth: true
-                                        prefix: "panel."
-                                        alignment: Text.AlignLeft
-                                        spacing: grid.brief ? 0 : 2
-                                        zoom: win.activePane.zoom
-                                        probed: win.probed
-                                        tool: win.tool
-                                        unfinished: backend.measurements.unfinished >= 0
-                                        measured: win.measuredLine
-                                        selection: win.selectionLines
-                                        unsaved: backend.measurements.unsaved
-                                        fileProblem: win.fileProblem
-                                    }
-                                    Item { Layout.fillHeight: true; visible: panelHint.visible }
-                                    Label {
-                                        id: panelHint
-                                        objectName: "panel.hint"
-                                        Layout.fillWidth: true
-                                        visible: !grid.crowded
-                                        text: qsTr("Click to move the crosshair, Shift and drag for brightness and contrast")
-                                        color: "#808080"
-                                        // A notice takes its place for as long as it shows.
-                                        opacity: noticePlate.visible ? 0 : 1
-                                        horizontalAlignment: Text.AlignLeft
-                                        wrapMode: Text.Wrap
-                                    }
-                                }
-                                // The panel's lines as they would be, laid out
-                                // but never seen: in a cell of their own with
-                                // the hint, and in the wider one without it.
-                                PanelTwin {
-                                    id: twin
-                                    width: (grid.width - grid.gap) / 2 - 48
-                                    hint: panelHint.text
-                                }
-                                PanelTwin {
-                                    id: wideTwin
-                                    width: grid.rightWidth - 48
-                                }
-                            }
+                    Flickable {
+                        id: aboutView
+                        objectName: "aboutView"
+                        anchors.fill: parent
+                        anchors.leftMargin: 6
+                        anchors.rightMargin: 6
+                        anchors.topMargin: 4
+                        anchors.bottomMargin: 4
+                        contentWidth: width
+                        contentHeight: about.implicitHeight
+                        interactive: contentHeight > height
+                        clip: interactive
+                        boundsBehavior: Flickable.StopAtBounds
+                        // In the plate's margin, so that it takes no width
+                        // from the text: text that wraps shorter when it is
+                        // narrower would send the bar away, and call it back.
+                        ScrollBar.vertical: QuietScrollBar {
+                            parent: aboutPlate
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.right: parent.right
+                            horizontalPadding: 2
                         }
+
+                        ScanLines {
+                            id: about
+                            objectName: "about"
+                            width: aboutView.width
+                            room: stage.cornerWidth - 12
+                            alignment: Text.AlignLeft
+                            zoom: win.activePane.zoom
+                            fitted: win.activePane.fitted
+                            unsaved: backend.measurements.unsaved
+                        }
+                    }
+                }
+
+                // What there is to say for now, in the opposite corner: the
+                // second scan, a measurement, a tool, what is under the
+                // pointer. Gone when there is nothing. Side by side it stays
+                // over the second scan's pane, which never mirrors, so that
+                // each pane carries one plate in any language.
+                Rectangle {
+                    id: showingPlate
+                    objectName: "showingPlate"
+                    readonly property bool mirrored: win.rightToLeft && !(backend.layout === 0 && page.sideBySide)
+                    visible: backend.loaded && showing.said
+                    LayoutMirroring.enabled: mirrored
+                    LayoutMirroring.childrenInherit: true
+                    x: mirrored ? stage.lastPane.x + 6 : stage.lastPane.x + stage.lastPane.width - width - 6
+                    y: stage.lastPane.y + (stage.across ? stage.lastPane.topClear : 6)
+                    width: Math.min(stage.across ? stage.lastPane.width - 12 : stage.cornerWidth, showing.implicitWidth + 12)
+                    height: Math.min(stage.room(stage.lastPane, y), showing.implicitHeight + 8)
+                    radius: Math.min(4, theme.radius)
+                    color: "#b0000000"
+
+                    Flickable {
+                        id: showingView
+                        objectName: "showingView"
+                        anchors.fill: parent
+                        anchors.leftMargin: 6
+                        anchors.rightMargin: 6
+                        anchors.topMargin: 4
+                        anchors.bottomMargin: 4
+                        contentWidth: width
+                        contentHeight: showing.implicitHeight
+                        interactive: contentHeight > height
+                        clip: interactive
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: QuietScrollBar {
+                            parent: showingPlate
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.right: parent.right
+                            horizontalPadding: 2
+                        }
+
+                        ViewLines {
+                            id: showing
+                            objectName: "showing"
+                            width: showingView.width
+                            room: stage.across ? 0 : stage.cornerWidth - 12
+                            alignment: Text.AlignRight
+                            // Its own pane's caption names the second scan.
+                            named: !(backend.layout === 0 && page.sideBySide)
+                            tool: win.tool
+                            unfinished: backend.measurements.unfinished >= 0
+                            hint: win.hint
+                            measured: win.cornerMeasured
+                            // The small panes' labels are brief, so with the
+                            // three planes the selected one is said in full.
+                            // Side by side in a narrow window, each pane's
+                            // own label has the numbers, and saying them
+                            // again here would cover the slice.
+                            selection: backend.layout === 1 && !win.selectionShows ? win.selectionLines
+                                     : stage.across && page.paneWidth < 460 && win.selectionShows ? [] : win.cornerSelection
+                            fileProblem: win.fileProblem
+                        }
+                    }
+                }
+
+                // What is under the pointer, always in the same place: the
+                // foot of the first pane, in its first corner, or across it
+                // above the letter there where the corner is too narrow for
+                // a number to stay whole.
+                Rectangle {
+                    id: probePlate
+                    objectName: "probePlate"
+                    readonly property string said: win.probed.value === undefined ? ""
+                        : win.probed.second !== undefined
+                        ? qsTr("Voxel %1, %2, %3 · Value %4, second scan %5").arg(win.number(win.probed.x + 1, 0)).arg(win.number(win.probed.y + 1, 0)).arg(win.number(win.probed.z + 1, 0)).arg(win.value(win.probed.value)).arg(win.value(win.probed.second))
+                        // Where the second scan doesn't reach it has no value to give.
+                        : win.probed.outsideSecond
+                        ? qsTr("Voxel %1, %2, %3 · Value %4, outside the second scan").arg(win.number(win.probed.x + 1, 0)).arg(win.number(win.probed.y + 1, 0)).arg(win.number(win.probed.z + 1, 0)).arg(win.value(win.probed.value))
+                        : qsTr("Voxel %1, %2, %3 · Value %4").arg(win.number(win.probed.x + 1, 0)).arg(win.number(win.probed.y + 1, 0)).arg(win.number(win.probed.z + 1, 0)).arg(win.value(win.probed.value))
+                    // Its widest item, which no row can be narrower than.
+                    readonly property real widest: Math.max(...said.split(" · ").map(part => probeMetrics.advanceWidth(part)))
+                    readonly property bool across: widest > stage.cornerWidth - 12
+                    readonly property real room: (across ? stage.firstPane.width - 12 : stage.cornerWidth) - 12
+                    visible: backend.loaded && said !== ""
+                    x: win.rightToLeft ? stage.firstPane.x + stage.firstPane.width - width - 6 : stage.firstPane.x + 6
+                    y: stage.firstPane.y + stage.firstPane.height - height - (across ? 34 : 6)
+                    width: Math.min(room, probe.implicitWidth) + 12
+                    height: probe.implicitHeight + 8
+                    radius: Math.min(4, theme.radius)
+                    color: "#b0000000"
+
+                    FontMetrics { id: probeMetrics; font: probe.font }
+                    Label {
+                        id: probe
+                        objectName: "probe"
+                        x: 6
+                        y: 4
+                        width: parent.width - 12
+                        text: Stage.line(probePlate.said, win.rightToLeft, probePlate.room, text => probeMetrics.advanceWidth(text))
+                        color: "#e0e0e0"
+                        font.features: { "tnum": 1 }
+                        horizontalAlignment: win.rightToLeft ? Text.AlignRight : Text.AlignLeft
+                        // A number cut short would read as another number.
+                        wrapMode: Text.Wrap
                     }
                 }
 
@@ -856,7 +898,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         text: qsTr("Open an MRI scan")
-                        font.pixelSize: 28
+                        font.pixelSize: Math.round(28 * win.em)
                         wrapMode: Text.Wrap
                     }
                     Label {
@@ -915,15 +957,14 @@ ApplicationWindow {
                 Rectangle {
                     id: noticePlate
                     objectName: "noticePlate"
-                    // In the three planes it goes in the fourth cell, at the
-                    // foot, where it covers no picture and no line between.
-                    readonly property bool inPanel: backend.loaded && backend.layout === 1
-                    readonly property real room: inPanel ? grid.rightWidth : parent.width
+                    // With the three planes it goes at the foot of the
+                    // large one, where it covers no line between panes.
+                    readonly property Item over: backend.loaded && backend.layout === 1 ? win.activePane : null
+                    readonly property real room: over ? over.width : parent.width
                     visible: errorLabel.text !== ""
-                    x: (inPanel ? grid.cellWidth + grid.gap : 0) + (room - width) / 2
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: inPanel ? 16 : 36
-                    width: Math.min(room - (inPanel ? 24 : 64), errorLabel.implicitWidth + 32)
+                    x: (over ? over.x : 0) + (room - width) / 2
+                    y: (over ? over.y + over.height : parent.height) - height - 36
+                    width: Math.min(room - 64, errorLabel.implicitWidth + 32)
                     height: errorLabel.height + 20
                     radius: theme.radius
                     color: theme.background
@@ -948,7 +989,7 @@ ApplicationWindow {
             // Where in the scan the view is.
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 56
+                Layout.preferredHeight: Math.round(56 * win.em)
                 visible: backend.loaded
                 color: theme.background
 
@@ -967,7 +1008,7 @@ ApplicationWindow {
                                 required property string modelData
                                 readonly property bool current: backend.plane === index
                                 width: planeLabel.implicitWidth + 24
-                                height: 32
+                                height: Math.round(32 * win.em)
                                 radius: Math.min(4, theme.radius)
                                 color: current ? theme.accent : "transparent"
 
@@ -998,7 +1039,20 @@ ApplicationWindow {
 
                     Label {
                         objectName: "position"
+                        // Figures of one width, so that the bar keeps still
+                        // as the slices go by.
+                        id: position
+                        font.features: { "tnum": 1 }
                         text: qsTr("Slice %1 of %2").arg(win.number(backend.slice + 1, 0)).arg(win.number(backend.sliceCount, 0))
+                        // As wide as at the last slice, whose number has the
+                        // most figures, so the slider's end keeps still too.
+                        Layout.preferredWidth: Math.ceil(Math.max(implicitWidth, widest.advanceWidth))
+                        horizontalAlignment: Text.AlignRight
+                        TextMetrics {
+                            id: widest
+                            font: position.font
+                            text: qsTr("Slice %1 of %2").arg(win.number(backend.sliceCount, 0)).arg(win.number(backend.sliceCount, 0))
+                        }
                     }
 
                     ShortcutsHint {
@@ -1011,7 +1065,7 @@ ApplicationWindow {
         }
     }
 
-    ShortcutsHelp { id: help }
+    ShortcutsHelp { id: help; host: win }
 
     // The series of the study, to open another, or to compare one with the
     // open one. Its keys are shortcuts of its own, which work while it is
@@ -1151,7 +1205,7 @@ ApplicationWindow {
         id: hint
         property bool named: true
         implicitWidth: hintRow.implicitWidth
-        implicitHeight: 32
+        implicitHeight: Math.round(32 * win.em)
         opacity: hintArea.containsMouse ? 1 : 0.7
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("Shortcuts")
@@ -1162,8 +1216,8 @@ ApplicationWindow {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
             Rectangle {
-                width: 22
-                height: 22
+                width: Math.round(22 * win.em)
+                height: width
                 radius: Math.min(4, theme.radius)
                 color: "transparent"
                 border.color: theme.foreground
@@ -1182,42 +1236,6 @@ ApplicationWindow {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: help.open()
-        }
-    }
-
-    // The grid's panel's lines, laid out to see how tall they are, never
-    // shown; with the hint below them when it is given.
-    component PanelTwin: ColumnLayout {
-        id: twinLines
-        property string hint: ""
-        opacity: 0
-        enabled: false
-        spacing: 14
-
-        ScanLines {
-            Layout.fillWidth: true
-            prefix: "twin."
-            alignment: Text.AlignLeft
-        }
-        ViewLines {
-            Layout.fillWidth: true
-            prefix: "twin."
-            alignment: Text.AlignLeft
-            zoom: win.activePane.zoom
-            probed: win.probed
-            tool: win.tool
-            unfinished: backend.measurements.unfinished >= 0
-            measured: win.measuredLine
-            selection: win.selectionLines
-            unsaved: backend.measurements.unsaved
-            fileProblem: win.fileProblem
-        }
-        Item { visible: twinLines.hint !== "" }
-        Label {
-            Layout.fillWidth: true
-            visible: text !== ""
-            text: twinLines.hint
-            wrapMode: Text.Wrap
         }
     }
 }

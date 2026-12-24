@@ -332,7 +332,7 @@ Popup {
             topPadding: 20
             bottomPadding: 8
             text: qsTr("Scan details")
-            font.pixelSize: 20
+            font.pixelSize: Math.round(20 * panel.font.pixelSize / 14)
             horizontalAlignment: Text.AlignLeft
             elide: Text.ElideRight
         }
@@ -342,7 +342,7 @@ Popup {
             objectName: "detailsView"
             // The window is at least 720 by 600, and the panel scrolls when
             // what it holds is taller than the room it has.
-            Layout.preferredWidth: Math.min((panel.parent ? panel.parent.width : 640) - 96, 580)
+            Layout.preferredWidth: Math.min((panel.parent ? panel.parent.width : 640) - 96, Math.round(640 * panel.font.pixelSize / 14))
             Layout.preferredHeight: Math.min((panel.parent ? panel.parent.height : 480) - 108 - title.height, contentHeight)
             Layout.fillHeight: true
             contentWidth: width
@@ -373,9 +373,9 @@ Popup {
                             topPadding: section.index === 0 ? 4 : 16
                             bottomPadding: 2
                             text: section.modelData.title
-                            color: theme.accent
+                            opacity: 0.6
                             font.bold: true
-                            font.pixelSize: 12
+                            font.pixelSize: Math.round(12 * panel.font.pixelSize / 14)
                             font.capitalization: Font.AllUppercase
                             font.letterSpacing: 0.6
                             horizontalAlignment: Text.AlignLeft
@@ -391,7 +391,7 @@ Popup {
 
                                 Label {
                                     objectName: "detail-" + row.modelData.key + "-label"
-                                    Layout.preferredWidth: Math.min(200, body.width * 0.4)
+                                    Layout.preferredWidth: Math.min(Math.round(200 * panel.font.pixelSize / 14), body.width * 0.4)
                                     Layout.alignment: Qt.AlignBaseline
                                     text: row.modelData.label
                                     opacity: 0.7

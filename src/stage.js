@@ -37,8 +37,22 @@ function item(text, rightToLeft, room) {
 }
 
 // A line of items with dots between them. Isolated items don't say which way
-// their line runs, so a right-to-left one starts with a mark that does.
-function line(text, rightToLeft, room) {
-    const items = text.split(" · ").map(part => item(part, rightToLeft, room)).join(" · ")
-    return rightToLeft && text !== "" ? "\u200f" + items : items
+// their line runs, so a right-to-left one starts with a mark that does. Where
+// `width` tells how wide a text is and the line has more than its `room`, it
+// breaks at its dots and drops them there, so that none is left hanging at
+// the end of a row.
+function line(text, rightToLeft, room, width) {
+    const items = text.split(" · ").map(part => item(part, rightToLeft, room))
+    const mark = rightToLeft && text !== "" ? "\u200f" : ""
+    if (!(room > 0) || !width || items.length < 2)
+        return mark + items.join(" · ")
+    const rows = [items[0]]
+    for (const next of items.slice(1)) {
+        const longer = rows[rows.length - 1] + " · " + next
+        if (width(mark + longer) <= room)
+            rows[rows.length - 1] = longer
+        else
+            rows.push(next)
+    }
+    return rows.map(row => mark + row).join("\n")
 }

@@ -592,6 +592,14 @@ void Backend::step(int slices) {
     setSlice(slice() + slices);
 }
 
+void Backend::stepPlane(int plane, int slices) {
+    if (!m_volume || plane < 0 || plane > 2)
+        return;
+    int to[3] = {m_slice[0], m_slice[1], m_slice[2]};
+    to[plane] = std::clamp(to[plane] + slices, 0, scan::sliceCount(*m_volume, plane) - 1);
+    moveTo(to);
+}
+
 void Backend::advance() {
     if (m_volume)
         setSlice((slice() + 1) % sliceCount());
