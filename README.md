@@ -145,7 +145,7 @@ bin/test                                 # builds, then runs the tests offscreen
 cmake --install build --prefix ~/.local  # puts it in the app launcher, and offers it for .nii and DICOM files
 ```
 
-It needs `cmake`, a C++ compiler, `qt6-base`, `qt6-declarative`, `qt6-svg`, `qt6-wayland`, `zlib`, and `ffmpeg` (for compressed DICOM, and for the tests), all part of Omarchy. The tests also need a font that has Arabic, such as `noto-fonts`.
+It needs `cmake`, a C++ compiler, `qt6-base`, `qt6-declarative`, `qt6-svg`, `qt6-wayland`, `zlib`, and `ffmpeg` (for compressed DICOM, and for the tests), all part of Omarchy. The tests also need `ttf-liberation`, the font they lay the window out in, and `noto-fonts` for its Arabic.
 
 ## License
 

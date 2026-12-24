@@ -32,7 +32,7 @@ jobs:
             echo "::notice::No package in omarchy-pkgs yet, so its dependencies are taken from this workflow."
             depends=(ffmpeg hicolor-icon-theme qt6-base qt6-declarative qt6-svg qt6-wayland xdg-desktop-portal zlib)
             makedepends=(cmake gcc make)
-            checkdepends=(noto-fonts)
+            checkdepends=(noto-fonts ttf-liberation)
           elif [[ $status == 200 ]]; then
             source "$RUNNER_TEMP/PKGBUILD"
           else

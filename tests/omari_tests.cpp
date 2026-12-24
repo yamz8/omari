@@ -30,6 +30,7 @@
 #include <QProcess>
 #include <QSignalSpy>
 #include <QClipboard>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QtEndian>
 #include <zlib.h>
@@ -887,6 +888,14 @@ class OmariTests : public QObject {
 
 private slots:
     void initTestCase() {
+        // How much fits a window depends on the font, so the tests lay text
+        // out in the ones Omarchy uses, whatever this computer's are.
+        const QStringList families{"Liberation Sans", "Noto Naskh Arabic"};
+        for (const QString &family : families)
+            QVERIFY2(QFontDatabase::hasFamily(family), qPrintable("the tests need the font " + family));
+        QFont font = QGuiApplication::font();
+        font.setFamilies(families);
+        QGuiApplication::setFont(font);
         QQuickStyle::setStyle("Material");
         qmlRegisterType<SliceItem>("Omari", 1, 0, "SliceView");
     }
@@ -4527,7 +4536,8 @@ private slots:
     // a region selected, a tool chosen and a voxel under the pointer.
     // Nothing that says something overlaps anything else that does, and all
     // of it is inside the window. OMARI_GRAB_DIR, when set, is where a
-    // picture of each is saved.
+    // picture of each is saved, and OMARI_LANGUAGES ("fr,ta") is which
+    // languages are tried in place of the three.
     void windowFitsEverySize() {
         QTemporaryDir dir;
         QVERIFY(write(dir.path() + "/language", "en\n"));
@@ -4577,7 +4587,8 @@ private slots:
         // it shares the screen, as Hyprland does at 561 by 583.
         window->setMinimumSize(QSize(0, 0));
         const QList<QSize> sizes = {{561, 583}, {720, 600}, {900, 700}, {1134, 583}, {1400, 900}};
-        const QStringList languages = {"en", "de", "ar"};
+        const QString others = qEnvironmentVariable("OMARI_LANGUAGES");
+        const QStringList languages = others.isEmpty() ? QStringList{"en", "de", "ar"} : others.split(',');
         // Each layout: whether a second scan is open, the layout, and how the
         // pair shows.
         struct Layout {
@@ -4819,12 +4830,24 @@ private slots:
         QTRY_VERIFY(fits());
         QVERIFY(showing(content, "Næste plan"));
         close();
+        // Arabic's lines are half as tall again, so there it takes a larger
+        // window, and one column scrolls in the smallest.
         QVERIFY(write(dir.path() + "/language", "ar\n"));
         QTRY_COMPARE(translator.language(), QString("ar"));
         open();
-        QTRY_VERIFY(fits());
+        QTRY_VERIFY(!help->property("twoColumns").toBool());
+        QCOMPARE(section(0)->x(), section(5)->x());
+        QVERIFY(view->property("contentHeight").toDouble() > view->height());
+        close();
+        window->resize(1000, 900);
+        QTRY_COMPARE(window->size(), QSize(1000, 900));
+        open();
+        QTRY_VERIFY(help->property("twoColumns").toBool());
+        QTRY_VERIFY(view->property("contentHeight").toDouble() <= view->height() + 0.5);
         QVERIFY(section(0)->x() > section(5)->x());
         close();
+        window->resize(720, 600);
+        QTRY_COMPARE(window->size(), QSize(720, 600));
         QVERIFY(write(dir.path() + "/language", "en\n"));
         QTRY_COMPARE(translator.language(), QString("en"));
 
@@ -6426,6 +6449,28 @@ private slots:
         QVERIFY(QImage(file).width() >= 1024);
         QCOMPARE(runOmari({"export", shown.dir.path() + "/scan.nii", file, "--slice", "3"}, &out, &errors), 0);
         QCOMPARE(QImage(file).size(), QSize(40, 30));
+    }
+
+    void numbersAreWrittenAsOmarchyWritesThem() {
+        // Omarchy writes Arabic with Western digits, where Qt's own Arabic
+        // has others: counts and measures must agree.
+        QTemporaryDir omarchy;
+        QVERIFY(QDir(omarchy.path()).mkpath("default/i18n"));
+        QVERIFY(write(omarchy.path() + "/default/i18n/locales.json", "{\"ar\": {\"formatLocale\": \"ar_AE\"}}"));
+        const QByteArray before = qgetenv("OMARCHY_PATH");
+        const bool wasSet = qEnvironmentVariableIsSet("OMARCHY_PATH");
+        const auto restore = qScopeGuard([&] {
+            wasSet ? qputenv("OMARCHY_PATH", before) : qunsetenv("OMARCHY_PATH");
+            QLocale::setDefault(QLocale("en_US"));
+        });
+        qputenv("OMARCHY_PATH", omarchy.path().toUtf8());
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        QVERIFY(write(shown.dir.path() + "/language", "ar\n"));
+        QTRY_COMPARE(shown.translator.language(), QString("ar"));
+        QTRY_VERIFY2(shown.text("position").contains('2'), qPrintable(shown.text("position")));
+        QTRY_VERIFY2(shown.text("size").contains('4'), qPrintable(shown.text("size")));
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
     void theDesktopOffersOmariForItsFiles() {
