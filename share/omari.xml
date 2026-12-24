@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- NIfTI scans, which shared-mime-info doesn't know. Without a type of their
+     own, a file manager takes them for plain data or a gzip archive, and
+     never offers Omari for them. DICOM's type is known already. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-nifti">
+    <comment>NIfTI image</comment>
+    <magic priority="50">
+      <match type="string" offset="344" value="n+1\0"/>
+    </magic>
+    <glob pattern="*.nii"/>
+  </mime-type>
+  <mime-type type="application/x-nifti-gz">
+    <comment>NIfTI image (gzip-compressed)</comment>
+    <sub-class-of type="application/gzip"/>
+    <glob pattern="*.nii.gz"/>
+  </mime-type>
+</mime-info>

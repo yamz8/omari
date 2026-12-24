@@ -41,19 +41,24 @@ QImage overlay(const QImage &base, const Volume &top, int plane, int slice, doub
                                 : plane == 1 ? top.at(column, slice, top.nz - 1 - row)
                                              : top.at(slice, column, top.nz - 1 - row);
             const int g = under[column];
+            // How far into its window the value is; a scan stored with its
+            // lowest value white is turned over, as renderSlice does.
+            const double along = (double(value) - low) / width;
+            const double t = top.inverted ? 1 - along : along;
             // Where the second has no value (outside what it covers) the
             // first shows as it is, in either way of showing; in colour, so
             // does the second's low end.
-            if (std::isnan(value) || (colored && !(value > low))) {
+            if (std::isnan(value) || (colored && !(t > 0))) {
                 line[column] = qRgb(g, g, g);
                 continue;
             }
             if (colored) {
-                const QRgb c = hot(std::isfinite(value) ? (value - low) / width : 1.0);
+                const QRgb c = hot(std::min(t, 1.0));
                 line[column] = qRgb(mix(g, qRed(c), strength), mix(g, qGreen(c), strength), mix(g, qBlue(c), strength));
             } else {
                 // The same gray renderSlice would give the second alone.
-                const int second = int(std::clamp((value - low) * scale, 0.0, 255.0));
+                const double shown = std::clamp((value - low) * scale, 0.0, 255.0);
+                const int second = int(top.inverted ? 255.0 - shown : shown);
                 const int v = mix(g, second, strength);
                 line[column] = qRgb(v, v, v);
             }

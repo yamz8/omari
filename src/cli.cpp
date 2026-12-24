@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "picture.h"
 #include "register.h"
 #include "sidecar.h"
 #include "volume.h"
@@ -40,6 +41,7 @@ QString reason(const LoadResult &result, const QString &path) {
            : e == "color"        ? "A color image, not a scan"
            : e == "unsupported"  ? "omari can't read " + result.detail + " files"
            : e == "truncated"    ? "The scan is cut short or damaged" + (result.detail.isEmpty() ? "" : ": " + result.detail)
+           : e == "too-large"    ? "The scan is too large for this computer's memory, or damaged" + (result.detail.isEmpty() ? "" : ": " + result.detail)
            : e == "empty-folder" ? "No DICOM images in " + path
            : e == "ffmpeg"       ? "Reading " + result.detail + " images needs ffmpeg"
            : e == "apart"        ? "The scans don't overlap: " + path + " lies wholly outside the first"
@@ -113,6 +115,58 @@ QString sidecarReason(const sidecar::Read &read, const QString &file) {
                               : file + " is damaged";
 }
 
+// The voxel's size along each axis, null where the file doesn't give it.
+QJsonArray voxelSizes(const Volume &v) {
+    const double size[3] = {v.sx, v.sy, v.sz};
+    QJsonArray sizes;
+    for (int a = 0; a < 3; ++a)
+        sizes << (v.sized[a] ? QJsonValue(size[a]) : QJsonValue(QJsonValue::Null));
+    return sizes;
+}
+
+// Puts a length or an area under the name of its unit, millimeters or where
+// the file doesn't say how large a pixel is, pixels, with the other null.
+void insertMeasured(QJsonObject *json, const char *mm, const char *px, double value, bool inMillimeters) {
+    json->insert(mm, inMillimeters ? QJsonValue(value) : QJsonValue(QJsonValue::Null));
+    if (!inMillimeters)
+        json->insert(px, value);
+}
+
+// The saved measurements on one slice, labeled as the window labels them.
+QVariantList annotationsOn(const Volume &v, int plane, int slice, int volume, const QList<sidecar::Entry> &entries) {
+    const char *unit = scan::inMillimeters(v, plane) ? "mm" : "px";
+    QVariantList out;
+    for (const sidecar::Entry &e : entries) {
+        if (e.plane != plane || e.slice != slice)
+            continue;
+        const QList<QPointF> &p = e.points;
+        QVariantList points;
+        for (const QPointF &point : p)
+            points << point;
+        QStringList label;
+        QString brief;
+        if (e.kind == 0) {
+            brief = QString("%1 %2").arg(scan::distance(v, plane, p[0], p[1]), 0, 'f', 1).arg(unit);
+            label << brief;
+        } else if (e.kind == 1) {
+            brief = QString("%1°").arg(scan::angle(v, plane, p[0], p[1], p[2]), 0, 'f', 1);
+            label << brief;
+        } else {
+            const QPointF center = (p[0] + p[1]) / 2;
+            const scan::RegionStats s = scan::ellipseStats(v, plane, slice, volume, center.x(), center.y(),
+                                                           std::abs(p[1].x() - p[0].x()) / 2, std::abs(p[1].y() - p[0].y()) / 2);
+            if (s.count > 0) {
+                brief = QString("Mean %1").arg(s.mean, 0, 'g', 4);
+                label << brief + QString(" · SD %1").arg(s.sd, 0, 'g', 3);
+            }
+            label << QString("%1 %2² · %3 voxels").arg(s.area, 0, 'f', s.area < 10 ? 1 : 0).arg(unit).arg(s.count);
+        }
+        out << QVariantMap{{"kind", sidecar::kindName(e.kind)}, {"points", points}, {"handles", points},
+                           {"label", label}, {"brief", brief}};
+    }
+    return out;
+}
+
 int info(const QStringList &arguments) {
     QCommandLineParser parser;
     parser.setApplicationDescription("Describe a scan: its size, voxels, and the series beside it.");
@@ -143,16 +197,20 @@ int info(const QStringList &arguments) {
                                   {"plane", s.plane >= 0 ? QJsonValue(planes[s.plane]) : QJsonValue(QJsonValue::Null)},
                                   {"part", s.part > 0 ? QJsonValue(s.part) : QJsonValue(QJsonValue::Null)}};
         }
+        QJsonArray windows;
+        for (const ValueWindow &w : v.windows)
+            windows << QJsonObject{{"name", w.name}, {"width", w.width}, {"level", w.level}};
         print(QJsonObject{{"description", v.description},
                           {"modality", v.modality},
                           {"size", QJsonArray{v.nx, v.ny, v.nz}},
                           {"volumes", v.nt},
-                          {"voxel_mm", QJsonArray{v.sx, v.sy, v.sz}},
+                          {"voxel_mm", voxelSizes(v)},
                           {"oriented", v.oriented},
                           {"slices", QJsonObject{{"axial", v.nz}, {"coronal", v.ny}, {"sagittal", v.nx}}},
                           {"min", v.min},
                           {"max", v.max},
                           {"window", QJsonObject{{"width", v.high - v.low}, {"level", (v.high + v.low) / 2.0}}},
+                          {"file_windows", windows},
                           {"origin_mm", v.located ? QJsonValue(QJsonArray{v.origin[0], v.origin[1], v.origin[2]})
                                                   : QJsonValue(QJsonValue::Null)},
                           {"details", details},
@@ -165,10 +223,17 @@ int info(const QStringList &arguments) {
     }
     if (!v.description.isEmpty())
         print(stdout, v.description);
-    print(stdout, QString("%1 x %2 x %3 voxels of %4 x %5 x %6 mm").arg(v.nx).arg(v.ny).arg(v.nz).arg(v.sx).arg(v.sy).arg(v.sz));
+    auto size = [](double mm, bool known) { return known ? QString::number(mm) : QString("?"); };
+    print(stdout, QString("%1 x %2 x %3 voxels of %4 x %5 x %6 mm").arg(v.nx).arg(v.ny).arg(v.nz)
+                      .arg(size(v.sx, v.sized[0]), size(v.sy, v.sized[1]), size(v.sz, v.sized[2])));
+    if (!v.sized[0] || !v.sized[1] || !v.sized[2])
+        print(stdout, "The file doesn't give the voxel's size: lengths across it are in pixels");
     if (v.nt > 1)
         print(stdout, QString("%1 volumes").arg(v.nt));
     print(stdout, QString("Values %1 to %2").arg(v.min).arg(v.max));
+    for (const ValueWindow &w : v.windows)
+        print(stdout, QString("The file asks for window %1, level %2%3").arg(w.width).arg(w.level)
+                          .arg(w.name.isEmpty() ? QString() : " (" + w.name + ")"));
     print(stdout, v.oriented ? "Turned to the patient: x to the left, y to the back, z to the head"
                              : "No orientation in the file: the axes are the file's own");
     if (v.located)
@@ -227,11 +292,13 @@ int measurements(const QStringList &arguments) {
             points << QJsonArray{point.x(), point.y()};
         QJsonObject item{{"kind", sidecar::kindName(e.kind)}, {"plane", planes[e.plane]}, {"slice", e.slice + 1},
                          {"points", points}};
+        const bool mm = scan::inMillimeters(v, e.plane);
+        const QString unit = mm ? "mm" : "px";
         const QString where = QString("%1 slice %2").arg(planes[e.plane]).arg(e.slice + 1);
         if (e.kind == 0) {
             const double length = scan::distance(v, e.plane, p[0], p[1]);
-            item.insert("length_mm", length);
-            lines << QString("ruler on %1: %2 mm").arg(where).arg(length, 0, 'f', 2);
+            insertMeasured(&item, "length_mm", "length_px", length, mm);
+            lines << QString("ruler on %1: %2 %3").arg(where).arg(length, 0, 'f', 2).arg(unit);
         } else if (e.kind == 1) {
             const double degrees = scan::angle(v, e.plane, p[0], p[1], p[2]);
             item.insert("degrees", degrees);
@@ -245,10 +312,10 @@ int measurements(const QStringList &arguments) {
             item.insert("sd", s.sd);
             item.insert("min", s.min);
             item.insert("max", s.max);
-            item.insert("area_mm2", s.areaMm2);
-            lines << (s.count > 0 ? QString("region on %1: %2 voxels, %3 mm2, mean %4, sd %5, min %6, max %7")
-                                        .arg(where).arg(s.count).arg(s.areaMm2, 0, 'f', 2).arg(s.mean).arg(s.sd).arg(s.min).arg(s.max)
-                                  : QString("region on %1: no voxels inside, %2 mm2").arg(where).arg(s.areaMm2, 0, 'f', 2));
+            insertMeasured(&item, "area_mm2", "area_px2", s.area, mm);
+            lines << (s.count > 0 ? QString("region on %1: %2 voxels, %3 %8, mean %4, sd %5, min %6, max %7")
+                                        .arg(where).arg(s.count).arg(s.area, 0, 'f', 2).arg(s.mean).arg(s.sd).arg(s.min).arg(s.max).arg(unit + "2")
+                                  : QString("region on %1: no voxels inside, %2 %3").arg(where).arg(s.area, 0, 'f', 2).arg(unit + "2"));
         }
         list << item;
     }
@@ -315,15 +382,18 @@ int stats(const QStringList &arguments) {
         return fail(QString("--volume is 1 to %1 for this scan.").arg(v.nt));
 
     const scan::RegionStats s = scan::ellipseStats(v, plane, slice - 1, volume - 1, column, row, across, down);
+    const bool mm = scan::inMillimeters(v, plane);
+    const QString unit = mm ? "mm2" : "px2";
     if (parser.isSet("json")) {
-        print(QJsonObject{{"plane", planes[plane]}, {"slice", slice}, {"volume", volume},
-                          {"center", QJsonArray{column, row}}, {"radius", QJsonArray{across, down}},
-                          {"count", double(s.count)}, {"mean", s.mean}, {"sd", s.sd}, {"min", s.min}, {"max", s.max},
-                          {"area_mm2", s.areaMm2}});
+        QJsonObject json{{"plane", planes[plane]}, {"slice", slice}, {"volume", volume},
+                         {"center", QJsonArray{column, row}}, {"radius", QJsonArray{across, down}},
+                         {"count", double(s.count)}, {"mean", s.mean}, {"sd", s.sd}, {"min", s.min}, {"max", s.max}};
+        insertMeasured(&json, "area_mm2", "area_px2", s.area, mm);
+        print(json);
     } else if (s.count == 0) {
-        print(stdout, QString("No voxels inside, on %1 slice %2; the ellipse covers %3 mm2").arg(planes[plane]).arg(slice).arg(s.areaMm2));
+        print(stdout, QString("No voxels inside, on %1 slice %2; the ellipse covers %3 %4").arg(planes[plane]).arg(slice).arg(s.area).arg(unit));
     } else {
-        print(stdout, QString("%1 voxels on %2 slice %3, %4 mm2").arg(s.count).arg(planes[plane]).arg(slice).arg(s.areaMm2));
+        print(stdout, QString("%1 voxels on %2 slice %3, %4 %5").arg(s.count).arg(planes[plane]).arg(slice).arg(s.area).arg(unit));
         print(stdout, QString("Mean %1, sd %2, min %3, max %4").arg(s.mean).arg(s.sd).arg(s.min).arg(s.max));
     }
     return 0;
@@ -344,6 +414,8 @@ int exportSlice(const QStringList &arguments) {
     parser.addOption({"overlay", "A second scan to draw over the slice, lined up through where each lies in the patient", "scan"});
     parser.addOption({"overlay-series", "The second scan's DICOM series, by its id", "id"});
     parser.addOption({"opacity", "How strongly the overlay shows, 0 to 100", "percent", "50"});
+    parser.addOption({"annotate", "Draw the measurements saved beside the scan and the sides of the patient on it, "
+                                  "large enough to read"});
     parser.addOption({"register", "Fit the overlay to the scan by the pictures first, as F does in the window"});
     parser.addOption({"json", "Print JSON"});
     parser.process(QStringList{arguments[0] + " export"} + arguments.mid(2));
@@ -419,7 +491,26 @@ int exportSlice(const QStringList &arguments) {
         overlay = about;
     }
 
-    const QImage image = scan::squarePixels(v, plane, slicePicture);
+    QImage image;
+    int drawn = 0;
+    if (parser.isSet("annotate")) {
+        const QString file = sidecarOf(result, path);
+        const sidecar::Read saved = sidecar::read(file, sidecar::gridOf(v));
+        // A picture without measurements that are there would pass for one
+        // of a slice that has none.
+        if (!saved.error.isEmpty() && saved.error != "partial")
+            return fail(sidecarReason(saved, file));
+        if (saved.error == "partial")
+            print(stderr, "omari: " + sidecarReason(saved, file));
+        const QVariantList annotations = annotationsOn(v, plane, slice - 1, volume - 1, saved.entries);
+        drawn = int(annotations.size());
+        const QSizeF mm = scan::pixelSize(v, plane);
+        static const QStringList edges[3] = {{"R", "L", "A", "P"}, {"R", "L", "S", "I"}, {"A", "P", "S", "I"}};
+        image = drawPicture({slicePicture, slicePicture.width() * mm.width() / (slicePicture.height() * mm.height()),
+                             annotations, QColor("#ffd60a"), 0, v.oriented ? edges[plane] : QStringList()});
+    } else {
+        image = scan::squarePixels(v, plane, slicePicture);
+    }
     if (!scan::savePng(image, output))
         return fail("Couldn't write " + output);
     if (parser.isSet("json")) {
@@ -428,9 +519,13 @@ int exportSlice(const QStringList &arguments) {
                          {"window", QJsonObject{{"width", width}, {"level", level}}}};
         if (!overlay.isUndefined())
             json.insert("overlay", overlay);
+        if (parser.isSet("annotate"))
+            json.insert("measurements", drawn);
         print(json);
     } else {
         print(stdout, QString("Wrote %1: %2 slice %3 of %4, %5 x %6").arg(output, planes[plane]).arg(slice).arg(count).arg(image.width()).arg(image.height()));
+        if (parser.isSet("annotate"))
+            print(stdout, QString("%1 saved measurements drawn on it").arg(drawn));
         if (!overlay.isUndefined() && overlay.toObject().value("lined_up_by") == "centers")
             print(stdout, "Lined up by their centers: the scans don't both say where they lie");
         const QJsonObject fit = overlay.toObject().value("fit").toObject();
@@ -539,8 +634,8 @@ QString cliSummary() {
            "                                compared with a second if one follows\n\n"
            "Commands that need no display (omari <command> --help for options):\n"
            "  info <scan>                   Describe a scan and the series beside it\n"
-           "  export <scan> <output.png>    Save one slice as a PNG, with --overlay <scan>\n"
-           "                                drawn over it\n"
+           "  export <scan> <output.png>    Save one slice as a PNG, with --annotate its\n"
+           "                                measurements, with --overlay <scan> drawn over it\n"
            "  stats <scan>                  Measure the voxels in an ellipse on a slice\n"
            "  measurements <scan>           List the measurements saved beside a scan\n"
            "  register <first> <second>     Fit the second scan to the first by the pictures\n"

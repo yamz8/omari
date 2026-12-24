@@ -34,7 +34,7 @@ Popup {
             { keys: "O", action: qsTr("Open a scan") },
             { keys: "S", action: qsTr("Choose another series") },
             { keys: "I", action: qsTr("Scan details") },
-            { keys: "E", action: qsTr("Save the slice as a picture") }
+            { keys: "E  Shift+E", action: qsTr("Save the slice as a picture, plain or with its measurements") }
         ] },
         { title: qsTr("Planes and slices"), rows: [
             { keys: "1  2  3", action: qsTr("Axial, coronal, sagittal") },
@@ -51,7 +51,7 @@ Popup {
             { keys: "B  Shift+B", action: qsTr("Brighter or darker") },
             { keys: "C  Shift+C", action: qsTr("More or less contrast") },
             { keys: panel.linked ? qsTr("Shift+drag") : qsTr("Drag"), action: qsTr("Brightness up and down, contrast sideways") },
-            { keys: "R", action: qsTr("Reset brightness and contrast") },
+            { keys: "R  W", action: qsTr("Reset brightness and contrast, or take the file's own") },
             { keys: "+  −  0", action: qsTr("Zoom in, zoom out, fit (or Ctrl and the wheel)") },
             { keys: "Shift+←↑↓→", action: qsTr("Move a zoomed slice (or drag with the right button)") }
         ] },
@@ -61,7 +61,7 @@ Popup {
             { keys: "D", action: panel.linked ? qsTr("Overlaid, or either scan alone") : qsTr("Side by side, overlaid, or either scan alone") },
             { keys: ",  .", action: qsTr("Fainter or stronger overlay") },
             { keys: "Shift+H", action: qsTr("Overlay in color or in gray") },
-            { keys: "Alt+B/C/R", action: qsTr("Brightness and contrast of the second scan") },
+            { keys: "Alt+B/C/R/W", action: qsTr("Brightness and contrast of the second scan") },
             { keys: "F", action: qsTr("Fit the second scan by the pictures, or place it by position") },
             { keys: "Shift+D", action: qsTr("Close the second scan") }
         ] },
@@ -70,6 +70,7 @@ Popup {
             { keys: "A", action: qsTr("Measure an angle: drag one arm, then click the other") },
             { keys: "G", action: qsTr("Measure the values in an ellipse (Shift for a circle)") },
             { keys: "Del  Shift+Del", action: qsTr("Remove the selected measurement, or all of them") },
+            { keys: "Ctrl+Z", action: qsTr("Undo a change to a measurement (with Shift, redo)") },
             { keys: "Ctrl+C", action: qsTr("Copy the measurements as a table") },
             { keys: "Ctrl+S", action: qsTr("Save the measurements beside the scan") }
         ] },

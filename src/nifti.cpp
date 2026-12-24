@@ -163,10 +163,25 @@ LoadResult loadNifti(const QByteArray &file) {
     volume.nz = dimensions >= 3 ? std::max<int>(1, r.get<qint16>(46)) : 1;
     if (volume.nx < 1 || volume.ny < 1)
         return failure("unsupported", "NIfTI");
-    auto size = [](float mm) { return std::isfinite(mm) && std::abs(mm) > 1e-6f ? double(std::abs(mm)) : 1.0; };
-    volume.sx = size(r.real(80));
-    volume.sy = size(r.real(84));
-    volume.sz = size(r.real(88));
+    const int sform = r.get<qint16>(254), qform = r.get<qint16>(252);
+    // Lengths are in the unit the header names, or in millimeters when it
+    // names none: meters, or the microns of a small animal's scan.
+    const int lengthUnit = uchar(bytes[123]) & 0x07;
+    double toMm = lengthUnit == 1 ? 1000 : lengthUnit == 3 ? 0.001 : 1;
+    // Some converters write millimeters and name meters. No voxel is ten
+    // centimeters across, so one that large is taken as millimeters.
+    if (lengthUnit == 1 && std::abs(r.real(80)) >= 0.1f)
+        toMm = 1;
+    double *const sizes[3] = {&volume.sx, &volume.sy, &volume.sz};
+    for (int axis = 0; axis < 3; ++axis) {
+        double size = std::abs(double(r.real(80 + axis * 4)));
+        // Without a size of its own, a voxel is as large as the step the
+        // sform takes along it.
+        if (!(std::isfinite(size) && size > 1e-9) && sform > 0)
+            size = std::hypot(double(r.real(280 + axis * 4)), double(r.real(296 + axis * 4)), double(r.real(312 + axis * 4)));
+        volume.sized[axis] = std::isfinite(size) && size > 1e-9;
+        *sizes[axis] = volume.sized[axis] ? size * toMm : 1;
+    }
     volume.description = field(bytes, 148, 80);
 
     const int type = r.get<qint16>(70);
@@ -197,6 +212,13 @@ LoadResult loadNifti(const QByteArray &file) {
         intercept = 0;
     }
 
+    if (!fitsInMemory(count))
+        return failure("too-large");
+    // The range the header asks to be shown with, in the values as scaled.
+    const double most = r.real(124), least = r.real(128);
+    if (std::isfinite(most) && std::isfinite(least) && most > least)
+        volume.windows << ValueWindow{{}, most - least, (most + least) / 2};
+
     volume.voxels.resize(count);
     float *to = volume.voxels.data();
     for (qsizetype i = 0; i < count; ++i) {
@@ -221,7 +243,6 @@ LoadResult loadNifti(const QByteArray &file) {
     // the same way.
     double directions[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     bool oriented = false;
-    const int sform = r.get<qint16>(254), qform = r.get<qint16>(252);
     if (sform > 0) {
         for (int row = 0; row < 3; ++row) {
             for (int column = 0; column < 3; ++column)
@@ -244,6 +265,8 @@ LoadResult loadNifti(const QByteArray &file) {
             volume.origin[row] = r.real(268 + row * 4) * (row < 2 ? -1 : 1);
         oriented = true;
     }
+    for (double &mm : volume.origin)
+        mm *= toMm;
     volume.located = oriented && std::all_of(volume.origin, volume.origin + 3, [](double mm) { return std::isfinite(mm); });
     if (!volume.located)
         std::fill_n(volume.origin, 3, 0.0);

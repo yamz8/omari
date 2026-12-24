@@ -21,8 +21,18 @@ ColumnLayout {
 
     spacing: 2
 
+    // Whether the file gives the voxel's size along any axis, and along all.
+    readonly property bool sized: backend.sized.indexOf(true) >= 0
+    readonly property bool whollySized: backend.sized.indexOf(false) < 0
+    // A size, or a question mark where the file doesn't give it.
+    function size(axis, mm) {
+        return backend.sized[axis] ? lines.number(mm, mm < 0.1 ? 3 : 2) : "?"
+    }
+
     function number(value, decimals) {
-        return Number(value).toLocaleString(Qt.locale(translator.language), 'f', decimals)
+        // Read so that whatever shows the number follows a switch of language.
+        void translator.language
+        return Number(value).toLocaleString(Qt.locale(), 'f', decimals)
     }
 
     Label {
@@ -48,9 +58,24 @@ ColumnLayout {
     Label {
         objectName: lines.prefix + "spacing"
         Layout.fillWidth: true
-        visible: !lines.brief
-        text: qsTr("%1 × %2 × %3 mm").arg(lines.number(backend.spacingX, 2)).arg(lines.number(backend.spacingY, 2)).arg(lines.number(backend.spacingZ, 2))
+        visible: !lines.brief && lines.sized
+        text: qsTr("%1 × %2 × %3 mm").arg(lines.size(0, backend.spacingX)).arg(lines.size(1, backend.spacingY)).arg(lines.size(2, backend.spacingZ))
         color: "#a0a0a0"
+        horizontalAlignment: lines.alignment
+        wrapMode: Text.Wrap
+    }
+    // A length in pixels must never pass for one in millimeters, so this
+    // stays however little room there is.
+    Label {
+        objectName: lines.prefix + "unsized"
+        Layout.fillWidth: true
+        visible: !lines.whollySized
+        text: lines.sized ? qsTr("The file gives only part of the voxel size: lengths across the rest are in pixels (px)")
+                          : qsTr("The file doesn't give the voxel size: lengths are in pixels (px)")
+        // The stage is black whatever the theme, so a light theme's dark red
+        // is lifted until it reads there.
+        readonly property color red: theme.colors.red || theme.accent
+        color: Qt.hsla(Math.max(0, red.hslHue), red.hslSaturation, Math.max(0.7, red.hslLightness), 1)
         horizontalAlignment: lines.alignment
         wrapMode: Text.Wrap
     }
