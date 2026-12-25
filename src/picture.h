@@ -4,6 +4,9 @@
 #include <QImage>
 #include <QStringList>
 #include <QVariantList>
+#include <QVariantMap>
+
+#include "grow.h"
 
 // A slice as a picture to show someone: large enough for its labels to read,
 // with the measurements made on it and the sides of the patient, drawn as
@@ -22,3 +25,10 @@ struct Picture {
 };
 
 QImage drawPicture(const Picture &picture);
+
+// A grown volume where it crosses one slice of a plane, as SliceItem draws
+// it: `points`, the corners of the box around it there in the slice's
+// pixels; `outline`, a gray picture of the box, a pixel per voxel, white
+// inside; and on the slice through its seed, `from`, the middle of that
+// voxel. Empty where it doesn't cross the slice.
+QVariantMap drawnSection(const scan::Grown &grown, int plane, int slice);

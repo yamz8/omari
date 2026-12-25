@@ -306,6 +306,14 @@ QList<SliceItem::Shape> SliceItem::shapes() const {
             shape.handles << fromImage(point.toPointF().x(), point.toPointF().y());
         if (shape.points.size() < (shape.kind == "angle" ? 3 : 2))
             continue;
+        if (shape.kind == "volume") {
+            shape.outline = map.value("outline").value<QImage>();
+            if (shape.outline.isNull())
+                continue;
+            shape.seeded = map.contains("from");
+            if (shape.seeded)
+                shape.seed = fromImage(map.value("from").toPointF().x(), map.value("from").toPointF().y());
+        }
         shape.label = map.value("label").toStringList();
         shape.label.removeAll(QString());
         shape.brief = map.value("brief").toString();
@@ -353,7 +361,9 @@ QList<SliceItem::Shape> SliceItem::shapes() const {
     for (qsizetype at = 0; at < list.size(); ++at) {
         const Shape &shape = std::as_const(list)[at];
         const QList<QPointF> &p = shape.points;
-        if (shape.kind == "region") {
+        if (shape.kind == "region" || shape.kind == "volume") {
+            // A volume's outline is taken for the ellipse in its box, which
+            // is near enough for keeping a label off it.
             const QRectF box = QRectF(p[0], p[1]).normalized();
             for (int i = 0; i < 64; ++i)
                 drawn << qMakePair(at, box.center() + QPointF(std::cos(i * M_PI / 32) * box.width() / 2,
@@ -418,7 +428,7 @@ QList<SliceItem::Shape> SliceItem::shapes() const {
 QList<QPointF> SliceItem::labelSpots(const Shape &shape, QSizeF size) const {
     const double gap = 10;
     const QList<QPointF> &p = shape.points;
-    if (shape.kind == "region") {
+    if (shape.kind == "region" || shape.kind == "volume") {
         // Below the ellipse, above it, then beside it.
         const QRectF box = QRectF(p[0], p[1]).normalized();
         return {QPointF(box.center().x() - size.width() / 2, box.bottom() + 6),
@@ -446,7 +456,91 @@ QList<QPointF> SliceItem::labelSpots(const Shape &shape, QSizeF size) const {
     return spots;
 }
 
+void SliceItem::paintVolume(QPainter *painter, const Shape &shape) {
+    // The voxels themselves: a faint wash over each, and a line along every
+    // side a voxel inside shares with one outside, so the outline is the
+    // edge of exactly what was measured.
+    const QImage &in = shape.outline;
+    const QRectF box(shape.points[0], shape.points[1]);
+    const int columns = in.width(), rows = in.height();
+    const double across = box.width() / columns, down = box.height() / rows;
+    auto inside = [&](int column, int row) {
+        return column >= 0 && row >= 0 && column < columns && row < rows && in.constScanLine(row)[column] != 0;
+    };
+    auto x = [&](int column) { return box.left() + column * across; };
+    auto y = [&](int row) { return box.top() + row * down; };
+    // Only what the item shows is drawn: zoomed in, most of it is out of sight.
+    const int firstRow = std::max(0, int(std::floor((0 - box.top()) / down)) - 1);
+    const int lastRow = std::min(rows - 1, int(std::ceil((height() - box.top()) / down)) + 1);
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, false);
+    QColor wash = m_annotationColor;
+    wash.setAlphaF(shape.selected ? 0.3f : 0.18f);
+    QPainterPath path;
+    for (int row = firstRow; row <= lastRow; ++row) {
+        // Runs of voxels along the row: filled, and edged above and below
+        // where the row beside them has none.
+        for (int column = 0; column < columns;) {
+            if (!inside(column, row)) {
+                ++column;
+                continue;
+            }
+            int end = column;
+            while (inside(end, row))
+                ++end;
+            painter->fillRect(QRectF(QPointF(x(column), y(row)), QPointF(x(end), y(row + 1))), wash);
+            column = end;
+        }
+        for (int side = 0; side < 2; ++side) {
+            const int beside = side == 0 ? row - 1 : row + 1;
+            for (int column = 0; column < columns;) {
+                if (!inside(column, row) || inside(column, beside)) {
+                    ++column;
+                    continue;
+                }
+                int end = column;
+                while (inside(end, row) && !inside(end, beside))
+                    ++end;
+                path.moveTo(x(column), y(row + side));
+                path.lineTo(x(end), y(row + side));
+                column = end;
+            }
+        }
+        for (int column = 0; column < columns; ++column) {
+            if (!inside(column, row))
+                continue;
+            if (!inside(column - 1, row)) {
+                path.moveTo(x(column), y(row));
+                path.lineTo(x(column), y(row + 1));
+            }
+            if (!inside(column + 1, row)) {
+                path.moveTo(x(column + 1), y(row));
+                path.lineTo(x(column + 1), y(row + 1));
+            }
+        }
+    }
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->setBrush(Qt::NoBrush);
+    painter->setPen(QPen(QColor(0, 0, 0, 120), 4, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+    painter->drawPath(path);
+    painter->setPen(QPen(m_annotationColor, 2, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+    painter->drawPath(path);
+    // The selected one shows where it was grown from, as the others show
+    // their handles.
+    if (shape.selected && shape.seeded) {
+        painter->setPen(QPen(m_annotationColor, 1.5));
+        painter->setBrush(QColor(0, 0, 0, 200));
+        painter->drawRect(QRectF(shape.seed - QPointF(3.5, 3.5), QSizeF(7, 7)));
+    }
+    painter->restore();
+}
+
 void SliceItem::paintShape(QPainter *painter, const Shape &shape) {
+    if (shape.kind == "volume") {
+        paintVolume(painter, shape);
+        return;
+    }
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing);
     QColor color = m_annotationColor;
@@ -512,7 +606,7 @@ QVariantList SliceItem::labelPlates() const {
     return plates;
 }
 
-QVariantMap SliceItem::hit(double x, double y) const {
+QVariantMap SliceItem::hit(double x, double y, bool inside) const {
     if (m_image.isNull() || m_annotations.isEmpty())
         return {};
     const QPointF at(x, y);
@@ -532,5 +626,16 @@ QVariantMap SliceItem::hit(double x, double y) const {
     for (const Shape &shape : all)
         if (shape.plate.contains(at))
             return {{"index", shape.index}, {"handle", -1}};
+    if (!inside)
+        return {};
+    for (const Shape &shape : all) {
+        const QRectF box(shape.points[0], shape.points[1]);
+        if (shape.kind != "volume" || !box.contains(at))
+            continue;
+        const int column = std::min(int((at.x() - box.left()) / box.width() * shape.outline.width()), shape.outline.width() - 1);
+        const int row = std::min(int((at.y() - box.top()) / box.height() * shape.outline.height()), shape.outline.height() - 1);
+        if (shape.outline.constScanLine(row)[column] != 0)
+            return {{"index", shape.index}, {"handle", -1}};
+    }
     return {};
 }

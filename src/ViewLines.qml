@@ -22,7 +22,7 @@ ColumnLayout {
     // Whether the second scan's name and window are said here: its own
     // pane, beside the first's, says them itself.
     property bool named: true
-    // What a drag draws ("ruler", "angle", "region", or "" for nothing), and
+    // What a drag draws ("ruler", "angle", "region", "volume", or "" for nothing), and
     // whether an angle waits for its second arm.
     property string tool: ""
     property bool unfinished: false
@@ -34,9 +34,13 @@ ColumnLayout {
     property var selection: []
     // Why the saved measurements couldn't be read, if they couldn't.
     property string fileProblem: ""
+    // How the scan shows in 3D when that isn't as it opens, and whether to
+    // say that only the first of two scans is drawn there.
+    property string solid: ""
+    property bool firstOnly: false
     // Whether any line shows: the plate the lines are on goes when none does.
     readonly property bool said: (backend.secondLoaded && (named || backend.fitted || backend.fitting || backend.linedUpByCenters)) || tool !== "" || hint !== ""
-                                 || measured !== "" || selection.length > 0 || fileProblem !== ""
+                                 || measured !== "" || selection.length > 0 || fileProblem !== "" || solid !== "" || firstOnly
 
     spacing: 2
 
@@ -118,6 +122,25 @@ ColumnLayout {
         horizontalAlignment: lines.alignment
         wrapMode: Text.Wrap
     }
+    Label {
+        objectName: lines.prefix + "solidStyle"
+        Layout.fillWidth: true
+        visible: text !== ""
+        text: lines.solid
+        color: "#e0e0e0"
+        horizontalAlignment: lines.alignment
+        wrapMode: Text.Wrap
+    }
+    // The planes beside it show the pair; the surface is the first's alone.
+    Label {
+        objectName: lines.prefix + "firstOnly"
+        Layout.fillWidth: true
+        visible: lines.firstOnly
+        text: qsTr("The 3D view shows the first scan")
+        color: "#a0a0a0"
+        horizontalAlignment: lines.alignment
+        wrapMode: Text.Wrap
+    }
     Repeater {
         model: lines.selection
         delegate: Label {
@@ -156,7 +179,7 @@ ColumnLayout {
         objectName: lines.prefix + "measuring"
         Layout.fillWidth: true
         visible: lines.tool !== ""
-        text: lines.tool === "ruler" ? qsTr("Ruler") : lines.tool === "region" ? qsTr("Region") : qsTr("Angle")
+        text: lines.tool === "ruler" ? qsTr("Ruler") : lines.tool === "region" ? qsTr("Region") : lines.tool === "volume" ? qsTr("Volume") : qsTr("Angle")
         color: Stage.lifted(theme.accent)
         font.bold: true
         horizontalAlignment: lines.alignment

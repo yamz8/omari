@@ -1,12 +1,19 @@
 #pragma once
 
+#include <QFutureWatcher>
 #include <QList>
 #include <QObject>
 #include <QPointF>
 #include <QString>
 #include <QVariantList>
+#include <QThreadPool>
 #include <QVariantMap>
+#include <QVector>
 
+#include <atomic>
+#include <memory>
+
+#include "grow.h"
 #include "sidecar.h"
 #include "volume.h"
 
@@ -14,7 +21,9 @@ class Backend;
 
 // What has been measured on the open scan: rulers, angles and elliptical
 // regions, each on the slice of the plane it was drawn on, with its points
-// in that slice's pixels as renderSlice lays it out. They are geometry, so
+// in that slice's pixels as renderSlice lays it out; and volumes, each grown
+// from one voxel through the slices around it (grow.h), which show on every
+// slice of every plane they cross. They are geometry, so
 // with a second scan open (which lies on the first's grid) the same outline
 // is over the same place in both. They stay until they are removed or
 // another scan opens, and are saved beside the scan only when the user asks
@@ -26,21 +35,32 @@ class Measurements : public QObject {
     Q_OBJECT
     // Every measurement, oldest first, as a map of:
     //   index        its place in this list
-    //   kind         "ruler", "angle" or "region"
-    //   plane, slice where it was drawn
-    //   volume       the volume a region's numbers are of
+    //   kind         "ruler", "angle", "region" or "volume"
+    //   plane, slice where it was drawn; for a volume, where it was clicked
+    //   volume       the volume a region's or a volume's numbers are of
     //   points       the ruler's two ends; the angle's first end, vertex and
     //                second end; the two corners of the region's bounding box
     //   handles      what can be dragged: the points, or a region's four corners
     //   length       a ruler's, in millimeters
     //   millimeters  whether length and area are in millimeters; in pixels
-    //                where the file doesn't say how large one is
+    //                where the file doesn't say how large one is. For a
+    //                volume, whether its size is in cubic millimeters
     //   degrees      an angle's
-    //   mean, sd, min, max, count   the voxels inside a region
-    //   second       with a second scan open, a region's numbers in it: a map
-    //                of mean, sd, min, max and count, where count leaves out
-    //                the voxels the second doesn't reach
+    //   mean, sd, min, max, count   the voxels inside a region or a volume
+    //   second       with a second scan open, a region's or a volume's
+    //                numbers in it: a map of mean, sd, min, max and count,
+    //                where count leaves out the voxels the second doesn't reach
     //   area         a region's, in square millimeters
+    //   size         a volume's, in cubic millimeters, or in voxels where
+    //                the file doesn't give the voxel's size along every axis
+    //   seed         the voxel a volume was grown from, as x, y and z
+    //   tolerance    how strong an edge a volume stops at (grow.h)
+    //   spans        the first and last slice a volume crosses, for each of
+    //                the three planes
+    //   pending      true for a volume read from beside the scan whose
+    //                region is still being grown again: it has its seed and
+    //                tolerance, and until it arrives no voxels, no size and
+    //                nothing to draw
     //   selected     whether it is the selected one
     Q_PROPERTY(QVariantList items READ items NOTIFY changed)
     Q_PROPERTY(int count READ count NOTIFY changed)
@@ -70,9 +90,12 @@ class Measurements : public QObject {
     // Whether saving would replace a file that couldn't be read whole, which
     // save only does when told to.
     Q_PROPERTY(bool guarded READ guarded NOTIFY changed)
+    // Whether a volume is being grown: from the press that starts one until
+    // it is released and the region is found, or not.
+    Q_PROPERTY(bool growing READ growing NOTIFY growingChanged)
 
 public:
-    enum class Kind { Ruler, Angle, Region };
+    enum class Kind { Ruler, Angle, Region, Volume };
     struct Measurement {
         Kind kind = Kind::Ruler;
         int plane = 0;
@@ -83,9 +106,21 @@ public:
         scan::RegionStats stats;
         // The same region in the second scan, when one is open.
         scan::RegionStats second;
+        // A volume: the voxel it was grown from, the volume of a time series
+        // it was grown in, the tolerance, and the region those give, which
+        // is worked out from the scan and never kept in a file.
+        int seed[3] = {0, 0, 0};
+        int grownIn = 0;
+        double tolerance = 0;
+        std::shared_ptr<const scan::Grown> grown;
+        // Not 0 for a volume read from beside the scan and still being
+        // grown again: what the region that arrives is known by, in this
+        // list and in what undo keeps.
+        int awaited = 0;
     };
 
     explicit Measurements(Backend *backend);
+    ~Measurements() override;
 
     QVariantList items() const;
     int count() const { return int(m_list.size()); }
@@ -101,9 +136,17 @@ public:
     QString problem() const { return m_problem; }
     int skipped() const { return m_skipped; }
     bool guarded() const { return !m_problem.isEmpty(); }
+    bool growing() const { return m_held || m_growWatcher || m_shapeWatcher; }
+    // Every voxel inside any volume, for whatever shows the scan in three
+    // dimensions: one byte per voxel of the scan's grid, x fastest as
+    // Volume::voxels has one volume, nonzero inside. Null when there are no
+    // volumes. Put together when first asked for after a change, and it
+    // doesn't change while a press is growing one: grownChanged comes when
+    // the press is over, so that a drag doesn't have it made at every step.
+    std::shared_ptr<const QVector<quint8>> grownMask() const;
 
-    // Adds a measurement of a kind on a plane's slice and selects it, and
-    // returns its index, or -1 for a kind it doesn't know. Points missing
+    // Adds a ruler, an angle or a region on a plane's slice and selects it,
+    // and returns its index, or -1 for any other kind. Points missing
     // from the end repeat the last one given, so that one point starts a
     // measurement that is then drawn out.
     Q_INVOKABLE int add(const QString &kind, int plane, int slice, const QVariantList &points);
@@ -113,6 +156,35 @@ public:
     // the opposite corner, so that the ellipse is a circle in the patient
     // even where the voxels aren't square.
     Q_INVOKABLE void movePoint(int index, int handle, QPointF at, bool circle = false);
+    // Starts measuring the volume of whatever is under a point of a plane's
+    // slice, given in its pixels, as a press there with the volume tool
+    // does: the planes are pointed at it, and a region is grown from that
+    // voxel on a worker thread. Released without moving, the region is the
+    // one found at the tolerance worked out from the scan, added and
+    // selected when it is ready; where none stands out, nothing is added
+    // and growFailed says so. A press before the last was answered replaces
+    // it, and what the last finds is never used. A volume is grown in the
+    // first scan, which is the one its file lies beside: a press where the
+    // second scan shows, in a pane of its own (`onSecond`) or alone, grows
+    // nothing, and growFailed says "second".
+    Q_INVOKABLE void grow(int plane, int slice, QPointF at, bool onSecond = false);
+    // While the press is held: the pointer is this far from where it went
+    // down, in pixels of the screen. The tolerance follows it, from nothing
+    // at the press through the worked-out one at growReach pixels and on,
+    // so that dragging away grows the region and back shrinks it. A large
+    // region is put together off the window's thread, and only for the
+    // newest distance: the ones passed on the way are skipped.
+    Q_INVOKABLE void growTo(double distance);
+    // The press was released, or came to nothing: the region stays as it
+    // is, or becomes the one for where the pointer last was.
+    Q_INVOKABLE void growEnd();
+    static constexpr double growReach = 60;
+    // A region of no more voxels than this is put together at once, which
+    // takes no longer than drawing a frame does.
+    static constexpr qsizetype quickRegion = 100000;
+    // Where a volume crosses a slice of a plane, as SliceItem draws it (see
+    // drawnSection in picture.h); empty where it doesn't, or for another kind.
+    Q_INVOKABLE QVariantMap cut(int index, int plane, int slice) const;
     // Selects a measurement by index, or none with -1. Selecting another
     // finishes an unfinished angle where it is.
     Q_INVOKABLE void select(int index);
@@ -132,12 +204,13 @@ public:
     // instead. Both leave what is saved beside the scan alone.
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
-    // The measurements on one slice of a plane, as in items.
+    // The measurements on one slice of a plane, as in items: those drawn on
+    // it, and the volumes that cross it, each with its cut.
     Q_INVOKABLE QVariantList on(int plane, int slice) const;
     // Every finished measurement as tab-separated text with a header row,
     // in C-locale numbers so that a spreadsheet reads them wherever it is.
     // With a second scan open, a region's numbers in it follow as columns
-    // of their own.
+    // of their own, and with a volume among them, so does its size.
     Q_INVOKABLE QString table() const;
     // Puts the table on the clipboard, and says how many measurements it holds.
     Q_INVOKABLE int copy() const;
@@ -154,12 +227,18 @@ signals:
     void changed();
     // The scan opened, with what was read from beside it.
     void opened(int count, const QString &problem, int skipped);
+    void growingChanged();
+    // Nothing was added for the last press: `reason` is the flood's failure,
+    // or "second" for a press where the second scan shows.
+    void growFailed(const QString &reason);
+    // What grownMask gives has changed.
+    void grownChanged();
 
 private:
     // Works out a measurement's numbers from its points.
     void compute(Measurement &m) const;
-    // Works out every region's numbers again, as when what they are of has
-    // changed, and says so if there are any.
+    // Works out every region's and volume's numbers again, as when what
+    // they are of has changed, and says so if there are any.
     void recomputeRegions();
     // Drops the unfinished angle if the pointer can't be placing it.
     void dropStrayAngle();
@@ -177,6 +256,27 @@ private:
     void reload();
     // The finished measurements, as the file keeps them.
     QList<sidecar::Entry> entries() const;
+    // Shows the flood's region at the tolerance the press asks for, as a new
+    // measurement or as the one it already made.
+    void showGrown();
+    // The tolerance the press asks for now, or below 0 for none.
+    double askedTolerance() const;
+    // Makes a region of the flood the measurement of the press.
+    void place(const std::shared_ptr<const scan::Grown> &grown);
+    // Grows the next volume read from beside the scan that still has no
+    // region, on a thread of its own, and gives it to every list that holds
+    // the volume when it arrives.
+    void growSaved();
+    // Stops that, as when another scan opens.
+    void dropSaved();
+    // A region for a volume that has none yet: no voxels anywhere.
+    static std::shared_ptr<const scan::Grown> nothingGrown();
+    // The press is over and the flood answered: says so if nothing came of it.
+    void finishGrowing();
+    // Forgets the press and the flood, and stops one still running.
+    void dropGrowing();
+    // Says so when the volumes are no longer the ones grownMask was made of.
+    void noteGrown();
 
     Backend *m_backend;
     QList<Measurement> m_list;
@@ -193,4 +293,36 @@ private:
     QList<sidecar::Entry> m_saved;
     QString m_problem;
     int m_skipped = 0;
+
+    // A flood takes a good part of a second on a large scan, so it runs
+    // here, off the window's thread, one at a time. It hands no part of its
+    // work to another pool, so it can wait for none (see Backend::m_work).
+    QThreadPool m_pool;
+    // The flood running, and how to stop it. One that is replaced or dropped
+    // is told to stop, and what it finds is never used.
+    QFutureWatcher<std::shared_ptr<const scan::Flood>> *m_growWatcher = nullptr;
+    std::shared_ptr<std::atomic_bool> m_growCancel;
+    // A large region being put together from the flood, on the same pool.
+    QFutureWatcher<std::shared_ptr<const scan::Grown>> *m_shapeWatcher = nullptr;
+    // The volumes read from beside the scan are grown again on a pool of
+    // their own, one at a time, so that a click never waits behind them.
+    QThreadPool m_savedPool;
+    QFutureWatcher<std::shared_ptr<const scan::Grown>> *m_savedWatcher = nullptr;
+    std::shared_ptr<std::atomic_bool> m_savedCancel;
+    int m_lastAwaited = 0;
+    // The press that asked for it: where, whether it is still held, and how
+    // far the pointer has been dragged, below 0 until it has.
+    int m_growPlane = 0;
+    int m_growSlice = 0;
+    bool m_held = false;
+    double m_reach = -1;
+    // What the flood found, while its tolerance can still change, and the
+    // measurement made of it, or -1.
+    std::shared_ptr<const scan::Flood> m_flood;
+    int m_grownIndex = -1;
+    // The volumes' regions as grownMask last gave them, and that mask. Held,
+    // not just pointed at: a region freed and another made in its place
+    // would otherwise pass for the same one.
+    QList<std::shared_ptr<const scan::Grown>> m_masked;
+    mutable std::shared_ptr<const QVector<quint8>> m_mask;
 };

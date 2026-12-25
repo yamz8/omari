@@ -30,6 +30,8 @@ class SliceItem : public QQuickPaintedItem {
     // The measurements to draw, each a map as Measurements::items gives it,
     // in the slice's pixels, with what its label says: `label`, a list of
     // lines, and `brief`, one short line for when there is no room for them.
+    // A grown volume is drawn where it crosses the slice, from what
+    // drawnSection gives (picture.h).
     Q_PROPERTY(QVariantList annotations MEMBER m_annotations NOTIFY annotationsChanged)
     Q_PROPERTY(QColor annotationColor MEMBER m_annotationColor NOTIFY annotationsChanged)
     // The rounding of the labels' corners.
@@ -72,8 +74,10 @@ public:
     Q_INVOKABLE void resetZoom();
     // The measurement under a point of the item: a map of its index and the
     // handle there (-1 on its label), or empty. The selected measurement's
-    // handles come first, then the others' handles, then the labels.
-    Q_INVOKABLE QVariantMap hit(double x, double y) const;
+    // handles come first, then the others' handles, then the labels. With
+    // `inside`, a point inside a grown volume's outline catches it too, last
+    // of all, as its label would.
+    Q_INVOKABLE QVariantMap hit(double x, double y, bool inside = false) const;
     // Takes another item's zoom and offset, so that two items of one size
     // showing slices of one shape show the same part of them.
     Q_INVOKABLE void setView(double zoom, QPointF offset);
@@ -114,6 +118,11 @@ private:
         QStringList label;
         QString brief;
         QRectF plate;
+        // A grown volume's voxels on the slice, a pixel each, in the box
+        // its two points span; and its seed, when it is on the slice.
+        QImage outline;
+        bool seeded = false;
+        QPointF seed;
     };
     // The annotations in the item's pixels, the selected one first, with
     // their labels laid out so that none covers another.
@@ -122,6 +131,7 @@ private:
     // as top-left corners.
     QList<QPointF> labelSpots(const Shape &shape, QSizeF size) const;
     void paintShape(QPainter *painter, const Shape &shape);
+    void paintVolume(QPainter *painter, const Shape &shape);
     QFont labelFont() const;
 
     QImage m_image;

@@ -22,7 +22,8 @@ Item {
     // drag changes brightness and contrast.
     property bool linked: false
     property bool crosshairShown: false
-    // What a left drag draws: "ruler", "angle", "region", or "" for nothing.
+    // What a left drag draws: "ruler", "angle", "region", "volume" (which a
+    // click grows, and a drag sets the reach of), or "" for nothing.
     property string tool: ""
     // The measurements on the slice that shows, with their labels, as
     // SliceView draws them; what is measured is backend.measurements'.
@@ -36,11 +37,18 @@ Item {
     // the small panes of the three do, and the second scan's own pane. The
     // large one is the plane the bar below is about.
     property bool captioned: linked
+    // Whether the keys act on this pane's plane while it is one of several
+    // small ones, as beside the scan in 3D: its title then reads in the
+    // accent, where otherwise the large pane is the one.
+    property bool current: false
     // What the caption says under the title where it doesn't say the slice,
     // and whether that reads brighter: the second scan's window, and whether
     // the keys change it.
     property string subtitle: ""
     property bool subtitleLit: false
+    // How much of the caption shows: it fades in on a pane that is gliding
+    // out from under the window's own text.
+    property real captionFade: 1
     // A point to mark, in the slice's pixels: where the pointer is in the
     // pane beside this one.
     property bool markerShown: false
@@ -72,6 +80,8 @@ Item {
     function zoomBy(factor) { view.zoomBy(factor, view.width / 2, view.height / 2) }
     function panBy(dx, dy) { view.panBy(dx, dy) }
     function resetZoom() { view.resetZoom() }
+    // Paints the slice again as its pane now is.
+    function repaint() { view.crosshairChanged() }
     // Shows the same part of the slice as another pane of the same size.
     // One that is fitted is followed by fitting, which gives the same view
     // and stays fitted as the window is resized.
@@ -95,6 +105,13 @@ Item {
         // Read so that whatever shows the number follows a switch of language.
         void translator.language
         return Number(value).toLocaleString(Qt.locale(), 'f', 0)
+    }
+
+    // The black the slice is on, so that a pane gliding over another hides
+    // it.
+    Rectangle {
+        anchors.fill: parent
+        color: "black"
     }
 
     SliceView {
@@ -162,6 +179,7 @@ Item {
         id: captionPlate
         objectName: pane.prefix + "caption"
         visible: pane.captioned
+        opacity: pane.captionFade
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.margins: 6
@@ -183,8 +201,9 @@ Item {
 
             Label {
                 Layout.fillWidth: true
+                objectName: pane.prefix + "title"
                 text: pane.title
-                color: "#e0e0e0"
+                color: pane.current ? Stage.lifted(theme.accent) : "#e0e0e0"
                 elide: Text.ElideRight
             }
             Label {
@@ -233,6 +252,9 @@ Item {
         // Where a drawing drag started, in the item's pixels and the slice's.
         property point start
         property point startAt
+        // Whether the press that grows a volume has become a drag, which
+        // sets how far the volume reaches from then on.
+        property bool reaching: false
         // The measurement a drag draws or adjusts, and which of its handles.
         property int editing: -1
         property int handle: -1
@@ -250,6 +272,9 @@ Item {
         // A press with a tool: it places an angle's second arm, picks up a
         // measurement by its label or handle, or starts a new one, which is
         // only made once the pointer has moved, so that a click adds nothing.
+        // With the volume tool a click is all it takes: it grows a volume
+        // from the voxel under it, unless that is inside one already there,
+        // which it selects.
         function pressTool(mouse, at) {
             if (measurements.unfinished >= 0) {
                 if (measurements.current.plane === pane.plane)
@@ -257,7 +282,7 @@ Item {
                 measurements.unfinished = -1
                 return ""
             }
-            const hit = view.hit(mouse.x, mouse.y)
+            const hit = view.hit(mouse.x, mouse.y, pane.tool === "volume")
             if (hit.index !== undefined) {
                 measurements.selected = hit.index
                 editing = hit.index
@@ -265,6 +290,12 @@ Item {
                 return hit.handle >= 0 ? "handle" : ""
             }
             editing = -1
+            if (pane.tool === "volume") {
+                start = Qt.point(mouse.x, mouse.y)
+                reaching = false
+                measurements.grow(pane.plane, pane.planeView.slice, at, pane.showsSecond)
+                return "grow"
+            }
             // A region is drawn out by its opposite corner, a ruler and an
             // angle by their second point.
             handle = pane.tool === "region" ? 2 : 1
@@ -308,6 +339,13 @@ Item {
                 if (pane.tool === "angle")
                     measurements.movePoint(editing, 2, at)
                 measurements.movePoint(editing, handle, at, circle)
+            } else if (dragging === "grow") {
+                // Away from the press the volume reaches further, back
+                // toward it less; a hand that only trembles is a click.
+                const far = Math.hypot(mouse.x - start.x, mouse.y - start.y)
+                reaching = reaching || far >= 4
+                if (reaching)
+                    measurements.growTo(far)
             } else if (dragging === "handle") {
                 measurements.movePoint(editing, handle, at, circle)
             } else if (dragging === "point") {
@@ -324,7 +362,17 @@ Item {
             // An angle's first arm is down; its second follows the pointer.
             if (dragging === "draw" && editing >= 0 && pane.tool === "angle")
                 measurements.unfinished = editing
+            if (dragging === "grow")
+                measurements.growEnd()
             // What this drag changed is one change to take back.
+            measurements.settle()
+            dragging = ""
+        }
+        // A press taken away, as when its pane goes while it is held, never
+        // releases: what it was growing ends as it would have.
+        onCanceled: {
+            if (dragging === "grow")
+                measurements.growEnd()
             measurements.settle()
             dragging = ""
         }

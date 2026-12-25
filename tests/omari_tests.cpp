@@ -18,9 +18,13 @@
 
 #include "backend.h"
 #include "dicomtext.h"
+#include "grow.h"
+#include "picture.h"
 #include "sidecar.h"
 #include "filepicker.h"
 #include "sliceitem.h"
+#include "soliditem.h"
+#include "render3d.h"
 #include "volume.h"
 #include "register.h"
 #include <random>
@@ -61,6 +65,12 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
             return found;
     }
     return nullptr;
+}
+
+// Waits until the panes have glided to where a change of layout, or of the
+// large plane, puts them: where they rest is what most tests are about.
+bool rested(QQuickWindow *window) {
+    return QTest::qWaitFor([window] { return !window->property("gliding").toBool(); });
 }
 
 // A hyprctl that answers with response.json beside it and counts its calls.
@@ -476,6 +486,18 @@ Volume grid(int nx, int ny, int nz, double sx, double sy, double sz, int nt = 1)
     return v;
 }
 
+// A time series of 4 by 3 by 2 voxels in `nt` volumes: each voxel holds its
+// own index, and 30 more in each later volume, but for the first voxel,
+// which holds 7 in all of them.
+Volume timeSeries(int nt) {
+    Volume v = grid(4, 3, 2, 1, 1, 1, nt);
+    for (int t = 0; t < nt; ++t)
+        for (int i = 0; i < 24; ++i)
+            v.voxels[t * 24 + i] = i == 0 ? 7 : i + 30 * t;
+    scan::measureRange(v);
+    return v;
+}
+
 // Air, with a block of something in it: each axis' first and last voxel of
 // the block.
 Volume airAround(int nx, int ny, int nz, std::array<int, 2> x, std::array<int, 2> y, std::array<int, 2> z) {
@@ -859,9 +881,105 @@ QByteArray headNifti(int n, int depth, std::array<float, 3> at, const QByteArray
 }
 
 // The colour the overlay gives a value `t` of the way up its window.
+// Something round in a scan: where it is and how far it reaches, in
+// millimeters, and the value it holds.
+struct Ball {
+    double x, y, z, radius, value;
+};
+
+// Round things in tissue as a scan has them: each ball's edge soft over a
+// voxel, a later one over an earlier, and every voxel a little off its value
+// as noise puts it, the same way each time.
+Volume ballsIn(int nx, int ny, int nz, std::array<double, 3> spacing, double around, const QList<Ball> &balls, int nt = 1) {
+    Volume v;
+    v.nx = nx, v.ny = ny, v.nz = nz, v.nt = nt;
+    v.sx = spacing[0], v.sy = spacing[1], v.sz = spacing[2];
+    v.oriented = true;
+    const double soft = std::min({spacing[0], spacing[1], spacing[2]});
+    quint32 state = 12345;
+    for (int t = 0; t < nt; ++t)
+        for (int z = 0; z < nz; ++z)
+            for (int y = 0; y < ny; ++y)
+                for (int x = 0; x < nx; ++x) {
+                    double value = around;
+                    for (const Ball &ball : balls) {
+                        const double far = std::hypot(x * spacing[0] - ball.x, y * spacing[1] - ball.y, z * spacing[2] - ball.z);
+                        const double share = std::clamp((ball.radius - far) / soft + 0.5, 0.0, 1.0);
+                        value += (ball.value - value) * share;
+                    }
+                    state = state * 1664525u + 1013904223u;
+                    // A later volume of a time series is the first, brighter.
+                    v.voxels << float(value + ((state >> 16) % 5) - 2.0 + 1000 * t);
+                }
+    scan::measureRange(v);
+    return v;
+}
+
 QRgb hotColor(double t) {
     auto channel = [&](double from) { return qRound(std::clamp(3 * t - from, 0.0, 1.0) * 255); };
     return qRgb(channel(0), channel(1), channel(2));
+}
+
+// Air with balls of something in it, each a centre and a radius in voxels,
+// on a grid of n by n by depth voxels that says how it lies.
+std::shared_ptr<Volume> balls(int n, int depth, const QList<std::array<double, 4>> &list, double sz = 1) {
+    auto v = std::make_shared<Volume>();
+    v->nx = n, v->ny = n, v->nz = depth, v->nt = 1;
+    v->sx = v->sy = 1, v->sz = sz;
+    v->oriented = true;
+    v->voxels.fill(0, qsizetype(n) * n * depth);
+    for (const auto &ball : list)
+        for (int z = 0; z < depth; ++z)
+            for (int y = 0; y < n; ++y)
+                for (int x = 0; x < n; ++x)
+                    if (std::hypot(x - ball[0], y - ball[1], (z - ball[2]) * sz) <= ball[3])
+                        v->voxels[(qsizetype(z) * n + y) * n + x] = 100;
+    scan::measureRange(*v);
+    return v;
+}
+
+// The same balls as a mask on that grid.
+std::shared_ptr<const QVector<quint8>> maskOf(const Volume &v) {
+    auto mask = std::make_shared<QVector<quint8>>(v.voxels.size(), 0);
+    for (qsizetype i = 0; i < v.voxels.size(); ++i)
+        (*mask)[i] = v.voxels[i] > 0;
+    return mask;
+}
+
+// The pixel of a 3D picture that a voxel of the scan falls on.
+QRgb pixelAt(const scan::Solid &solid, const scan::View3D &view, const QImage &image, double x, double y, double z) {
+    const QPointF at = solid.project(view, x, y, z);
+    return image.pixel(std::clamp(int(at.x()), 0, image.width() - 1), std::clamp(int(at.y()), 0, image.height() - 1));
+}
+
+// The box around everything in a picture that isn't its background.
+QRect drawnBox(const QImage &image, QRgb background) {
+    QRect box;
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            if (image.pixel(x, y) != background)
+                box = box.isNull() ? QRect(x, y, 1, 1) : box.united(QRect(x, y, 1, 1));
+    return box;
+}
+
+// The picture a 3D pane should end on: the fine one of its view of the
+// backend's scan.
+QImage finePicture(SolidItem *view, Backend &backend) {
+    scan::View3D asked;
+    asked.size = view->image().size();
+    asked.azimuth = view->azimuth();
+    asked.elevation = view->elevation();
+    asked.zoom = view->zoom();
+    asked.cut = view->cut();
+    asked.glass = view->glass();
+    asked.point[0] = backend.pointX();
+    asked.point[1] = backend.pointY();
+    asked.point[2] = backend.pointZ();
+    asked.level = backend.windowLevel();
+    asked.width = backend.windowWidth();
+    asked.background = view->background();
+    asked.highlight = view->highlight();
+    return scan::Solid::prepare(backend.scan(), backend.volume())->render(asked);
 }
 
 } // namespace
@@ -2733,10 +2851,13 @@ private slots:
         QTRY_COMPARE(scanned.size(), 1);
         QCOMPARE(backend.layout(), 1);
         QCOMPARE(drawn(), QList<int>({6, 5, 5}));
+        // The scan in 3D is the last layout there is, and has all three
+        // planes beside it.
         backend.setLayout(7);
-        QCOMPARE(backend.layout(), 1);
+        QCOMPARE(backend.layout(), 2);
+        QCOMPARE(drawn(), QList<int>({6, 5, 5}));
         backend.setLayout(0);
-        QCOMPARE(layout.size(), 2);
+        QCOMPARE(layout.size(), 3);
     }
 
     void windowShowsThreeLinkedPlanes() {
@@ -2775,6 +2896,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_V);
         QCOMPARE(backend.layout(), 1);
         QVERIFY(!single->isVisible());
+        QVERIFY(rested(window));
         QQuickItem *panes[3], *views[3];
         for (int plane = 0; plane < 3; ++plane) {
             panes[plane] = item(root, QString("pane%1").arg(plane));
@@ -2801,9 +2923,12 @@ private slots:
         QVERIFY(item(root, "pane1.caption")->isVisible() && item(root, "pane2.caption")->isVisible());
         QTest::keyClick(window, Qt::Key_V);
         QCOMPARE(backend.layout(), 0);
+        QVERIFY(rested(window));
         QVERIFY(single->isVisible());
         QVERIFY(!views[0]->isVisible());
         QTest::keyClick(window, Qt::Key_V);
+        // The pointer is put where a voxel is once the panes are in place.
+        QVERIFY(rested(window));
 
         auto place = [&](int plane, double column, double row) {
             QPointF at;
@@ -2853,6 +2978,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_3);
         QVERIFY(panes[2]->property("large").toBool());
         QVERIFY(!panes[0]->property("large").toBool() && !panes[1]->property("large").toBool());
+        QVERIFY(rested(window));
         QCOMPARE(panes[2]->position(), QPointF(0, 0));
         QVERIFY(panes[2]->width() > 1.8 * panes[1]->width());
         QVERIFY(!item(root, "pane2.outline") && !item(root, "pane1.outline"));
@@ -2860,6 +2986,7 @@ private slots:
         QCOMPARE(slices(), QList<int>({1, 0, 2}));
         QTest::keyClick(window, Qt::Key_1);
         QVERIFY(panes[0]->property("large").toBool());
+        QVERIFY(rested(window));
         QTest::keyClick(window, Qt::Key_Plus);
         QCOMPARE(views[0]->property("zoom").toDouble(), 1.25);
         QCOMPARE(views[2]->property("zoom").toDouble(), 1.0);
@@ -5452,7 +5579,7 @@ private slots:
         QCOMPARE(sidecar::parse("[]", g).error, QString("json"));
         QCOMPARE(sidecar::parse("{\"omari\":\"measurements\",\"version\":1}", g).error, QString("json"));
         QJsonObject edited = object;
-        edited["version"] = 2;
+        edited["version"] = 3;
         QCOMPARE(sidecar::parse(QJsonDocument(edited).toJson(), g).error, QString("version"));
         edited["version"] = "1";
         QCOMPARE(sidecar::parse(QJsonDocument(edited).toJson(), g).error, QString("json"));
@@ -6890,6 +7017,7 @@ private slots:
 
         // Each of the three planes is fitted to its own picture.
         QTest::keyClick(shown.window, Qt::Key_V);
+        QVERIFY(rested(shown.window));
         for (int plane = 0; plane < 3; ++plane) {
             QQuickItem *pane = shown.find(QString("pane%1.view").arg(plane));
             QTRY_VERIFY(pane->isVisible() && pane->width() > 0);
@@ -6968,6 +7096,7 @@ private slots:
                 const QString where = QString("%1x%2, plane %3: ").arg(c.size.width()).arg(c.size.height()).arg(large);
                 shown.backend.setPlane(large);
                 QTRY_VERIFY2(panes[large]->property("large").toBool(), qPrintable(where));
+                QVERIFY(rested(shown.window));
                 QList<int> small = order;
                 small.removeAll(large);
                 QTRY_VERIFY2(panes[large]->width() > panes[small[0]]->width() || panes[large]->height() > panes[small[0]]->height(), qPrintable(where));
@@ -7633,6 +7762,254 @@ private slots:
         QTest::keyClick(shown.window, Qt::Key_Escape);
     }
 
+    void backendGivesAVoxelsValuesAcrossTheVolumes() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/series.nii", niftiOf(timeSeries(5))));
+        QVERIFY(write(dir.path() + "/scan.nii", nifti(false)));
+        Backend backend;
+        // Nothing is open yet.
+        QVERIFY(backend.valuesAt(0, 0, 0).isEmpty());
+        backend.openPath(dir.path() + "/series.nii");
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(backend.volumeCount(), 5);
+        // Voxel (1, 2, 1) is the 22nd, in each volume in turn, whichever shows.
+        QCOMPARE(backend.valuesAt(1, 2, 1), QVariantList({21.0, 51.0, 81.0, 111.0, 141.0}));
+        backend.setVolume(3);
+        QCOMPARE(backend.valuesAt(1, 2, 1), QVariantList({21.0, 51.0, 81.0, 111.0, 141.0}));
+        QCOMPARE(backend.valuesAt(0, 0, 0), QVariantList({7.0, 7.0, 7.0, 7.0, 7.0}));
+        QCOMPARE(backend.valuesAt(3, 2, 1).size(), 5);
+        // Outside the scan there is nothing, along any axis.
+        QVERIFY(backend.valuesAt(4, 0, 0).isEmpty());
+        QVERIFY(backend.valuesAt(0, 3, 0).isEmpty());
+        QVERIFY(backend.valuesAt(0, 0, 2).isEmpty());
+        QVERIFY(backend.valuesAt(-1, 0, 0).isEmpty());
+        QVERIFY(backend.valuesAt(0, -1, 0).isEmpty());
+        QVERIFY(backend.valuesAt(0, 0, -1).isEmpty());
+
+        // A single volume gives its one value.
+        backend.openPath(dir.path() + "/scan.nii");
+        QTRY_COMPARE(backend.volumeCount(), 1);
+        QCOMPARE(backend.valuesAt(1, 2, 1), QVariantList({21.0}));
+
+        // The terminal gives the same, with the voxel counted from 1.
+        QByteArray out, errors;
+        QCOMPARE(runOmari({"stats", dir.path() + "/series.nii", "--voxel", "2,3,2", "--json"}, &out), 0);
+        const QJsonObject json = QJsonDocument::fromJson(out).object();
+        QCOMPARE(json["voxel"].toArray(), QJsonArray({2, 3, 2}));
+        QCOMPARE(json["values"].toArray(), QJsonArray({21.0, 51.0, 81.0, 111.0, 141.0}));
+        QCOMPARE(runOmari({"stats", dir.path() + "/series.nii", "--voxel", "1,1,1"}, &out), 0);
+        QCOMPARE(out.trimmed(), QByteArray("7 7 7 7 7"));
+        QCOMPARE(runOmari({"stats", dir.path() + "/scan.nii", "--voxel", "2,3,2"}, &out), 0);
+        QCOMPARE(out.trimmed(), QByteArray("21"));
+        for (const char *outside : {"0,1,1", "5,1,1", "1,4,1", "1,1,3", "1,1", "1,1,one"}) {
+            QCOMPARE(runOmari({"stats", dir.path() + "/series.nii", "--voxel", outside}, &out, &errors), 1);
+            QVERIFY2(errors.contains("--voxel is x,y,z, from 1,1,1 to 4,3,2"), errors.constData());
+        }
+    }
+
+    void theCurveIsOnlyForATimeSeries() {
+        auto typed = [](Shown &shown, QObject *help) {
+            QTest::keyClick(shown.window, '?');
+            if (!QTest::qWaitFor([&] { return help->property("opened").toBool(); }, 2000))
+                return -1;
+            for (const char c : QByteArray("across"))
+                QTest::keyClick(shown.window, c);
+            return int(help->property("found").toList().size());
+        };
+        {
+            // One volume has nothing to plot: the key does nothing, and the
+            // shortcuts have no such row to do.
+            Shown shown(nifti(true));
+            QVERIFY(shown.ready());
+            QQuickItem *curve = shown.find("curve");
+            QVERIFY(curve && !curve->isVisible());
+            QTest::keyClick(shown.window, Qt::Key_T);
+            QVERIFY(!shown.window->property("curveShown").toBool());
+            QVERIFY(!curve->isVisible());
+            QCOMPARE(typed(shown, shown.window->findChild<QObject *>("help")), 0);
+            QTest::keyClick(shown.window, Qt::Key_Escape);
+            QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+        }
+        Shown shown(niftiOf(timeSeries(5)));
+        QVERIFY(shown.ready());
+        QQuickItem *curve = shown.find("curve");
+        auto *help = shown.window->findChild<QObject *>("help");
+        QVERIFY(curve && help && !curve->isVisible());
+        // T shows it, and says once what it is; T again puts it away.
+        QTest::keyClick(shown.window, Qt::Key_T);
+        QVERIFY(curve->isVisible());
+        QCOMPARE(shown.text("hint"), QString("The curve follows the pointer · Click it to go to a volume"));
+        QTest::keyClick(shown.window, Qt::Key_T);
+        QVERIFY(!curve->isVisible());
+        QCOMPARE(shown.text("hint"), QString());
+        // The shortcuts' row does the same.
+        QCOMPARE(typed(shown, help), 1);
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QTRY_VERIFY(curve->isVisible());
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        // It stays clear of the other plates and of the letters at the sides,
+        // inside the pane.
+        QQuickItem *stage = shown.find("stage");
+        const QRectF at = curve->mapRectToItem(stage, QRectF(0, 0, curve->width(), curve->height()));
+        QVERIFY(QRectF(0, 0, stage->width(), stage->height()).contains(at));
+        QTest::mouseMove(shown.window, shown.find("view")->mapToScene(QPointF(200, 200)).toPoint());
+        QTRY_VERIFY(shown.find("probe")->isVisible());
+        for (const char *name : {"aboutPlate", "showingPlate", "probePlate", "edgeLeft", "edgeRight", "edgeTop", "edgeBottom"}) {
+            QQuickItem *other = shown.find(name);
+            QVERIFY2(other, name);
+            if (other->isVisible())
+                QVERIFY2(!at.intersects(other->mapRectToItem(stage, QRectF(0, 0, other->width(), other->height()))), name);
+        }
+
+        // A scan of one volume opened next has none, and the key is back with
+        // the next time series.
+        QVERIFY(write(shown.dir.path() + "/one.nii", nifti(true)));
+        shown.backend.openPath(shown.dir.path() + "/one.nii");
+        QTRY_COMPARE(shown.backend.volumeCount(), 1);
+        QVERIFY(!curve->isVisible());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void theCurveFollowsThePointerOrTheSharedPoint() {
+        Shown shown(niftiOf(timeSeries(5)));
+        QVERIFY(shown.ready());
+        Backend &backend = shown.backend;
+        QQuickItem *curve = shown.find("curve");
+        QQuickItem *view = shown.find("view");
+        QVERIFY(curve && view);
+        QTest::keyClick(shown.window, Qt::Key_T);
+        QVERIFY(curve->isVisible());
+        // What the curve says it is of, and the lowest and highest it gives.
+        auto said = [&] { return QStringList{shown.text("curveVoxel"), shown.text("curveLowest"), shown.text("curveHighest")}; };
+        // The same for a voxel, whose values run from its index to 120 more.
+        auto of = [](int x, int y, int z) {
+            const int index = x + 4 * y + 12 * z;
+            return QStringList{QString("Voxel %1, %2, %3").arg(x + 1).arg(y + 1).arg(z + 1), QString::number(index), QString::number(index + 120)};
+        };
+        auto away = [&] { QTest::mouseMove(shown.window, QPoint(shown.window->width() / 2, shown.window->height() - 4)); };
+        auto place = [&](QQuickItem *in, double column, double row) {
+            QPointF at;
+            QMetaObject::invokeMethod(in, "fromImage", Q_RETURN_ARG(QPointF, at), Q_ARG(double, column), Q_ARG(double, row));
+            return in->mapToScene(at).toPoint();
+        };
+
+        // With the pointer off the slice it is of the point the planes are
+        // cut through, wherever that goes.
+        away();
+        QCOMPARE(QList<int>({backend.pointX(), backend.pointY(), backend.pointZ()}), QList<int>({2, 1, 1}));
+        QTRY_COMPARE(said(), of(2, 1, 1));
+        backend.setSlice(0);
+        QTRY_COMPARE(said(), of(2, 1, 0));
+
+        // Over the slice it is of the voxel the readout names.
+        QTest::mouseMove(shown.window, place(view, 3.5, 0.5));
+        const QVariantMap under = backend.probe(0, 3.5, 0.5);
+        QVERIFY(under["x"].toInt() != 2 || under["y"].toInt() != 1);
+        QTRY_COMPARE(said(), of(under["x"].toInt(), under["y"].toInt(), 0));
+        QVERIFY(shown.text("probe").startsWith(said()[0] + " · "));
+        // Reaching for the curve keeps it, and leaving both lets it go.
+        QTest::mouseMove(shown.window, curve->mapToScene(QPointF(curve->width() / 2, curve->height() / 2)).toPoint());
+        QTest::qWait(50);
+        QCOMPARE(shown.text("probe"), QString());
+        QCOMPARE(said(), of(under["x"].toInt(), under["y"].toInt(), 0));
+        away();
+        QTRY_COMPARE(said(), of(2, 1, 0));
+
+        // With the three planes a click moves the point, and the curve with it.
+        QTest::keyClick(shown.window, Qt::Key_V);
+        QQuickItem *large = shown.find("pane0.view");
+        QVERIFY(large && large->isVisible());
+        QVERIFY(curve->isVisible());
+        QTest::mouseMove(shown.window, place(large, 0.5, 2.5));
+        QTest::mouseClick(shown.window, Qt::LeftButton, {}, place(large, 0.5, 2.5));
+        const QList<int> point({backend.pointX(), backend.pointY(), backend.pointZ()});
+        QVERIFY(point != QList<int>({2, 1, 0}));
+        away();
+        QTRY_COMPARE(said(), of(point[0], point[1], point[2]));
+        // In the foot of the large pane.
+        QQuickItem *pane = shown.find("pane0");
+        const QRectF in = pane->mapRectToScene(QRectF(0, 0, pane->width(), pane->height()));
+        QVERIFY(in.contains(curve->mapRectToScene(QRectF(0, 0, curve->width(), curve->height()))));
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void aClickOnTheCurveGoesToItsVolume() {
+        Shown shown(niftiOf(timeSeries(5)));
+        QVERIFY(shown.ready());
+        Backend &backend = shown.backend;
+        QTest::keyClick(shown.window, Qt::Key_T);
+        QQuickItem *curve = shown.find("curve");
+        QQuickItem *plot = shown.find("curvePlot");
+        QVERIFY(curve && plot && plot->isVisible());
+        // Where a volume is along the line.
+        const double inset = curve->property("inset").toDouble();
+        auto at = [&](double volume) {
+            return plot->mapToScene(QPointF(inset + (plot->width() - 2 * inset) * volume / 4, plot->height() / 2)).toPoint();
+        };
+        const int slice = backend.slice();
+        const double width = backend.windowWidth();
+        QTest::mouseClick(shown.window, Qt::LeftButton, {}, at(3));
+        QCOMPARE(backend.volume(), 3);
+        // The nearest volume, and the first or last beyond the line's ends.
+        QTest::mouseClick(shown.window, Qt::LeftButton, {}, at(1.4));
+        QCOMPARE(backend.volume(), 1);
+        QTest::mouseClick(shown.window, Qt::LeftButton, {}, curve->mapToScene(QPointF(curve->width() - 1, 2)).toPoint());
+        QCOMPARE(backend.volume(), 4);
+        QTest::mouseClick(shown.window, Qt::LeftButton, {}, curve->mapToScene(QPointF(1, 2)).toPoint());
+        QCOMPARE(backend.volume(), 0);
+        // A drag along it walks the volumes.
+        QTest::mousePress(shown.window, Qt::LeftButton, {}, at(0));
+        QTest::mouseMove(shown.window, at(2));
+        QCOMPARE(backend.volume(), 2);
+        QTest::mouseRelease(shown.window, Qt::LeftButton, {}, at(2));
+        // None of it reached the slice under the curve.
+        QCOMPARE(backend.slice(), slice);
+        QCOMPARE(backend.windowWidth(), width);
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void aVoxelThatNeverChangesDrawsALevelLine() {
+        Shown shown(niftiOf(timeSeries(5)));
+        QVERIFY(shown.ready());
+        Backend &backend = shown.backend;
+        QTest::keyClick(shown.window, Qt::Key_T);
+        QTest::mouseMove(shown.window, QPoint(shown.window->width() / 2, shown.window->height() - 4));
+        QQuickItem *curve = shown.find("curve");
+        QQuickItem *plot = shown.find("curvePlot");
+        QVERIFY(curve && plot);
+        // How far down the plot the line is, most of the way along it: where
+        // the accent shows, between 0 at the top and 1 at the foot.
+        auto level = [&] {
+            const QImage picture = shown.window->grabWindow();
+            const QPoint top = plot->mapToScene(QPointF(plot->width() * 0.8, 0)).toPoint();
+            double sum = 0;
+            int count = 0;
+            for (int y = 0; y < int(plot->height()); ++y) {
+                const QColor c = picture.pixelColor(top.x(), top.y() + y);
+                if (c.saturation() > 100 && c.value() > 100) {
+                    sum += y + 0.5;
+                    ++count;
+                }
+            }
+            return count > 0 ? sum / count / plot->height() : -1.0;
+        };
+        // A voxel that rises steadily is near the top by then.
+        QTRY_COMPARE(shown.text("curveVoxel"), QString("Voxel 3, 2, 2"));
+        QTRY_VERIFY(level() > 0 && level() < 0.4);
+
+        // The first voxel holds 7 in every volume: its lowest and highest
+        // are the same, and its line runs level, halfway up.
+        backend.pointAt(0, 0.5, 0.5);
+        backend.setSlice(0);
+        QCOMPARE(QList<int>({backend.pointX(), backend.pointY(), backend.pointZ()}), QList<int>({0, 0, 0}));
+        QTRY_COMPARE(shown.text("curveVoxel"), QString("Voxel 1, 1, 1"));
+        QCOMPARE(shown.text("curveLowest"), QString("7"));
+        QCOMPARE(shown.text("curveHighest"), QString("7"));
+        QTRY_VERIFY(std::abs(level() - 0.5) < 0.05);
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
     void searchingOnFromFarDownTheListIsQuiet() {
         // The rows ask which of the found is chosen while the list of them
         // shrinks under the place the arrows had reached.
@@ -7654,6 +8031,2525 @@ private slots:
         QVERIFY(help->property("found").toList().size() < found);
         QCOMPARE(help->property("current").toInt(), 0);
         QTest::keyClick(shown.window, Qt::Key_Escape);
+    }
+
+    void aClickGrowsTheVolumeOfWhatIsThere() {
+        // A ball 10 mm round in the middle of 48 mm of tissue.
+        const Volume v = ballsIn(48, 48, 48, {1, 1, 1}, 100, {{24, 24, 24, 10, 200}});
+        const auto found = scan::flood(v, 24, 24, 24, 0);
+        QVERIFY2(found->failure.isEmpty(), qPrintable(found->failure));
+        QVERIFY(found->automatic > 0);
+        const auto grown = scan::grownAt(v, *found, found->automatic);
+        // Its volume, to within a shell one voxel thick.
+        const double pi = std::acos(-1.0);
+        QVERIFY2(grown->volume > 4.0 / 3 * pi * 9 * 9 * 9 && grown->volume < 4.0 / 3 * pi * 11 * 11 * 11,
+                 qPrintable(QString::number(grown->volume)));
+        QVERIFY(grown->millimeters);
+        QCOMPARE(grown->volume, double(grown->count));
+        QVERIFY(grown->holds(24, 24, 24) && grown->holds(24, 24, 32) && grown->holds(17, 24, 24));
+        QVERIFY(!grown->holds(24, 24, 36) && !grown->holds(2, 2, 2) && !grown->holds(-1, 24, 24));
+        QCOMPARE(grown->seed[0], 24);
+        QCOMPARE(grown->tolerance, found->automatic);
+        // The box it is kept in is the ball's and no more.
+        for (int axis = 0; axis < 3; ++axis) {
+            QVERIFY2(grown->from[axis] >= 12 && grown->from[axis] <= 15, qPrintable(QString::number(grown->from[axis])));
+            QVERIFY2(grown->size[axis] >= 19 && grown->size[axis] <= 23, qPrintable(QString::number(grown->size[axis])));
+        }
+        // What it holds is the ball's values, not its surroundings'.
+        const scan::RegionStats stats = scan::grownStats(v, *grown, 0);
+        QCOMPARE(stats.count, int(grown->count));
+        QVERIFY2(std::abs(stats.mean - 200) < 5, qPrintable(QString::number(stats.mean)));
+        QVERIFY(stats.min > 120 && stats.max <= 202);
+
+        // A click anywhere in it finds the same thing.
+        for (const auto &seed : QList<std::array<int, 3>>{{20, 27, 22}, {29, 24, 24}, {24, 18, 28}}) {
+            const auto other = scan::grow(v, seed[0], seed[1], seed[2], 0, scan::flood(v, seed[0], seed[1], seed[2], 0)->automatic);
+            QCOMPARE(other->count, grown->count);
+        }
+        // By hand: the same one pass gives less for a smaller tolerance and
+        // no less for a larger; but never the whole scan, however much is
+        // asked for.
+        QVERIFY(scan::grownAt(v, *found, 0)->count < grown->count);
+        QVERIFY(scan::grownAt(v, *found, found->automatic / 2)->count <= grown->count);
+        const qsizetype most = scan::grow(v, 24, 24, 24, 0, 1000)->count;
+        QVERIFY2(most >= grown->count && most < qsizetype(48) * 48 * 48 / 2, qPrintable(QString::number(most)));
+        QCOMPARE(scan::floodLimit(v), qsizetype(48) * 48 * 48 / 3);
+        QVERIFY(scan::grow(v, 24, 24, 24, 0, found->automatic)->count == grown->count);
+    }
+
+    void aGrownVolumeStopsAtWhatTouchesIt() {
+        // The ball touches a larger and brighter one, which is nearer its
+        // value than the tissue round them both.
+        const Volume v = ballsIn(64, 48, 48, {1, 1, 1}, 100, {{40, 24, 24, 13, 260}, {20, 24, 24, 9, 200}});
+        const auto found = scan::flood(v, 20, 24, 24, 0);
+        QVERIFY2(found->failure.isEmpty(), qPrintable(found->failure));
+        const auto grown = scan::grownAt(v, *found, found->automatic);
+        const double pi = std::acos(-1.0);
+        QVERIFY2(grown->volume > 4.0 / 3 * pi * 8 * 8 * 8 && grown->volume < 4.0 / 3 * pi * 10 * 10 * 10,
+                 qPrintable(QString::number(grown->volume)));
+        QVERIFY(!grown->holds(40, 24, 24) && !grown->holds(32, 24, 24) && !grown->holds(20, 24, 36));
+        // The other is found as well from a click in it, and is as much its
+        // own: what the first takes of it is not counted twice.
+        const auto other = scan::grow(v, 44, 24, 24, 0, scan::flood(v, 44, 24, 24, 0)->automatic);
+        QVERIFY2(other->volume > 4.0 / 3 * pi * 12 * 12 * 12 - grown->volume && other->volume < 4.0 / 3 * pi * 14 * 14 * 14,
+                 qPrintable(QString::number(other->volume)));
+        QVERIFY(other->holds(40, 24, 24) && !other->holds(20, 24, 24));
+    }
+
+    void aClickOnNothingGrowsNothing() {
+        // Tissue that runs on to the edges, air, and a voxel off the scan.
+        const Volume v = ballsIn(48, 48, 48, {1, 1, 1}, 100, {{24, 24, 24, 10, 200}});
+        const auto tissue = scan::flood(v, 4, 4, 4, 0);
+        QCOMPARE(tissue->failure, QString("unbounded"));
+        QVERIFY(tissue->automatic < 0);
+        QVERIFY(!tissue->order.isEmpty());
+        Volume air = airAround(40, 40, 40, {20, 31}, {20, 31}, {20, 31});
+        QCOMPARE(scan::flood(air, 5, 5, 5, 0)->failure, QString("unbounded"));
+        for (const auto &off : QList<std::array<int, 3>>{{-1, 4, 4}, {4, 48, 4}, {4, 4, 99}})
+            QCOMPARE(scan::flood(v, off[0], off[1], off[2], 0)->failure, QString("outside"));
+        QCOMPARE(scan::flood(v, 4, 4, 4, 3)->failure, QString("outside"));
+        // A voxel that holds no number is no place to start.
+        Volume holed = v;
+        holed.voxels[(qsizetype(24) * 48 + 24) * 48 + 24] = std::numeric_limits<float>::quiet_NaN();
+        QCOMPARE(scan::flood(holed, 24, 24, 24, 0)->failure, QString("outside"));
+        // Something drawn, every voxel of it alike, is still something.
+        const auto block = scan::flood(air, 25, 25, 25, 0);
+        QVERIFY2(block->failure.isEmpty(), qPrintable(block->failure));
+        QCOMPARE(scan::grownAt(air, *block, block->automatic)->count, qsizetype(12 * 12 * 12));
+    }
+
+    void aGrownVolumeIsMeasuredInTheVoxelsOwnSize() {
+        // Slices 3 mm apart: the ball is as round in millimeters, and a
+        // third as many voxels deep.
+        const Volume v = ballsIn(48, 48, 16, {1, 1, 3}, 100, {{24, 24, 24, 10, 200}});
+        const auto found = scan::flood(v, 24, 24, 8, 0);
+        QVERIFY2(found->failure.isEmpty(), qPrintable(found->failure));
+        const auto grown = scan::grownAt(v, *found, found->automatic);
+        QCOMPARE(grown->volume, 3.0 * grown->count);
+        const double pi = std::acos(-1.0);
+        QVERIFY2(std::abs(grown->volume - 4.0 / 3 * pi * 1000) < 0.3 * 4.0 / 3 * pi * 1000, qPrintable(QString::number(grown->volume)));
+        QVERIFY(grown->size[2] >= 5 && grown->size[2] <= 9);
+
+        // A file that doesn't say how far apart its slices are has no cubic
+        // millimeters to give: the volume is so many voxels.
+        Volume unsized = v;
+        unsized.sized[2] = false;
+        const auto counted = scan::grow(unsized, 24, 24, 8, 0, found->automatic);
+        QVERIFY(!counted->millimeters);
+        QCOMPARE(counted->volume, double(counted->count));
+        QCOMPARE(counted->count, grown->count);
+    }
+
+    void aGrownVolumeCrossesEveryPlane() {
+        const Volume v = ballsIn(40, 48, 32, {1, 1, 1}, 100, {{14, 30, 20, 7, 200}});
+        const auto grown = scan::grow(v, 14, 30, 20, 0, scan::flood(v, 14, 30, 20, 0)->automatic);
+        QVERIFY(grown->count > 1000);
+        // Each slice's part is the voxels of it the volume holds, laid out
+        // as the slice is: z runs up a coronal or a sagittal one.
+        auto held = [&](int plane, int slice) {
+            const scan::Section part = scan::section(*grown, plane, slice);
+            int count = 0;
+            for (int row = 0; row < part.height; ++row)
+                for (int column = 0; column < part.width; ++column) {
+                    if (!part.mask[row * part.width + column])
+                        continue;
+                    ++count;
+                    const int x = plane == 2 ? slice : part.left + column;
+                    const int y = plane == 0 ? part.top + row : plane == 1 ? slice : part.left + column;
+                    const int z = plane == 0 ? slice : v.nz - 1 - (part.top + row);
+                    if (!grown->holds(x, y, z))
+                        return -1;
+                }
+            return count;
+        };
+        qsizetype total[3] = {0, 0, 0};
+        const int counts[3] = {v.nz, v.ny, v.nx};
+        for (int plane = 0; plane < 3; ++plane)
+            for (int slice = 0; slice < counts[plane]; ++slice) {
+                const int count = held(plane, slice);
+                QVERIFY(count >= 0);
+                total[plane] += count;
+            }
+        for (int plane = 0; plane < 3; ++plane)
+            QCOMPARE(total[plane], grown->count);
+        // The slice through the click is marked, and no other.
+        QVERIFY(scan::section(*grown, 0, 20).seeded && scan::section(*grown, 1, 30).seeded && scan::section(*grown, 2, 14).seeded);
+        QVERIFY(!scan::section(*grown, 0, 21).seeded && scan::section(*grown, 0, 21).width > 0);
+        // Slices it doesn't reach have no part of it.
+        QCOMPARE(scan::section(*grown, 0, 2).width, 0);
+        QCOMPARE(scan::section(*grown, 2, 30).width, 0);
+        QCOMPARE(scan::section(*grown, 1, -1).width, 0);
+        QCOMPARE(scan::section(*grown, 3, 20).width, 0);
+        // The sagittal slice through the middle is as wide as the ball is
+        // deep front to back, about where it is, and upside down in z.
+        const scan::Section side = scan::section(*grown, 2, 14);
+        QVERIFY2(std::abs(side.left - 23) <= 1 && std::abs(side.width - 15) <= 2, qPrintable(QString("%1 %2").arg(side.left).arg(side.width)));
+        QVERIFY2(std::abs(side.top - (31 - 27)) <= 1, qPrintable(QString::number(side.top)));
+    }
+
+    void aGrownVolumeIsAMeasurementLikeAnyOther() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/ball.nii";
+        const Volume ball = ballsIn(40, 48, 32, {1, 1, 1}, 100, {{14, 30, 20, 7, 200}});
+        QVERIFY(write(path, niftiOf(ball)));
+        Backend backend;
+        backend.openPath(path);
+        QTRY_VERIFY(backend.loaded());
+        Measurements &m = *backend.measurements();
+        QSignalSpy grownChanged(&m, &Measurements::grownChanged);
+        QSignalSpy failed(&m, &Measurements::growFailed);
+        QVERIFY(!m.grownMask());
+        // A volume isn't drawn: there are no points to give one by.
+        QCOMPARE(m.add("volume", 0, 20, {QPointF(14, 30)}), -1);
+        QCOMPARE(m.count(), 0);
+
+        // A press and a release on the axial slice through the ball. The
+        // window stays free while it is worked out.
+        auto click = [&](int plane, int slice, QPointF at) {
+            m.grow(plane, slice, at);
+            m.growEnd();
+            return QTest::qWaitFor([&] { return !m.growing(); }, 20000);
+        };
+        m.grow(0, 20, QPointF(14.5, 30.5));
+        QVERIFY(m.growing());
+        m.growEnd();
+        QVERIFY(m.growing());
+        QTRY_VERIFY(!m.growing());
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.selected(), 0);
+        QVERIFY(m.unsaved());
+        QCOMPARE(failed.size(), 0);
+        const QVariantMap volume = m.current();
+        QCOMPARE(volume["kind"].toString(), QString("volume"));
+        QCOMPARE(volume["plane"].toInt(), 0);
+        QCOMPARE(volume["slice"].toInt(), 20);
+        QCOMPARE(volume["seed"].toList(), QVariantList({14, 30, 20}));
+        QVERIFY(volume["millimeters"].toBool());
+        const double pi = std::acos(-1.0);
+        const double size = volume["size"].toDouble();
+        QVERIFY2(size > 4.0 / 3 * pi * 6 * 6 * 6 && size < 4.0 / 3 * pi * 8 * 8 * 8, qPrintable(QString::number(size)));
+        QCOMPARE(volume["count"].toDouble(), size);
+        QVERIFY2(std::abs(volume["mean"].toDouble() - 200) < 6, qPrintable(volume["mean"].toString()));
+        QVERIFY(volume["tolerance"].toDouble() > 0);
+        QVERIFY(volume["handles"].toList().isEmpty());
+        // The slices it crosses in each plane: z, then y, then x.
+        const QVariantList spans = volume["spans"].toList();
+        QCOMPARE(spans.size(), 3);
+        const int middles[3] = {20, 30, 14};
+        for (int plane = 0; plane < 3; ++plane) {
+            const QVariantList span = spans[plane].toList();
+            QVERIFY2(std::abs(span[0].toInt() - (middles[plane] - 7)) <= 1 && std::abs(span[1].toInt() - (middles[plane] + 7)) <= 1,
+                     qPrintable(QString("%1 %2").arg(span[0].toInt()).arg(span[1].toInt())));
+        }
+        // The other planes were brought to the click, so that all three cut
+        // through it.
+        QCOMPARE(backend.planeView(0)->slice(), 20);
+        QCOMPARE(backend.planeView(1)->slice(), 30);
+        QCOMPARE(backend.planeView(2)->slice(), 14);
+
+        // It is on every slice it crosses, in every plane, with the part of
+        // that slice to draw, and on no other.
+        for (const auto &[plane, slice] : QList<QPair<int, int>>{{0, 20}, {0, 15}, {0, 25}, {1, 30}, {1, 26}, {2, 14}, {2, 19}}) {
+            const QVariantList on = m.on(plane, slice);
+            QCOMPARE(on.size(), 1);
+            const QVariantMap part = on[0].toMap();
+            QCOMPARE(part["kind"].toString(), QString("volume"));
+            QCOMPARE(part["index"].toInt(), 0);
+            QCOMPARE(part["points"].toList().size(), 2);
+            QVERIFY(!part["outline"].value<QImage>().isNull());
+            QCOMPARE(part.contains("from"), slice == middles[plane]);
+            // The voxel it grew from is the measurement's own, on any slice.
+            QCOMPARE(part["seed"].toList(), QVariantList({14, 30, 20}));
+            QCOMPARE(m.cut(0, plane, slice)["points"], part["points"]);
+        }
+        QVERIFY(m.on(0, 5).isEmpty() && m.on(1, 10).isEmpty() && m.on(2, 30).isEmpty());
+        QVERIFY(m.cut(0, 0, 5).isEmpty() && m.cut(1, 0, 20).isEmpty() && m.cut(0, 3, 20).isEmpty());
+        // The part of the axial slice through the middle is the ball's
+        // circle there: 15 voxels across, its corner at the ball's.
+        const QVariantMap through = m.cut(0, 0, 20);
+        const QRectF box(through["points"].toList()[0].toPointF(), through["points"].toList()[1].toPointF());
+        QVERIFY2(std::abs(box.left() - 7) <= 1 && std::abs(box.top() - 23) <= 1 && std::abs(box.width() - 15) <= 2
+                     && std::abs(box.height() - 15) <= 2,
+                 qPrintable(QString("%1 %2 %3 %4").arg(box.left()).arg(box.top()).arg(box.width()).arg(box.height())));
+        QCOMPARE(through["from"].toPointF(), QPointF(14.5, 30.5));
+        const QImage outline = through["outline"].value<QImage>();
+        QCOMPARE(outline.size(), box.size().toSize());
+        QVERIFY(qGray(outline.pixel(outline.width() / 2, outline.height() / 2)) > 0 && qGray(outline.pixel(0, 0)) == 0);
+
+        // The mask of everything grown: the first scan's grid, a byte a
+        // voxel, x fastest.
+        QCOMPARE(grownChanged.size(), 1);
+        const auto mask = m.grownMask();
+        QVERIFY(mask);
+        QCOMPARE(mask->size(), qsizetype(40) * 48 * 32);
+        QCOMPARE(qsizetype(std::count_if(mask->begin(), mask->end(), [](quint8 byte) { return byte != 0; })), qsizetype(size));
+        QVERIFY(mask->at((qsizetype(20) * 48 + 30) * 40 + 14) && mask->at((qsizetype(25) * 48 + 30) * 40 + 14));
+        QVERIFY(!mask->at((qsizetype(20) * 48 + 30) * 40 + 30) && !mask->at(0));
+        // It is made once, and kept until the volumes change.
+        QCOMPARE(m.grownMask().get(), mask.get());
+        m.add("ruler", 0, 20, {QPointF(1, 1), QPointF(5, 5)});
+        m.select(0);
+        QCOMPARE(grownChanged.size(), 1);
+        QCOMPARE(m.grownMask().get(), mask.get());
+
+        // The table has its row, and a column for its size.
+        QStringList rows = m.table().split('\n');
+        QVERIFY2(rows[0].endsWith("\tVoxels\tGrown volume (mm³)"), qPrintable(rows[0]));
+        QStringList cells = rows[1].split('\t');
+        QCOMPARE(cells.mid(0, 4), QStringList({"volume", "axial", "21", "1"}));
+        QCOMPARE(cells[4], QString());
+        QCOMPARE(cells[6], QString::number(volume["mean"].toDouble(), 'g', 10));
+        QCOMPARE(cells[11].toDouble(), size);
+        QCOMPARE(cells.last(), QString::number(size, 'f', 2));
+        QVERIFY2(rows[2].startsWith("ruler\t") && rows[2].endsWith("\t"), qPrintable(rows[2]));
+
+        // A volume has no points to move.
+        m.movePoint(0, 0, QPointF(3, 3));
+        QCOMPARE(m.current()["size"].toDouble(), size);
+
+        // Removed, undone and redone, the mask follows.
+        m.remove(0);
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(grownChanged.size(), 2);
+        QVERIFY(!m.grownMask());
+        QVERIFY(!m.table().contains("Grown volume"));
+        m.undo();
+        QCOMPARE(m.count(), 2);
+        QCOMPARE(m.items()[0].toMap()["kind"].toString(), QString("volume"));
+        QCOMPARE(m.items()[0].toMap()["size"].toDouble(), size);
+        QCOMPARE(grownChanged.size(), 3);
+        QVERIFY(m.grownMask() && m.grownMask()->at((qsizetype(20) * 48 + 30) * 40 + 14));
+        m.redo();
+        QCOMPARE(m.count(), 1);
+        QVERIFY(!m.grownMask());
+        m.undo();
+        // Undoing past its making takes it away, and redoing brings it back
+        // as it was.
+        m.undo();
+        m.undo();
+        QCOMPARE(m.count(), 0);
+        QVERIFY(!m.unsaved());
+        QVERIFY(!m.grownMask());
+        m.redo();
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.current()["size"].toDouble(), size);
+        QVERIFY(m.unsaved());
+
+        // A click where nothing stands out adds nothing, and says so; so
+        // does one off the slice.
+        const int changes = grownChanged.size();
+        QVERIFY(click(0, 20, QPointF(35.5, 5.5)));
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(failed[0][0].toString(), QString("unbounded"));
+        m.grow(0, 20, QPointF(-3, 5));
+        QVERIFY(!m.growing());
+        m.grow(4, 20, QPointF(3, 5));
+        QVERIFY(!m.growing());
+        QCOMPARE(grownChanged.size(), changes);
+
+        // From another plane it is the same ball: z runs up a coronal slice.
+        QVERIFY(click(1, 30, QPointF(14.5, 31 - 20 + 0.5)));
+        QCOMPARE(m.count(), 2);
+        QCOMPARE(m.current()["plane"].toInt(), 1);
+        QCOMPARE(m.current()["seed"].toList(), QVariantList({14, 30, 20}));
+        QCOMPARE(m.current()["size"].toDouble(), size);
+        QCOMPARE(qsizetype(std::count_if(m.grownMask()->begin(), m.grownMask()->end(), [](quint8 byte) { return byte != 0; })),
+                 qsizetype(size));
+        m.clear();
+        QCOMPARE(m.count(), 0);
+        QVERIFY(!m.grownMask());
+
+        // Another scan opened while one is worked out is not answered with
+        // the first's.
+        QVERIFY(write(dir.path() + "/other.nii", niftiOf(grid(8, 6, 4, 1, 2, 3))));
+        m.grow(0, 20, QPointF(14.5, 30.5));
+        m.growEnd();
+        backend.openPath(dir.path() + "/other.nii");
+        QTRY_COMPARE(backend.fileName(), QString("other.nii"));
+        QTest::qWait(300);
+        QVERIFY(!m.growing());
+        QCOMPARE(m.count(), 0);
+    }
+
+    void draggingAwayFromTheClickTakesInMore() {
+        QTemporaryDir dir;
+        // The ball touches a brighter one: by hand it can be told to take
+        // that in too, or to keep to the middle of its own.
+        QVERIFY(write(dir.path() + "/balls.nii",
+                      niftiOf(ballsIn(64, 48, 48, {1, 1, 1}, 100, {{40, 24, 24, 13, 260}, {20, 24, 24, 9, 200}}))));
+        Backend backend;
+        backend.openPath(dir.path() + "/balls.nii");
+        QTRY_VERIFY(backend.loaded());
+        Measurements &m = *backend.measurements();
+        QSignalSpy failed(&m, &Measurements::growFailed);
+        auto size = [&] { return m.current()["size"].toDouble(); };
+
+        m.grow(0, 24, QPointF(20.5, 24.5));
+        // Held, the worked-out volume shows as soon as it is known, and the
+        // press is not over.
+        QTRY_COMPARE(m.count(), 1);
+        QVERIFY(m.growing());
+        const double worked = size();
+        const double tolerance = m.current()["tolerance"].toDouble();
+        QVERIFY(worked > 2000 && worked < 4200);
+        // As far as growReach it is the worked-out one again; nearer is
+        // less, further more, and back is less again.
+        m.growTo(Measurements::growReach);
+        QCOMPARE(size(), worked);
+        QCOMPARE(m.current()["tolerance"].toDouble(), tolerance);
+        m.growTo(Measurements::growReach / 8);
+        const double less = size();
+        QVERIFY2(less < worked, qPrintable(QString::number(less)));
+        QCOMPARE(m.current()["tolerance"].toDouble(), tolerance / 8);
+        m.growTo(Measurements::growReach * 4);
+        const double more = size();
+        QVERIFY2(more > worked, qPrintable(QString::number(more)));
+        m.growTo(Measurements::growReach);
+        QCOMPARE(size(), worked);
+        m.growTo(Measurements::growReach * 4);
+        QCOMPARE(m.count(), 1);
+        m.growEnd();
+        QVERIFY(!m.growing());
+        QCOMPARE(size(), more);
+        QCOMPARE(failed.size(), 0);
+        // Nothing moves it once let go.
+        m.growTo(5);
+        QCOMPARE(size(), more);
+        // The whole drag is one step to undo.
+        m.undo();
+        QCOMPARE(m.count(), 0);
+        m.redo();
+        QCOMPARE(size(), more);
+
+        // Where nothing stands out, a drag still takes what it is told to.
+        m.clear();
+        m.grow(0, 24, QPointF(5.5, 5.5));
+        QTRY_VERIFY(backend.measurements()->growing());
+        QTest::qWait(400);
+        QCOMPARE(m.count(), 0);
+        m.growTo(30);
+        QCOMPARE(m.count(), 1);
+        QVERIFY(size() > 0);
+        m.growEnd();
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(failed.size(), 0);
+
+        // A press before the last was answered replaces it: one volume, the
+        // second's.
+        m.clear();
+        m.grow(0, 24, QPointF(20.5, 24.5));
+        m.grow(0, 24, QPointF(40.5, 24.5));
+        m.growEnd();
+        QTRY_VERIFY(!m.growing());
+        QTest::qWait(300);
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.current()["seed"].toList(), QVariantList({40, 24, 24}));
+        // The first, given up, is not reported as having found nothing.
+        QCOMPARE(failed.size(), 0);
+    }
+
+    void aGrownVolumeHoldsTheNumbersOfWhatShows() {
+        QTemporaryDir dir;
+        // Two volumes of a time series, the second 1000 brighter, and a
+        // second scan of the same grid.
+        QVERIFY(write(dir.path() + "/series.nii", niftiOf(ballsIn(40, 48, 32, {1, 1, 1}, 100, {{14, 30, 20, 7, 200}}, 2))));
+        QVERIFY(write(dir.path() + "/second.nii", niftiOf(ballsIn(40, 48, 32, {1, 1, 1}, 500, {{14, 30, 20, 7, 300}}))));
+        Backend backend;
+        backend.openPath(dir.path() + "/series.nii");
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(backend.volumeCount(), 2);
+        backend.setVolume(1);
+        Measurements &m = *backend.measurements();
+        m.grow(0, 20, QPointF(14.5, 30.5));
+        m.growEnd();
+        QTRY_VERIFY(!m.growing());
+        QCOMPARE(m.count(), 1);
+        // Grown in the volume that showed, whose numbers it has.
+        const double size = m.current()["size"].toDouble();
+        const double mean = m.current()["mean"].toDouble();
+        QVERIFY2(std::abs(mean - 1200) < 6, qPrintable(QString::number(mean)));
+        QCOMPARE(m.table().split('\n')[1].split('\t')[3], QString("2"));
+        // Its shape stays the one it was grown with; what it holds follows
+        // the volume on screen, as an ellipse's numbers do.
+        backend.setVolume(0);
+        QCOMPARE(m.current()["size"].toDouble(), size);
+        QVERIFY2(std::abs(m.current()["mean"].toDouble() - 200) < 6, qPrintable(m.current()["mean"].toString()));
+        const double first = m.current()["mean"].toDouble();
+        QCOMPARE(m.table().split('\n')[1].split('\t')[3], QString("1"));
+
+        // A second scan's numbers are of the same voxels.
+        QVERIFY(!m.current().contains("second"));
+        backend.openSecondPath(dir.path() + "/second.nii");
+        QTRY_VERIFY(backend.secondLoaded());
+        const QVariantMap second = m.current()["second"].toMap();
+        QCOMPARE(second["count"].toDouble(), size);
+        QVERIFY2(std::abs(second["mean"].toDouble() - 300) < 15, qPrintable(second["mean"].toString()));
+        const QStringList rows = m.table().split('\n');
+        QVERIFY2(rows[0].contains("Second scan mean") && rows[0].endsWith("Grown volume (mm³)"), qPrintable(rows[0]));
+        QCOMPARE(rows[1].split('\t')[12], QString::number(second["mean"].toDouble(), 'g', 10));
+
+        // Saved, it is the click and the tolerance that are kept, with the
+        // volume it was grown in; read back, it is grown again the same.
+        QCOMPARE(m.save(), QString("saved"));
+        QVERIFY(!m.unsaved());
+        QFile written(m.file());
+        QVERIFY(written.open(QIODevice::ReadOnly));
+        const QJsonObject saved = QJsonDocument::fromJson(written.readAll()).object();
+        QCOMPARE(saved["version"].toInt(), 2);
+        const QJsonObject kept = saved["measurements"].toArray()[0].toObject();
+        QCOMPARE(kept["kind"].toString(), QString("volume"));
+        QCOMPARE(kept["plane"].toString(), QString("axial"));
+        QCOMPARE(kept["slice"].toInt(), 21);
+        QCOMPARE(kept["seed"].toVariant().toList(), QVariantList({15, 31, 21}));
+        QCOMPARE(kept["volume"].toInt(), 2);
+        QCOMPARE(kept["tolerance"].toDouble(), m.current()["tolerance"].toDouble());
+        QVERIFY(!kept.contains("points") && !kept.contains("mean") && !kept.contains("count"));
+
+        Backend again;
+        again.openPath(dir.path() + "/series.nii");
+        QTRY_VERIFY(again.loaded());
+        Measurements &read = *again.measurements();
+        QTRY_COMPARE(read.count(), 1);
+        QVERIFY(!read.unsaved());
+        QTRY_VERIFY(!read.items()[0].toMap().contains("pending"));
+        const QVariantMap back = read.items()[0].toMap();
+        QCOMPARE(back["kind"].toString(), QString("volume"));
+        QCOMPARE(back["size"].toDouble(), size);
+        QCOMPARE(back["seed"].toList(), QVariantList({14, 30, 20}));
+        QCOMPARE(back["tolerance"].toDouble(), m.current()["tolerance"].toDouble());
+        QCOMPARE(back["mean"].toDouble(), first);
+        QVERIFY(read.grownMask() && read.grownMask()->at((qsizetype(20) * 48 + 30) * 40 + 14));
+        // Removed and saved, the file is one an older Omari reads again.
+        read.remove(0);
+        read.add("ruler", 0, 20, {QPointF(1, 1), QPointF(5, 5)});
+        QCOMPARE(read.save(), QString("saved"));
+        QFile file(read.file());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(file.readAll()).object()["version"].toInt(), 1);
+    }
+
+    void aSavedVolumeIsReadWithCare() {
+        const Volume v = grid(8, 6, 4, 1, 2, 3, 2);
+        const sidecar::Grid g = sidecar::gridOf(v);
+        sidecar::Entry volume;
+        volume.kind = 3;
+        volume.plane = 1;
+        volume.slice = 2;
+        volume.seed[0] = 5, volume.seed[1] = 2, volume.seed[2] = 3;
+        volume.time = 1;
+        volume.tolerance = 2.5;
+        const sidecar::Entry ruler{0, 0, 2, {{1, 1}, {3, 2}}};
+        // Only a file with a volume in it is of the second version, so that
+        // an Omari from before volumes reads every file it can and says of
+        // the others that they are from a newer one.
+        QCOMPARE(QJsonDocument::fromJson(sidecar::format({ruler}, g)).object()["version"].toInt(), 1);
+        const QByteArray written = sidecar::format({ruler, volume}, g);
+        const QJsonObject file = QJsonDocument::fromJson(written).object();
+        QCOMPARE(file["version"].toInt(), 2);
+        const QJsonObject kept = file["measurements"].toArray()[1].toObject();
+        QCOMPARE(kept["kind"].toString(), QString("volume"));
+        QCOMPARE(kept["plane"].toString(), QString("coronal"));
+        QCOMPARE(kept["slice"].toInt(), 3);
+        QCOMPARE(kept["seed"].toVariant().toList(), QVariantList({6, 3, 4}));
+        QCOMPARE(kept["volume"].toInt(), 2);
+        QCOMPARE(kept["tolerance"].toDouble(), 2.5);
+        const sidecar::Read read = sidecar::parse(written, g);
+        QCOMPARE(read.error, QString());
+        QCOMPARE(read.entries, QList<sidecar::Entry>({ruler, volume}));
+        QCOMPARE(read.skipped, 0);
+
+        // A volume that can't be grown as it was is left out, and the rest
+        // is kept: a seed off the grid or off its slice, a volume the scan
+        // doesn't have, a tolerance that is no number.
+        auto with = [&](const QString &key, const QJsonValue &value) {
+            QJsonObject edited = file;
+            QJsonArray list = edited["measurements"].toArray();
+            QJsonObject entry = list[1].toObject();
+            if (value.isUndefined())
+                entry.remove(key);
+            else
+                entry[key] = value;
+            list[1] = entry;
+            edited["measurements"] = list;
+            return sidecar::parse(QJsonDocument(edited).toJson(), g);
+        };
+        const QList<QPair<QString, QJsonValue>> bad{
+            {"seed", QJsonArray{9, 3, 4}},  {"seed", QJsonArray{6, 3, 0}},  {"seed", QJsonArray{6, 3}},     {"seed", QJsonArray{6.5, 3, 4}},
+            {"seed", QJsonArray{6, 4, 4}},  {"seed", QJsonValue::Undefined}, {"seed", "6,3,4"},              {"volume", 3},
+            {"volume", 0},                  {"volume", QJsonValue::Undefined}, {"tolerance", -1},            {"tolerance", "wide"},
+            {"tolerance", QJsonValue::Undefined}, {"slice", 4},
+        };
+        for (const auto &[key, value] : bad) {
+            const sidecar::Read left = with(key, value);
+            QVERIFY2(left.error == "partial" && left.skipped == 1 && left.entries == QList<sidecar::Entry>({ruler}),
+                     qPrintable(key + " " + QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact)));
+        }
+        QCOMPARE(with("tolerance", 0).entries.size(), 2);
+        // A scan of one volume has no second for it to have been grown in.
+        QCOMPARE(sidecar::parse(written, sidecar::gridOf(grid(8, 6, 4, 1, 2, 3))).skipped, 1);
+    }
+
+    void aGrownVolumeIsOutlinedVoxelByVoxel() {
+        // Four voxels by three on axial slice 5, less the first corner.
+        scan::Grown grown;
+        grown.nx = grown.ny = grown.nz = 40;
+        grown.from[0] = 10, grown.from[1] = 10, grown.from[2] = 5;
+        grown.size[0] = 4, grown.size[1] = 3, grown.size[2] = 1;
+        grown.seed[0] = 12, grown.seed[1] = 11, grown.seed[2] = 5;
+        grown.mask.fill(1, 12);
+        grown.mask[0] = 0;
+        grown.count = 11;
+        QVariantMap part = drawnSection(grown, 0, 5);
+        QCOMPARE(part["points"].toList(), QVariantList({QPointF(10, 10), QPointF(14, 13)}));
+        QCOMPARE(part["from"].toPointF(), QPointF(12.5, 11.5));
+        QVERIFY(drawnSection(grown, 0, 6).isEmpty());
+        // From the side it is a line of voxels, a row from the foot of the
+        // slice: z runs up it.
+        QCOMPARE(drawnSection(grown, 1, 11)["points"].toList(), QVariantList({QPointF(10, 34), QPointF(14, 35)}));
+        QCOMPARE(drawnSection(grown, 2, 13)["points"].toList(), QVariantList({QPointF(10, 34), QPointF(13, 35)}));
+        QCOMPARE(drawnSection(grown, 2, 10)["points"].toList(), QVariantList({QPointF(11, 34), QPointF(13, 35)}));
+        QCOMPARE(drawnSection(grown, 1, 11)["from"].toPointF(), QPointF(12.5, 34.5));
+        QVERIFY(!drawnSection(grown, 1, 12).contains("from"));
+
+        // Drawn on a slice of 40 voxels in 320 pixels: 8 pixels a voxel.
+        SliceItem view;
+        view.setSize({400, 400});
+        view.setMargin(40);
+        QImage image(40, 40, QImage::Format_Grayscale8);
+        image.fill(200);
+        view.setImage(image);
+        view.setProperty("annotationColor", QColor(255, 0, 0));
+        part["kind"] = "volume";
+        part["index"] = 3;
+        auto paint = [&](bool selected) {
+            part["selected"] = selected;
+            view.setProperty("annotations", QVariantList{part});
+            QImage drawn(400, 400, QImage::Format_RGB32);
+            drawn.fill(Qt::black);
+            QPainter painter(&drawn);
+            view.paint(&painter);
+            painter.end();
+            return drawn;
+        };
+        // The middle of a voxel, in the item's pixels.
+        auto middle = [](int column, int row) { return QPoint(40 + column * 8 + 4, 40 + row * 8 + 4); };
+        const QImage plain = paint(false);
+        const QColor gray(200, 200, 200), red(255, 0, 0);
+        // A faint wash over every voxel inside, and none outside: the
+        // corner left out, and the voxels past each side.
+        for (const QPoint voxel : {QPoint(11, 10), QPoint(13, 10), QPoint(10, 11), QPoint(10, 12), QPoint(13, 12), QPoint(12, 11)}) {
+            const QColor color = plain.pixelColor(middle(voxel.x(), voxel.y()));
+            QVERIFY2(color.red() > color.green() + 5 && color.green() > 120 && color.green() == color.blue(), qPrintable(color.name()));
+        }
+        for (const QPoint voxel : {QPoint(10, 10), QPoint(9, 11), QPoint(14, 11), QPoint(12, 9), QPoint(12, 13), QPoint(20, 20)})
+            QCOMPARE(plain.pixelColor(middle(voxel.x(), voxel.y())), gray);
+        // A crisp line along every side between a voxel inside and one
+        // outside: round the box, and round the corner that is left out.
+        auto edged = [&](const QImage &drawn, double column, double row) {
+            return drawn.pixelColor(40 + int(column * 8), 40 + int(row * 8)) == red
+                   && drawn.pixelColor(40 + int(column * 8) - 1, 40 + int(row * 8) - 1) == red;
+        };
+        QVERIFY(edged(plain, 12.5, 10) && edged(plain, 12.5, 13) && edged(plain, 14, 11.5) && edged(plain, 10, 11.5));
+        QVERIFY(edged(plain, 10.5, 11) && edged(plain, 11, 10.5));
+        QVERIFY(!edged(plain, 10.5, 10) && !edged(plain, 10, 10.5));
+        // No line between two voxels inside.
+        QVERIFY(!edged(plain, 12, 11.5) && !edged(plain, 12.5, 12));
+        // Selected, the wash is stronger, and the voxel it was grown from
+        // is marked.
+        const QImage chosen = paint(true);
+        QVERIFY(chosen.pixelColor(middle(11, 10)).green() < plain.pixelColor(middle(11, 10)).green() - 10);
+        QVERIFY(chosen.pixelColor(middle(12, 11)).lightness() < 60);
+        QVERIFY(plain.pixelColor(middle(12, 11)).lightness() > 150);
+        QVERIFY(edged(chosen, 12.5, 10));
+
+        // A press anywhere inside is on it for the tool that grows volumes;
+        // for the others only its outline is, as an ellipse's is.
+        const QPoint inside = middle(13, 12), corner = middle(10, 10), outside = middle(20, 20);
+        QCOMPARE(view.hit(inside.x(), inside.y(), true)["index"].toInt(), 3);
+        QCOMPARE(view.hit(inside.x(), inside.y(), true)["handle"].toInt(), -1);
+        QVERIFY(view.hit(corner.x(), corner.y(), true).isEmpty());
+        QVERIFY(view.hit(outside.x(), outside.y(), true).isEmpty());
+        QVERIFY(view.hit(inside.x(), inside.y()).isEmpty());
+
+        // Without its voxels there is nothing to draw.
+        part.remove("outline");
+        QCOMPARE(paint(false).pixelColor(middle(12, 12)), gray);
+    }
+
+    void shiftGMeasuresAVolumeWithAClick() {
+        Shown shown(niftiOf(ballsIn(40, 48, 32, {1, 1, 1}, 100, {{14, 30, 20, 7, 200}})));
+        QVERIFY(shown.ready());
+        Backend &backend = shown.backend;
+        Measurements &m = *backend.measurements();
+        QQuickWindow *window = shown.window;
+        backend.setProperty("slice", 20);
+        auto place = [&](QQuickItem *view, double column, double row) {
+            QPointF at;
+            QMetaObject::invokeMethod(view, "fromImage", Q_RETURN_ARG(QPointF, at), Q_ARG(double, column), Q_ARG(double, row));
+            return view->mapToScene(at).toPoint();
+        };
+        auto drawn = [&](QQuickItem *view) { return view->property("annotations").toList(); };
+        auto sized = [&](double size) {
+            return size >= 1000 ? QString("%1 cm³").arg(QString::number(size / 1000, 'f', 1)) : QString("%1 mm³").arg(QString::number(size, 'f', 0));
+        };
+        // Whether the volume's outline and wash show in a pane: its color
+        // along the side of its box, halfway down, and over its voxels.
+        auto outlined = [&](QQuickItem *view) {
+            const QVariantList list = drawn(view);
+            if (list.size() != 1)
+                return false;
+            const QVariantList points = list[0].toMap()["points"].toList();
+            const QRectF box(points[0].toPointF(), points[1].toPointF());
+            const QImage grab = window->grabWindow();
+            const QPoint side = place(view, box.left(), std::floor(box.center().y()) + 0.5);
+            bool edge = false;
+            for (int dx = -1; dx <= 0; ++dx)
+                edge = edge || grab.pixelColor(side.x() + dx, side.y()) == shown.theme.accent();
+            // Off the middle, where the crosshair and the mark of the click are.
+            const QColor wash = grab.pixelColor(place(view, box.center().x() + 2.5, box.center().y() - 2.5));
+            const QColor beside = grab.pixelColor(place(view, box.right() + 3.5, box.center().y() - 2.5));
+            return edge && wash != beside && wash.hsvSaturation() > beside.hsvSaturation() + 10;
+        };
+
+        // Shift+G takes the tool, as G takes the ellipse's, and says how.
+        QQuickItem *view = shown.find("view");
+        QVERIFY(view);
+        QTest::keyClick(window, Qt::Key_G, Qt::ShiftModifier);
+        QCOMPARE(window->property("tool").toString(), QString("volume"));
+        QCOMPARE(shown.text("measuring"), QString("Volume"));
+        QCOMPARE(shown.text("hint"), QString("Volume: click inside it, or drag away to take in more"));
+        QTest::keyClick(window, Qt::Key_G, Qt::ShiftModifier);
+        QCOMPARE(window->property("tool").toString(), QString());
+        QTest::keyClick(window, Qt::Key_G);
+        QTest::keyClick(window, Qt::Key_G, Qt::ShiftModifier);
+        QCOMPARE(window->property("tool").toString(), QString("volume"));
+
+        // One click inside the ball.
+        QTest::mouseClick(window, Qt::LeftButton, {}, place(view, 14.5, 30.5));
+        QTRY_COMPARE(m.count(), 1);
+        QTRY_VERIFY(!m.growing());
+        QCOMPARE(m.current()["kind"].toString(), QString("volume"));
+        const double size = m.current()["size"].toDouble();
+        QVERIFY2(size > 900 && size < 2100, qPrintable(QString::number(size)));
+        // It is drawn with its size for a label, and the corner has the
+        // rest of its numbers.
+        QTRY_COMPARE(drawn(view).size(), 1);
+        QVariantMap shape = drawn(view)[0].toMap();
+        QCOMPARE(shape["kind"].toString(), QString("volume"));
+        QVERIFY(shape["selected"].toBool());
+        QCOMPARE(shape["label"].toStringList(), QStringList{sized(size)});
+        QTRY_VERIFY(outlined(view));
+        QVERIFY2(shown.text("selection0").startsWith("Mean 20") && shown.text("selection0").contains(" · SD "),
+                 qPrintable(shown.text("selection0")));
+        QVERIFY2(shown.text("selection1").startsWith("Range ") && shown.text("selection1").endsWith(QString(" · %L1 voxels").arg(int(size))),
+                 qPrintable(shown.text("selection1")));
+        QCOMPARE(window->property("tool").toString(), QString("volume"));
+
+        // On another slice it crosses it is drawn too, without the label,
+        // which is on the slice it was clicked on; past it, nothing is.
+        backend.setProperty("slice", 24);
+        QTRY_VERIFY(outlined(view));
+        QVERIFY(drawn(view)[0].toMap()["label"].toStringList().isEmpty());
+        QVERIFY(drawn(view)[0].toMap()["selected"].toBool() && !drawn(view)[0].toMap().contains("from"));
+        QCOMPARE(shown.text("selection0"), QString("Volume %1").arg(sized(size)));
+        backend.setProperty("slice", 2);
+        QTRY_COMPARE(drawn(view).size(), 0);
+        QCOMPARE(shown.text("selection0"), QString("Volume %1 · Axial, slice 21").arg(sized(size)));
+        backend.setProperty("slice", 20);
+
+        // A press inside it with the tool chooses it, and grows no other.
+        m.select(-1);
+        QTRY_VERIFY(!drawn(view)[0].toMap()["selected"].toBool());
+        QTest::mouseClick(window, Qt::LeftButton, {}, place(view, 16.5, 27.5));
+        QTest::qWait(200);
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.selected(), 0);
+
+        // In the other planes it is where they cut it, and all three show
+        // it at once.
+        for (int plane : {1, 2}) {
+            backend.setPlane(plane);
+            QTRY_VERIFY(outlined(view));
+            QCOMPARE(drawn(view)[0].toMap()["label"].toStringList(), QStringList{sized(size)});
+        }
+        backend.setPlane(0);
+        QTest::keyClick(window, Qt::Key_V);
+        QTRY_COMPARE(backend.layout(), 1);
+        QVERIFY(rested(window));
+        QList<QQuickItem *> panes;
+        for (int i = 0; i < 3; ++i) {
+            panes << shown.find(QString("pane%1.view").arg(i));
+            QVERIFY(panes[i]);
+            QTRY_VERIFY2(outlined(panes[i]), qPrintable(QString::number(i)));
+            QCOMPARE(drawn(panes[i])[0].toMap()["label"].toStringList(), QStringList{sized(size)});
+        }
+
+        // The picture with its measurements has it.
+        QTest::keyClick(window, Qt::Key_E, Qt::ShiftModifier);
+        emit shown.picker.saveSelected(QUrl::fromLocalFile(shown.dir.path() + "/measured.png"));
+        const QImage picture(shown.dir.path() + "/measured.png");
+        QVERIFY(picture.height() >= 1024);
+        int colored = 0;
+        for (int y = 0; y < picture.height(); ++y)
+            for (int x = 0; x < picture.width(); ++x)
+                colored += picture.pixelColor(x, y).hsvSaturation() > 40;
+        QVERIFY2(colored > 5000, qPrintable(QString::number(colored)));
+
+        // Delete takes it away, and Ctrl+Z brings it back.
+        QTest::keyClick(window, Qt::Key_Delete);
+        QCOMPARE(m.count(), 0);
+        QTRY_COMPARE(drawn(panes[0]).size(), 0);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(m.count(), 1);
+        QTRY_VERIFY(outlined(panes[1]));
+        QTest::keyClick(window, Qt::Key_Delete);
+
+        // Held and dragged away, it takes in more; back, less; let go, it
+        // stays. The planes follow the press.
+        QQuickItem *first = panes[0];
+        const QPoint press = place(first, 14.5, 30.5);
+        QTest::mouseMove(window, press);
+        QTest::mousePress(window, Qt::LeftButton, {}, press);
+        QTRY_COMPARE(m.count(), 1);
+        QVERIFY(m.growing());
+        QCOMPARE(m.current()["size"].toDouble(), size);
+        QTest::mouseMove(window, press + QPoint(2, 0));
+        QCOMPARE(m.current()["size"].toDouble(), size);
+        for (int far = 20; far <= 200; far += 20)
+            QTest::mouseMove(window, press + QPoint(far, 0));
+        const double more = m.current()["size"].toDouble();
+        QVERIFY2(more > size, qPrintable(QString::number(more)));
+        QTest::mouseMove(window, press + QPoint(0, 6));
+        const double less = m.current()["size"].toDouble();
+        QVERIFY2(less < size, qPrintable(QString::number(less)));
+        QTest::mouseMove(window, press + QPoint(0, int(Measurements::growReach)));
+        QCOMPARE(m.current()["size"].toDouble(), size);
+        QTest::mouseMove(window, press + QPoint(0, 6));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, press + QPoint(0, 6));
+        QVERIFY(!m.growing());
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.current()["size"].toDouble(), less);
+        QCOMPARE(backend.planeView(1)->slice(), 30);
+        QCOMPARE(backend.planeView(2)->slice(), 14);
+
+        // Where nothing stands out, a click measures nothing and says what
+        // to do instead. The pane shows the ball and a little around it.
+        QTest::mouseClick(window, Qt::LeftButton, {}, place(first, 6.5, 22.5));
+        QTRY_COMPARE(window->property("notice").toString(),
+                     QString("Nothing stands out to measure there: drag away from the click to take in more by hand"));
+        QCOMPARE(m.count(), 1);
+
+        // Esc puts the tool down, and a click is a click again.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(window->property("tool").toString(), QString());
+        QTest::mouseClick(window, Qt::LeftButton, {}, place(first, 22.5, 22.5));
+        QTest::qWait(200);
+        QVERIFY(!m.growing());
+        QCOMPARE(m.count(), 1);
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void theShortcutsListTheVolumeTool() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto *help = shown.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        auto *content = help->property("contentItem").value<QQuickItem *>();
+        std::function<QQuickItem *(QQuickItem *, const QString &)> saying = [&](QQuickItem *from, const QString &text) -> QQuickItem * {
+            for (auto *child : from->childItems()) {
+                if (plain(child->property("text").toString()) == text)
+                    return child;
+                if (auto *hit = saying(child, text))
+                    return hit;
+            }
+            return nullptr;
+        };
+        QTest::keyClick(shown.window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        // With the other measuring tools, under its keys.
+        QQuickItem *row = saying(content, "Measure the volume of what you click");
+        QVERIFY(row && row->isVisible());
+        QQuickItem *keys = nullptr;
+        for (auto *beside : row->parentItem()->childItems())
+            if (beside != row && plain(beside->property("text").toString()) == "Shift+G")
+                keys = beside;
+        QVERIFY(keys);
+        QQuickItem *region = saying(content, "Measure the values in an ellipse (Shift for a circle)");
+        QVERIFY(region);
+        // Looked for and chosen, it takes the tool.
+        for (const char c : QByteArray("what you click"))
+            QTest::keyClick(shown.window, c);
+        QCOMPARE(help->property("found").toList().size(), 1);
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QTRY_VERIFY(!help->property("visible").toBool());
+        QTRY_COMPARE(shown.window->property("tool").toString(), QString("volume"));
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void theTerminalGrowsAVolume() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/ball.nii";
+        const Volume ball = ballsIn(40, 48, 32, {1, 1, 2}, 100, {{14, 30, 40, 7, 200}}, 2);
+        QVERIFY(write(path, niftiOf(ball)));
+        const auto found = scan::flood(ball, 14, 30, 20, 0);
+        const auto grown = scan::grownAt(ball, *found, found->automatic);
+        const scan::RegionStats stats = scan::grownStats(ball, *grown, 0);
+
+        // The voxel counts from 1, as the window names the one under the
+        // pointer.
+        QByteArray out, errors;
+        QVERIFY2(runOmari({"stats", path, "--grow", "15,31,21", "--json"}, &out, &errors) == 0, errors.constData());
+        QJsonObject json = QJsonDocument::fromJson(out).object();
+        QCOMPARE(json["seed"].toVariant().toList(), QVariantList({15, 31, 21}));
+        QCOMPARE(json["volume"].toInt(), 1);
+        QCOMPARE(json["count"].toInt(), int(grown->count));
+        QCOMPARE(json["volume_mm3"].toDouble(), 2.0 * grown->count);
+        QCOMPARE(json["tolerance"].toDouble(), found->automatic);
+        QVERIFY(json["automatic"].toBool());
+        QCOMPARE(json["mean"].toDouble(), stats.mean);
+        QCOMPARE(json["sd"].toDouble(), stats.sd);
+        QCOMPARE(json["min"].toDouble(), stats.min);
+        QCOMPARE(json["max"].toDouble(), stats.max);
+        QCOMPARE(runOmari({"stats", path, "--grow", "15,31,21"}, &out, &errors), 0);
+        QVERIFY2(out.contains(QString("%1 voxels, %2 cm3").arg(grown->count).arg(QString::number(2.0 * grown->count / 1000, 'f', 2)).toUtf8())
+                     && out.contains("grown from voxel 15,31,21") && out.contains("(worked out from the scan)"),
+                 out.constData());
+
+        // A tolerance by hand, and the other volume of the time series.
+        QCOMPARE(runOmari({"stats", path, "--grow", "15,31,21", "--tolerance", "0.5", "--volume", "2", "--json"}, &out, &errors), 0);
+        json = QJsonDocument::fromJson(out).object();
+        QCOMPARE(json["tolerance"].toDouble(), 0.5);
+        QVERIFY(!json["automatic"].toBool());
+        QCOMPARE(json["volume"].toInt(), 2);
+        QVERIFY(json["count"].toInt() > 0 && json["count"].toInt() < grown->count);
+        QVERIFY2(json["mean"].toDouble() > 1150, out.constData());
+
+        // Where nothing stands out it says so and how to go on, and fails.
+        QCOMPARE(runOmari({"stats", path, "--grow", "36,6,6"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("Nothing stands out to measure there") && errors.contains("--tolerance"), errors.constData());
+        QVERIFY(out.isEmpty());
+        for (const QStringList &wrong : QList<QStringList>{{"--grow", "15,31"}, {"--grow", "0,31,21"}, {"--grow", "41,31,21"},
+                                                           {"--grow", "a,b,c"}, {"--tolerance", "2"},
+                                                           {"--grow", "15,31,21", "--tolerance", "-1"},
+                                                           {"--grow", "15,31,21", "--tolerance", "wide"}}) {
+            QVERIFY2(runOmari(QStringList{"stats", path} + wrong, &out, &errors) != 0, qPrintable(wrong.join(' ')));
+            QVERIFY2(!errors.isEmpty() && out.isEmpty(), qPrintable(wrong.join(' ')));
+        }
+        QCOMPARE(runOmari({"stats", "--help"}, &out, &errors), 0);
+        QVERIFY2(out.contains("--grow") && out.contains("--tolerance"), out.constData());
+        QCOMPARE(runOmari({"--help"}, &out, &errors), 0);
+        QVERIFY2(out.contains("--grow x,y,z"), out.constData());
+
+        // A file that doesn't size its voxels gives so many voxels and no
+        // cubic millimeters.
+        Volume bare = ballsIn(40, 48, 32, {1, 1, 1}, 100, {{14, 30, 20, 7, 200}});
+        bare.sz = 0;
+        QVERIFY(write(dir.path() + "/bare.nii", niftiOf(bare)));
+        QCOMPARE(runOmari({"stats", dir.path() + "/bare.nii", "--grow", "15,31,21", "--json"}, &out, &errors), 0);
+        json = QJsonDocument::fromJson(out).object();
+        QVERIFY2(json["volume_mm3"].isNull() && json["volume_voxels"].toInt() == json["count"].toInt() && json["count"].toInt() > 900,
+                 out.constData());
+        QCOMPARE(runOmari({"stats", dir.path() + "/bare.nii", "--grow", "15,31,21"}, &out, &errors), 0);
+        QVERIFY2(!out.contains("cm3") && !out.contains("mm3"), out.constData());
+
+        // Saved in the window, it is listed with its numbers and drawn on
+        // the pictures of every plane.
+        Backend backend;
+        backend.openPath(path);
+        QTRY_VERIFY(backend.loaded());
+        Measurements &m = *backend.measurements();
+        m.grow(0, 20, QPointF(14.5, 30.5));
+        m.growEnd();
+        QTRY_VERIFY(!m.growing());
+        QCOMPARE(m.count(), 1);
+        m.add("ruler", 0, 20, {QPointF(1, 1), QPointF(5, 5)});
+        QCOMPARE(m.save(), QString("saved"));
+        QCOMPARE(runOmari({"measurements", path, "--json"}, &out, &errors), 0);
+        const QJsonArray items = QJsonDocument::fromJson(out).object()["measurements"].toArray();
+        QCOMPARE(items.size(), 2);
+        const QJsonObject listed = items[0].toObject();
+        QCOMPARE(listed["kind"].toString(), QString("volume"));
+        QCOMPARE(listed["plane"].toString(), QString("axial"));
+        QCOMPARE(listed["slice"].toInt(), 21);
+        QCOMPARE(listed["seed"].toVariant().toList(), QVariantList({15, 31, 21}));
+        QCOMPARE(listed["grown_in_volume"].toInt(), 1);
+        QCOMPARE(listed["tolerance"].toDouble(), found->automatic);
+        QCOMPARE(listed["count"].toInt(), int(grown->count));
+        QCOMPARE(listed["volume_mm3"].toDouble(), 2.0 * grown->count);
+        QCOMPARE(listed["mean"].toDouble(), stats.mean);
+        QVERIFY(!listed.contains("points"));
+        QCOMPARE(runOmari({"measurements", path}, &out, &errors), 0);
+        QVERIFY2(out.contains(QString("volume from voxel 15,31,21: %1 voxels").arg(grown->count).toUtf8()), out.constData());
+        // Slice 21 has the ruler too; coronal and sagittal ones only the
+        // volume, which no slice past it has.
+        const QString picture = dir.path() + "/slice.png";
+        const QList<QPair<QStringList, int>> slices{{{"--slice", "21"}, 2},
+                                                    {{"--slice", "23"}, 1},
+                                                    {{"--slice", "3"}, 0},
+                                                    {{"--plane", "coronal", "--slice", "31"}, 1},
+                                                    {{"--plane", "sagittal", "--slice", "12"}, 1},
+                                                    {{"--plane", "sagittal", "--slice", "30"}, 0}};
+        for (const auto &[where, count] : slices) {
+            QVERIFY2(runOmari(QStringList{"export", path, picture} + where + QStringList{"--annotate", "--json"}, &out, &errors) == 0,
+                     errors.constData());
+            QCOMPARE(QJsonDocument::fromJson(out).object()["measurements"].toInt(), count);
+            const QImage drawn(picture);
+            int colored = 0;
+            for (int y = 0; y < drawn.height(); ++y)
+                for (int x = 0; x < drawn.width(); ++x)
+                    colored += drawn.pixelColor(x, y).hsvSaturation() > 40;
+            QVERIFY2((colored > 3000) == (count > 0), qPrintable(where.join(' ') + " " + QString::number(colored)));
+        }
+    }
+
+    void theScanIn3DIsTheRightWayRound() {
+        // A ball with a knob on the patient's left, one on the front and one
+        // on top. x runs to the left, y to the back and z to the head.
+        const auto volume = balls(48, 48, {{24, 24, 24, 14}, {40, 24, 24, 4}, {24, 8, 24, 4}, {24, 24, 40, 4}});
+        const auto solid = scan::Solid::prepare(volume);
+        QCOMPARE(solid->problem(), QString());
+        scan::View3D view;
+        view.size = QSize(240, 240);
+        view.cut = false;
+        view.elevation = 0;
+        view.background = QColor(10, 20, 30);
+        const QRgb air = view.background.rgb();
+        auto drawn = [&](double x, double y, double z) { return pixelAt(*solid, view, solid->render(view), x, y, z) != air; };
+
+        // Facing the patient, their left is on the right of the picture,
+        // and the head is up.
+        view.azimuth = 0;
+        QVERIFY(drawn(42, 24, 24) && !drawn(6, 24, 24));
+        QVERIFY(solid->project(view, 42, 24, 24).x() > solid->project(view, 6, 24, 24).x());
+        QVERIFY(drawn(24, 24, 42) && !drawn(24, 24, 6));
+        QVERIFY(solid->project(view, 24, 24, 42).y() < solid->project(view, 24, 24, 6).y());
+        // From behind, their left is on the left.
+        view.azimuth = 180;
+        QVERIFY(drawn(42, 24, 24) && !drawn(6, 24, 24));
+        QVERIFY(solid->project(view, 42, 24, 24).x() < solid->project(view, 6, 24, 24).x());
+        // From the patient's left, the front is on the left of the picture.
+        view.azimuth = 90;
+        QVERIFY(drawn(24, 6, 24) && !drawn(24, 42, 24));
+        QVERIFY(solid->project(view, 24, 6, 24).x() < solid->project(view, 24, 42, 24).x());
+        // From above, looking down on the head, the knob on top is in the
+        // middle and the front one below it, towards the eye's own feet.
+        view.azimuth = 0;
+        view.elevation = 80;
+        QVERIFY(drawn(24, 24, 42) && drawn(24, 6, 24));
+        QVERIFY(solid->project(view, 24, 6, 24).y() > solid->project(view, 24, 24, 42).y());
+
+        // The letters of the sides say the same.
+        const scan::Compass front = scan::compass(0, 0);
+        QVERIFY(front.left[0] > 0.99 && front.head[1] > 0.99 && front.back[2] < -0.99);
+        const scan::Compass side = scan::compass(90, 0);
+        QVERIFY(side.back[0] > 0.99 && side.left[2] > 0.99);
+    }
+
+    void voxelsKeepTheirShapeIn3D() {
+        // A ball of 14 mm in voxels twice as tall as they are wide is drawn
+        // round.
+        auto volume = balls(40, 20, {{20, 20, 10, 14}}, 2);
+        scan::View3D view;
+        view.size = QSize(300, 300);
+        view.cut = false;
+        view.azimuth = 0;
+        view.elevation = 0;
+        const QRgb air = view.background.rgb();
+        const QRect round = drawnBox(scan::Solid::prepare(volume)->render(view), air);
+        QVERIFY(round.width() > 100);
+        QVERIFY2(std::abs(double(round.width()) / round.height() - 1) < 0.1, qPrintable(QString("%1 x %2").arg(round.width()).arg(round.height())));
+        // Where the file doesn't say how tall a voxel is, voxels are cubes,
+        // and the same grid is drawn half as tall.
+        volume->sz = 1;
+        volume->sized[2] = false;
+        const QRect flat = drawnBox(scan::Solid::prepare(volume)->render(view), air);
+        QVERIFY2(std::abs(double(flat.width()) / flat.height() - 2) < 0.3, qPrintable(QString("%1 x %2").arg(flat.width()).arg(flat.height())));
+    }
+
+    void theCutIn3DShowsTheScansOwnValues() {
+        // A block whose every voxel has its own value, in air.
+        auto volume = std::make_shared<Volume>();
+        volume->nx = volume->ny = volume->nz = 40;
+        volume->oriented = true;
+        volume->voxels.fill(0, 40 * 40 * 40);
+        auto value = [](int x, int y, int z) { return 60 + 2 * x + 1.5 * y + z; };
+        for (int z = 6; z <= 33; ++z)
+            for (int y = 6; y <= 33; ++y)
+                for (int x = 6; x <= 33; ++x)
+                    volume->voxels[(z * 40 + y) * 40 + x] = float(value(x, y, z));
+        scan::measureRange(*volume);
+        const auto solid = scan::Solid::prepare(volume);
+        scan::View3D view;
+        view.size = QSize(400, 400);
+        view.azimuth = 35;
+        view.elevation = 20;
+        view.point[0] = view.point[1] = view.point[2] = 20;
+        // A gray level for each unit of value.
+        view.level = 127.5;
+        view.width = 255;
+        auto shows = [&](int x, int y, int z, double gray) {
+            const QRgb pixel = pixelAt(*solid, view, solid->render(view), x, y, z);
+            return qRed(pixel) == qGreen(pixel) && qGreen(pixel) == qBlue(pixel) && std::abs(qRed(pixel) - gray) <= 3;
+        };
+        // The eye is at the patient's front left, above: the part taken
+        // away is in front of the point, to its left and above it, and each
+        // of the three faces shows its slice.
+        QVERIFY(shows(26, 14, 20, value(26, 14, 20)));
+        QVERIFY(shows(20, 14, 26, value(20, 14, 26)));
+        QVERIFY(shows(26, 20, 26, value(26, 20, 26)));
+        // Only that part: the block's front beside it is skin as it is
+        // uncut, and so is its top behind.
+        const QImage open = solid->render(view);
+        view.cut = false;
+        const QImage whole = solid->render(view);
+        view.cut = true;
+        for (const auto &kept : {std::array<int, 3>{13, 6, 27}, std::array<int, 3>{27, 6, 13}, std::array<int, 3>{27, 27, 33}}) {
+            const QRgb skin = pixelAt(*solid, view, open, kept[0], kept[1], kept[2]);
+            QVERIFY(skin != view.background.rgb());
+            QCOMPARE(skin, pixelAt(*solid, view, whole, kept[0], kept[1], kept[2]));
+        }
+        QVERIFY(pixelAt(*solid, view, open, 26, 14, 20) != pixelAt(*solid, view, whole, 26, 14, 20));
+        // As the slices do, through the brightness and contrast asked for.
+        view.level = 150;
+        view.width = 100;
+        QVERIFY(shows(26, 14, 20, (value(26, 14, 20) - 100) / 100 * 255));
+        view.level = 127.5;
+        view.width = 255;
+        // Uncut, the block's skin is there instead, lit.
+        view.cut = false;
+        QVERIFY(!shows(26, 14, 20, value(26, 14, 20)));
+        view.cut = true;
+        // The cut follows the point.
+        view.point[2] = 26;
+        QVERIFY(shows(26, 14, 26, value(26, 14, 26)));
+        view.point[2] = 20;
+        // And the eye: from behind, right and below, the opposite part is
+        // taken away.
+        view.azimuth = 215;
+        view.elevation = -20;
+        QVERIFY(shows(14, 26, 20, value(14, 26, 20)));
+        QVERIFY(shows(20, 26, 14, value(20, 26, 14)));
+        QVERIFY(shows(14, 20, 14, value(14, 20, 14)));
+    }
+
+    void whatIsMarkedShowsInTheHighlightIn3D() {
+        const auto volume = balls(48, 48, {{24, 24, 24, 15}});
+        const auto solid = scan::Solid::prepare(volume);
+        const auto inside = solid->mark(maskOf(*balls(48, 48, {{24, 24, 24, 5}})));
+        const auto atSkin = solid->mark(maskOf(*balls(48, 48, {{39, 24, 24, 5}})));
+        QVERIFY(inside && atSkin);
+        scan::View3D view;
+        view.size = QSize(240, 240);
+        view.highlight = QColor(255, 40, 40);
+        view.point[0] = view.point[1] = view.point[2] = 24;
+        auto red = [](QRgb pixel) { return qRed(pixel) > 150 && qRed(pixel) > qGreen(pixel) + 60; };
+        auto middle = [&](const scan::Marked *marked) { return pixelAt(*solid, view, solid->render(view, marked), 24, 24, 24); };
+
+        // Inside the solid ball it is out of sight; through the shell it
+        // shows as a thing of the highlight color.
+        view.cut = false;
+        QVERIFY(!red(middle(inside.get())));
+        view.glass = true;
+        QVERIFY(red(middle(inside.get())));
+        QVERIFY(!red(middle(nullptr)));
+        // On a cut through it, the slice's gray is tinted.
+        view.glass = false;
+        view.cut = true;
+        const QRgb tinted = pixelAt(*solid, view, solid->render(view, inside.get()), 26, 22, 24);
+        const QRgb plain = pixelAt(*solid, view, solid->render(view), 26, 22, 24);
+        QVERIFY(qRed(plain) == qGreen(plain));
+        QVERIFY(qRed(tinted) > qGreen(tinted) + 40);
+        // Where it reaches the skin, the skin takes the color.
+        view.cut = false;
+        view.azimuth = 90;
+        view.elevation = 0;
+        QVERIFY(red(pixelAt(*solid, view, solid->render(view, atSkin.get()), 39, 24, 24)));
+        QVERIFY(!red(pixelAt(*solid, view, solid->render(view), 39, 24, 24)));
+
+        // A mask of another grid, or with nothing in it, marks nothing.
+        QVERIFY(!solid->mark(std::make_shared<QVector<quint8>>(10, 1)));
+        QVERIFY(!solid->mark(std::make_shared<QVector<quint8>>(48 * 48 * 48, 0)));
+        QVERIFY(!solid->mark(nullptr));
+    }
+
+    void aScanWithNothingToDrawIn3DSaysSo() {
+        scan::View3D view;
+        view.size = QSize(64, 48);
+        view.background = QColor(1, 2, 3);
+        auto blank = [&](const std::shared_ptr<const scan::Solid> &solid) {
+            const QImage image = solid->render(view);
+            return image.size() == view.size && drawnBox(image, view.background.rgb()).isNull();
+        };
+        // Air and nothing else.
+        const auto air = scan::Solid::prepare(balls(16, 16, {}));
+        QCOMPARE(air->problem(), QString("empty"));
+        QVERIFY(blank(air));
+        // One value throughout.
+        auto flat = balls(16, 16, {});
+        flat->voxels.fill(7);
+        scan::measureRange(*flat);
+        QCOMPARE(scan::Solid::prepare(flat)->problem(), QString("empty"));
+        // No values at all.
+        auto none = balls(16, 16, {});
+        none->voxels.fill(qQNaN());
+        scan::measureRange(*none);
+        QCOMPARE(scan::Solid::prepare(none)->problem(), QString("empty"));
+        // A few slices are no volume.
+        const auto thin = scan::Solid::prepare(balls(16, 4, {{8, 8, 2, 6}}));
+        QCOMPARE(thin->problem(), QString("thin"));
+        QVERIFY(blank(thin));
+        QVERIFY(!thin->mark(maskOf(thin->volume())));
+        // Eight are.
+        QCOMPARE(scan::Solid::prepare(balls(16, 8, {{8, 8, 4, 6}}))->problem(), QString());
+    }
+
+    void specksInTheAirAreNotDrawnIn3D() {
+        // A ball, a speck of noise far from it, and something small but of
+        // a size to be a thing, such as a marker on the skin.
+        const auto volume = balls(64, 64, {{32, 32, 32, 14}, {8, 8, 56, 1.8}, {54, 54, 10, 5}});
+        const auto solid = scan::Solid::prepare(volume);
+        scan::View3D view;
+        view.size = QSize(320, 320);
+        view.cut = false;
+        const QImage image = solid->render(view);
+        const QRgb air = view.background.rgb();
+        QVERIFY(pixelAt(*solid, view, image, 32, 32, 32) != air);
+        QVERIFY(pixelAt(*solid, view, image, 54, 54, 10) != air);
+        QCOMPARE(pixelAt(*solid, view, image, 8, 8, 56), air);
+    }
+
+    void aPictureIn3DCanBeStopped() {
+        const auto solid = scan::Solid::prepare(balls(48, 48, {{24, 24, 24, 15}}));
+        scan::View3D view;
+        std::atomic_bool stop{true};
+        QVERIFY(solid->render(view, nullptr, &stop).isNull());
+        stop = false;
+        QVERIFY(!solid->render(view, nullptr, &stop).isNull());
+    }
+
+    void the3DPaneDrawsTheNewestViewAndEndsFine() {
+        Shown shown(headNifti(64, 64, {0, 0, 0}, "head"));
+        QVERIFY(shown.ready());
+        auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
+        QVERIFY(view);
+        // Nothing is made ready or drawn for a pane that doesn't show.
+        QTest::qWait(50);
+        QVERIFY(!view->busy() && view->image().isNull());
+
+        auto fine = [&] { return finePicture(view, shown.backend); };
+        shown.backend.setLayout(2);
+        QTRY_VERIFY(view->settled());
+        QCOMPARE(view->background(), shown.theme.background());
+        QCOMPARE(view->image().size(), QSize(int(view->width()), int(view->height())));
+        QCOMPARE(view->image(), fine());
+
+        // Turned sixty times at once, as by a quick drag, it draws a few
+        // pictures and not sixty, never one of a view that has gone by the
+        // time it would show, and ends on the fine one of the last view.
+        const int before = view->pictures();
+        for (int i = 0; i < 60; ++i) {
+            view->turnBy(3, 1);
+            QVERIFY(!view->settled());
+        }
+        QTRY_VERIFY(view->settled());
+        QVERIFY2(view->pictures() - before <= 3, qPrintable(QString::number(view->pictures() - before)));
+        QCOMPARE(view->azimuth(), 35 + 360 - 60 * 3 * 0.4);
+        QCOMPARE(view->image(), fine());
+
+        // Turned again while the fine picture of a view is being drawn, as
+        // soon as the quick one shows, that fine one is never shown: a quick
+        // one of the new view is next, then its fine one.
+        const int turned = view->pictures();
+        int heard = 0;
+        const auto again = connect(view, &SolidItem::imageChanged, this, [&] {
+            if (++heard == 1)
+                view->turnBy(20, 0);
+        });
+        view->turnBy(20, 0);
+        QTRY_VERIFY(view->settled());
+        disconnect(again);
+        QCOMPARE(heard, 3);
+        QCOMPARE(view->pictures(), turned + 3);
+        QCOMPARE(view->azimuth(), 35 + 360 - 60 * 3 * 0.4 - 2 * 20 * 0.4);
+        QCOMPARE(view->image(), fine());
+
+        // The cut follows the point, and the faces the brightness.
+        const QImage before6 = view->image();
+        shown.backend.stepPlane(0, 6);
+        QTRY_VERIFY(view->settled());
+        QVERIFY(view->image() != before6);
+        QCOMPARE(view->image(), fine());
+        const QImage dim = view->image();
+        shown.backend.brighten(0.2);
+        QTRY_VERIFY(view->settled());
+        QVERIFY(view->image() != dim);
+        QCOMPARE(view->image(), fine());
+
+        // What is marked is drawn too, once it is set.
+        auto mask = std::make_shared<QVector<quint8>>(64 * 64 * 64, 0);
+        for (int z = 28; z < 36; ++z)
+            for (int y = 28; y < 36; ++y)
+                for (int x = 28; x < 36; ++x)
+                    (*mask)[(z * 64 + y) * 64 + x] = 1;
+        view->setCut(false);
+        view->setGlass(true);
+        QTRY_VERIFY(view->settled());
+        const QImage glass = view->image();
+        view->setMask(mask);
+        QVERIFY(!view->settled());
+        QTRY_VERIFY(view->settled());
+        QVERIFY(view->image() != glass);
+        view->setMask(nullptr);
+        QTRY_VERIFY(view->settled());
+        QCOMPARE(view->image(), glass);
+        view->setGlass(false);
+        view->setCut(true);
+
+        // Another scan opened while it draws replaces the picture, and no
+        // picture of the scan that went is shown again.
+        QVERIFY(write(shown.dir.path() + "/other.nii", headNifti(48, 56, {0, 0, 0}, "other")));
+        view->turnBy(40, 0);
+        shown.backend.openPath(shown.dir.path() + "/other.nii");
+        QTRY_COMPARE(shown.backend.fileName(), QString("other.nii"));
+        QTRY_VERIFY(view->settled());
+        // A new scan opens on the view every scan opens on.
+        QCOMPARE(view->azimuth(), 35.0);
+        QCOMPARE(view->image(), fine());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void the3DPaneDrawsTheVolumeThatShows() {
+        // A time series of two volumes: a ball, then two.
+        auto series = balls(32, 32, {{16, 16, 16, 9}});
+        series->voxels += balls(32, 32, {{10, 16, 16, 6}, {23, 16, 16, 6}})->voxels;
+        series->nt = 2;
+        Shown shown(niftiOf(*series));
+        QVERIFY(shown.ready());
+        auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
+        QVERIFY(view);
+        shown.backend.setLayout(2);
+        QTRY_VERIFY(view->settled());
+        const QImage first = view->image();
+        QCOMPARE(first, finePicture(view, shown.backend));
+        shown.backend.setVolume(1);
+        QVERIFY(!view->settled());
+        QTRY_VERIFY(view->settled());
+        QVERIFY(view->image() != first);
+        QCOMPARE(view->image(), finePicture(view, shown.backend));
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void theScanIn3DHasThePlanesBesideIt() {
+        Shown shown(headNifti(48, 48, {0, 0, 0}, "head"));
+        QVERIFY(shown.ready());
+        shown.window->setMinimumSize(QSize(0, 0));
+        shown.backend.setLayout(2);
+        QQuickItem *solid = shown.find("solid");
+        QVERIFY(solid);
+        QTRY_VERIFY(solid->isVisible());
+        QVERIFY(rested(shown.window));
+        QQuickItem *panes[3];
+        for (int plane = 0; plane < 3; ++plane) {
+            panes[plane] = shown.find(QString("pane%1").arg(plane));
+            QVERIFY(panes[plane]);
+            QTRY_VERIFY(panes[plane]->isVisible());
+        }
+        auto scene = [](QQuickItem *it) { return it->mapRectToScene(QRectF(0, 0, it->width(), it->height())); };
+        const QString grabs = qEnvironmentVariable("OMARI_GRAB_DIR");
+        struct Case {
+            QSize size;
+            bool beside;
+        };
+        // In a language that runs right to left too: which side of the
+        // patient is where is part of the picture, so the panes stay.
+        for (const char *language : {"en", "ar"}) {
+            QVERIFY(write(shown.dir.path() + "/language", QByteArray(language) + "\n"));
+            QTRY_COMPARE(shown.translator.language(), QString(language));
+            for (const Case &c : {Case{{720, 600}, true}, Case{{960, 720}, true}, Case{{1400, 900}, true}, Case{{760, 1000}, false}, Case{{561, 583}, true}}) {
+                const QString where = QString("%1, %2x%3: ").arg(language).arg(c.size.width()).arg(c.size.height());
+                shown.window->resize(c.size);
+                QTRY_COMPARE(shown.window->size(), c.size);
+                QTRY_COMPARE(scene(shown.find("stage")).width(), double(c.size.width()));
+                QTest::qWait(50);
+                const QRectF stage = scene(shown.find("stage"));
+                const QRectF big = scene(solid);
+                // Axial, coronal, sagittal, as the bar names them.
+                const QRectF small[3] = {scene(panes[0]), scene(panes[1]), scene(panes[2])};
+                QVERIFY2(big.topLeft() == stage.topLeft(), qPrintable(where));
+                for (int i = 0; i < 3; ++i) {
+                    QVERIFY2(!panes[i]->property("large").toBool(), qPrintable(where));
+                    QVERIFY2(big.width() * big.height() > 3.5 * small[i].width() * small[i].height(), qPrintable(where + "the 3D pane is not large"));
+                    QVERIFY2(std::abs(small[i].width() - small[0].width()) < 1 && std::abs(small[i].height() - small[0].height()) < 1, qPrintable(where));
+                    QVERIFY2(stage.adjusted(-0.5, -0.5, 0.5, 0.5).contains(small[i]), qPrintable(where + "a pane leaves the stage"));
+                    const QRectF both = big.intersected(small[i]);
+                    QVERIFY2(both.width() < 0.5 || both.height() < 0.5, qPrintable(where + "a pane is under the 3D pane"));
+                    if (i > 0 && c.beside)
+                        QVERIFY2(small[i].top() > small[i - 1].bottom() && std::abs(small[i].left() - small[0].left()) < 1, qPrintable(where + "out of order"));
+                    else if (i > 0)
+                        QVERIFY2(small[i].left() > small[i - 1].right() && std::abs(small[i].top() - small[0].top()) < 1, qPrintable(where + "out of order"));
+                    // Each says which plane it is, inside itself.
+                    QQuickItem *caption = shown.find(QString("pane%1.caption").arg(i));
+                    QVERIFY2(caption->isVisible() && scene(panes[i]).adjusted(-0.5, -0.5, 0.5, 0.5).contains(scene(caption)), qPrintable(where + "a caption leaves its pane"));
+                }
+                if (c.beside)
+                    QVERIFY2(small[0].left() > big.right() && std::abs(big.bottom() - stage.bottom()) < 1 && std::abs(small[2].bottom() - stage.bottom()) < 1, qPrintable(where));
+                else
+                    QVERIFY2(small[0].top() > big.bottom() && std::abs(big.right() - stage.right()) < 1 && std::abs(small[2].right() - stage.right()) < 1, qPrintable(where));
+                // What is said of the scan is over the 3D pane.
+                QVERIFY2(big.adjusted(-0.5, -0.5, 0.5, 0.5).contains(scene(shown.find("aboutPlate"))), qPrintable(where));
+                if (!grabs.isEmpty()) {
+                    auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
+                    QTRY_VERIFY(view->settled());
+                    QTest::qWait(50);
+                    shown.window->grabWindow().save(QString("%1/solid-%2-%3x%4.png").arg(grabs, language).arg(c.size.width()).arg(c.size.height()));
+                }
+            }
+            // The letters of the sides are in the corner that what is said of
+            // the voxel under the pointer leaves free.
+            auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
+            const QVariantList sides = view->sides();
+            QCOMPARE(sides.size(), 6);
+            const bool rightToLeft = QByteArray(language) == "ar";
+            for (const QVariant &side : sides) {
+                const double x = side.toMap().value("x").toDouble(), y = side.toMap().value("y").toDouble();
+                QVERIFY2(rightToLeft ? x < view->width() / 3 : x > view->width() * 2 / 3, qPrintable(QString(language)));
+                QVERIFY(y > view->height() / 2 && y < view->height());
+            }
+        }
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void theSidesOfThePatientAreMarkedIn3D() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        shown.backend.setLayout(2);
+        auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
+        QVERIFY(view);
+        auto side = [&](const QString &letter) {
+            for (const QVariant &mark : view->sides())
+                if (mark.toMap().value("letter").toString() == letter)
+                    return mark.toMap();
+            return QVariantMap();
+        };
+        // Facing the patient: their left on the right, the head up, and
+        // the front towards the eye.
+        view->lookFrom(0, 0);
+        QCOMPARE(view->sides().size(), 6);
+        QVERIFY(side("L").value("x").toDouble() > side("R").value("x").toDouble() + 20);
+        QVERIFY(side("S").value("y").toDouble() < side("I").value("y").toDouble() - 20);
+        QVERIFY(side("A").value("near").toDouble() > 0.99 && side("P").value("near").toDouble() < -0.99);
+        // They turn with the scan: from the patient's left, the front is on
+        // the left.
+        view->lookFrom(90, 0);
+        QVERIFY(side("A").value("x").toDouble() < side("P").value("x").toDouble() - 20);
+        QVERIFY(side("L").value("near").toDouble() > 0.99);
+
+        // A scan that doesn't say how it lies has no sides to mark.
+        QVERIFY(write(shown.dir.path() + "/plain.nii", nifti(false)));
+        shown.backend.openPath(shown.dir.path() + "/plain.nii");
+        QTRY_COMPARE(shown.backend.fileName(), QString("plain.nii"));
+        QVERIFY(view->sides().isEmpty());
+    }
+
+    void keysTurnCutAndSpinTheScanIn3D() {
+        Shown shown(headNifti(48, 48, {0, 0, 0}, "head"));
+        QVERIFY(shown.ready());
+        auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
+        QQuickItem *solid = shown.find("solid");
+        QVERIFY(view && solid);
+        auto hint = [&] { return plain(shown.window->property("hint").toString()); };
+
+        // 4 goes to the scan in 3D, saying once what a drag does there, and
+        // back to the layout it came from.
+        QTest::keyClick(shown.window, Qt::Key_4);
+        QCOMPARE(shown.backend.layout(), 2);
+        QTRY_VERIFY(solid->isVisible());
+        QCOMPARE(hint(), QString("Drag to turn, the wheel zooms, a click in a plane moves the cut"));
+        QTest::keyClick(shown.window, Qt::Key_4);
+        QCOMPARE(shown.backend.layout(), 0);
+        QTest::keyClick(shown.window, Qt::Key_V);
+        QCOMPARE(shown.backend.layout(), 1);
+        QTest::keyClick(shown.window, Qt::Key_4);
+        QCOMPARE(shown.backend.layout(), 2);
+        QTest::keyClick(shown.window, Qt::Key_4);
+        QCOMPARE(shown.backend.layout(), 1);
+        QTest::keyClick(shown.window, Qt::Key_4);
+        QTRY_VERIFY(view->settled());
+
+        // 1, 2 and 3 choose the plane the slice keys act on, whose title
+        // says so, and stepping its slices moves the cut.
+        QTest::keyClick(shown.window, Qt::Key_2);
+        QCOMPARE(shown.backend.plane(), 1);
+        QCOMPARE(shown.backend.layout(), 2);
+        QVERIFY(shown.find("pane1")->property("current").toBool() && !shown.find("pane0")->property("current").toBool());
+        QVERIFY(shown.find("pane1.title")->property("color").value<QColor>() != shown.find("pane0.title")->property("color").value<QColor>());
+        const QImage before = view->image();
+        const int y = shown.backend.pointY();
+        QTest::keyClick(shown.window, Qt::Key_Up);
+        QCOMPARE(shown.backend.pointY(), y + 1);
+        QTRY_VERIFY(view->settled());
+        QVERIFY(view->image() != before);
+
+        // X closes the cut and opens it, and the crosshair in the planes,
+        // which is where the cut is, goes with it. Shift+X is the shell.
+        QVERIFY(view->cut() && !view->glass());
+        QVERIFY(shown.find("pane0.view")->property("crosshairVisible").toBool());
+        QCOMPARE(shown.text("solidStyle"), QString());
+        QTest::keyClick(shown.window, Qt::Key_X);
+        QVERIFY(!view->cut());
+        QVERIFY(!shown.find("pane0.view")->property("crosshairVisible").toBool());
+        QCOMPARE(shown.text("solidStyle"), QString("Whole, not cut open"));
+        QTest::keyClick(shown.window, Qt::Key_X, Qt::ShiftModifier);
+        QVERIFY(view->glass() && !view->cut());
+        QCOMPARE(shown.text("solidStyle"), QString("See-through"));
+        QTest::keyClick(shown.window, Qt::Key_X);
+        QVERIFY(view->cut());
+        QCOMPARE(shown.text("solidStyle"), QString("See-through, cut open"));
+        QTest::keyClick(shown.window, Qt::Key_X, Qt::ShiftModifier);
+        QVERIFY(!view->glass());
+        // With the three planes X is still the crosshair's, and leaves the cut.
+        QVERIFY(shown.window->property("crosshair").toBool());
+
+        // With a second scan open, the corner says that only the first is here.
+        QCOMPARE(shown.text("firstOnly"), QString());
+        QVERIFY(write(shown.dir.path() + "/second.nii", headNifti(48, 48, {0, 0, 0}, "second")));
+        shown.backend.openSecondPath(shown.dir.path() + "/second.nii");
+        QTRY_VERIFY(shown.backend.secondLoaded());
+        QTRY_COMPARE(shown.text("firstOnly"), QString("The 3D view shows the first scan"));
+        shown.backend.closeSecond();
+        QTRY_COMPARE(shown.text("firstOnly"), QString());
+        QTRY_VERIFY(view->settled());
+
+        // Space turns it slowly, around the head-foot axis only, and pauses;
+        // it doesn't play through the slices here.
+        const double azimuth = view->azimuth(), elevation = view->elevation();
+        QTest::keyClick(shown.window, Qt::Key_Space);
+        QVERIFY(view->spinning());
+        QVERIFY(!shown.window->property("playing").toBool());
+        QTRY_VERIFY(std::abs(view->azimuth() - azimuth) > 2);
+        QCOMPARE(view->elevation(), elevation);
+        QCOMPARE(shown.backend.pointY(), y + 1);
+        QTest::keyClick(shown.window, Qt::Key_Space);
+        QVERIFY(!view->spinning());
+        const double paused = view->azimuth();
+        QTest::qWait(80);
+        QCOMPARE(view->azimuth(), paused);
+        QTRY_VERIFY(view->settled());
+        // Leaving stops it, so it isn't still turning on the way back.
+        QTest::keyClick(shown.window, Qt::Key_Space);
+        QVERIFY(view->spinning());
+        QTest::keyClick(shown.window, Qt::Key_V);
+        QCOMPARE(shown.backend.layout(), 1);
+        QVERIFY(!view->spinning());
+        QTest::keyClick(shown.window, Qt::Key_4);
+        QVERIFY(!view->spinning());
+
+        // A drag turns it: across around the head-foot axis, up and down
+        // to tilt, never over the top. Once the pane is where it rests: on
+        // its way there it is drawn smaller, and a drag over it counts less.
+        QVERIFY(rested(shown.window));
+        view->resetView();
+        const QPoint middle = solid->mapToScene(QPointF(solid->width() / 2, solid->height() / 2)).toPoint();
+        QTest::mousePress(shown.window, Qt::LeftButton, {}, middle);
+        QTest::mouseMove(shown.window, middle + QPoint(50, 0));
+        QCOMPARE(view->azimuth(), 35 - 50 * 0.4);
+        QCOMPARE(view->elevation(), 15.0);
+        QTest::mouseMove(shown.window, middle + QPoint(50, 25));
+        QCOMPARE(view->elevation(), 15 + 25 * 0.4);
+        QTest::mouseMove(shown.window, middle + QPoint(50, 2000));
+        QCOMPARE(view->elevation(), 85.0);
+        QTest::mouseMove(shown.window, middle + QPoint(50, -4000));
+        QCOMPARE(view->elevation(), -85.0);
+        // With Shift it changes brightness and contrast, as over a plane.
+        const double level = shown.backend.windowLevel();
+        const double turned = view->azimuth();
+        QTest::mouseMove(shown.window, middle + QPoint(50, -4040), -1);
+        QTest::mouseRelease(shown.window, Qt::LeftButton, {}, middle + QPoint(50, -4040));
+        QTest::mousePress(shown.window, Qt::LeftButton, Qt::ShiftModifier, middle);
+        QTest::mouseMove(shown.window, middle + QPoint(0, -40));
+        {
+            QMouseEvent move(QEvent::MouseMove, middle + QPoint(0, -80), shown.window->mapToGlobal(middle + QPoint(0, -80)), Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+            QCoreApplication::sendEvent(shown.window, &move);
+        }
+        QTest::mouseRelease(shown.window, Qt::LeftButton, Qt::ShiftModifier, middle + QPoint(0, -80));
+        QVERIFY(shown.backend.windowLevel() < level);
+        QCOMPARE(view->azimuth(), turned);
+
+        // The wheel zooms, which the corner then says, and a double click
+        // goes back to the view it opened with. + and 0 do the same.
+        shown.turn(QPoint(0, 0));
+        const QPointF at = middle;
+        QWheelEvent wheel(at, shown.window->mapToGlobal(at), QPoint(), QPoint(0, 240), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(shown.window, &wheel);
+        QCOMPARE(view->zoom(), 1.25 * 1.25);
+        QTRY_COMPARE(shown.text("zoom"), QString("Zoom 156%"));
+        QTest::mouseDClick(shown.window, Qt::LeftButton, {}, middle);
+        QCOMPARE(view->zoom(), 1.0);
+        QCOMPARE(view->azimuth(), 35.0);
+        QCOMPARE(view->elevation(), 15.0);
+        QTest::keyClick(shown.window, Qt::Key_Plus);
+        QCOMPARE(view->zoom(), 1.25);
+        QTest::keyClick(shown.window, Qt::Key_Left, Qt::ShiftModifier);
+        QVERIFY(view->azimuth() != 35.0);
+        QTest::keyClick(shown.window, Qt::Key_0);
+        QCOMPARE(view->zoom(), 1.0);
+        QCOMPARE(view->azimuth(), 35.0);
+        QTRY_VERIFY(view->settled());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void aScanTooThinFor3DSaysSoInItsPane() {
+        // Two slices are no volume: 4 still goes there and back.
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
+        QVERIFY(view);
+        QTest::keyClick(shown.window, Qt::Key_4);
+        QCOMPARE(shown.backend.layout(), 2);
+        QTRY_COMPARE(shown.text("solid.problem"), QString("This scan is too thin to show in 3D."));
+        QVERIFY(view->image().isNull());
+        // The planes beside it are there as ever.
+        QVERIFY(shown.find("pane0.view")->isVisible());
+        QTest::keyClick(shown.window, Qt::Key_X);
+        QTest::keyClick(shown.window, Qt::Key_Space);
+        QTest::keyClick(shown.window, Qt::Key_4);
+        QCOMPARE(shown.backend.layout(), 0);
+
+        // A scan with nothing in it says that.
+        QVERIFY(write(shown.dir.path() + "/air.nii", niftiOf(*balls(16, 16, {}))));
+        shown.backend.openPath(shown.dir.path() + "/air.nii");
+        QTRY_COMPARE(shown.backend.fileName(), QString("air.nii"));
+        QTest::keyClick(shown.window, Qt::Key_4);
+        QTRY_COMPARE(shown.text("solid.problem"), QString("There is nothing in this scan to show in 3D."));
+        // And one with something in it draws it, with nothing said.
+        QVERIFY(write(shown.dir.path() + "/ball.nii", niftiOf(*balls(16, 16, {{8, 8, 8, 5}}))));
+        shown.backend.openPath(shown.dir.path() + "/ball.nii");
+        QTRY_COMPARE(shown.backend.fileName(), QString("ball.nii"));
+        QTRY_VERIFY(view->settled());
+        QCOMPARE(shown.text("solid.problem"), QString());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void theShortcutsKnowTheScanIn3D() {
+        Shown shown(headNifti(48, 48, {0, 0, 0}, "head"));
+        QVERIFY(shown.ready());
+        auto *help = shown.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        auto *content = help->property("contentItem").value<QQuickItem *>();
+        std::function<QQuickItem *(QQuickItem *, const QString &)> saying = [&](QQuickItem *from, const QString &text) -> QQuickItem * {
+            for (auto *child : from->childItems()) {
+                if (plain(child->property("text").toString()) == text)
+                    return child;
+                if (auto *hit = saying(child, text))
+                    return hit;
+            }
+            return nullptr;
+        };
+        auto shows = [&](const QString &text) {
+            QQuickItem *row = saying(content, text);
+            return row && row->isVisible();
+        };
+        auto open = [&] {
+            QTest::keyClick(shown.window, '?');
+            return QTest::qWaitFor([&] { return help->property("opened").toBool(); }, 2000);
+        };
+        auto closed = [&] { return QTest::qWaitFor([&] { return !help->property("visible").toBool(); }, 2000); };
+        auto type = [&](const QString &text) {
+            for (const QChar c : text)
+                QTest::keyClick(shown.window, c.toLatin1());
+        };
+
+        // From a plane, the sheet says how to get there, and Enter goes.
+        QVERIFY(open());
+        QVERIFY(shows("The scan in 3D, and back"));
+        QVERIFY(shows("Play through the slices, or pause") && !shows("Turn the scan slowly, or pause"));
+        QVERIFY(!shows("Cut open or whole, solid or see-through"));
+        type("3d");
+        QVERIFY(shows("The scan in 3D, and back") && !shows("Quit"));
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QVERIFY(closed());
+        QTRY_COMPARE(shown.backend.layout(), 2);
+
+        // There, its rows are true of the scan in 3D.
+        QVERIFY(open());
+        QVERIFY(shows("Cut open or whole, solid or see-through") && !shows("Hide or show the crosshair"));
+        QVERIFY(shows("Turn the scan slowly, or pause") && !shows("Play through the slices, or pause"));
+        QVERIFY(shows("Turn the scan (or drag)") && !shows("Move a zoomed slice (or drag with the right button)"));
+        QVERIFY(shows("Zoom in, zoom out, the opening view (or the wheel, and a double click)"));
+        // A drag turns the scan, so brightness takes Shift, as with the planes.
+        QVERIFY(shows("Shift+drag"));
+        type("cut open");
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QVERIFY(closed());
+        auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
+        QTRY_VERIFY(!view->cut());
+        QVERIFY(open());
+        type("slowly");
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QVERIFY(closed());
+        QTRY_VERIFY(view->spinning());
+        QVERIFY(open());
+        type("3d");
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QVERIFY(closed());
+        QTRY_COMPARE(shown.backend.layout(), 0);
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void aPictureIn3DFromTheTerminal() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/head.nii", headNifti(48, 48, {0, 0, 0}, "head")));
+        QVERIFY(write(dir.path() + "/thin.nii", nifti(true)));
+        const QString omari = QCoreApplication::applicationDirPath() + "/omari";
+        // No display at all, as on a server or in an agent's shell.
+        QProcessEnvironment bare = QProcessEnvironment::systemEnvironment();
+        for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"})
+            bare.remove(name);
+        auto run = [&](const QStringList &arguments, QByteArray *out, QByteArray *errors = nullptr) {
+            QProcess process;
+            process.setProcessEnvironment(bare);
+            process.start(omari, arguments);
+            if (!process.waitForFinished(30000))
+                return -1;
+            *out = process.readAllStandardOutput();
+            if (errors)
+                *errors = process.readAllStandardError();
+            return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+        };
+        QByteArray out, errors;
+        const QString head = dir.path() + "/head.nii";
+        QCOMPARE(run({"render", head, dir.path() + "/cut.png", "--size", "200x160", "--json"}, &out, &errors), 0);
+        const QJsonObject cut = QJsonDocument::fromJson(out).object();
+        QCOMPARE(cut["width"].toInt(), 200);
+        QCOMPARE(cut["style"].toString(), QString("cut"));
+        QCOMPARE(cut["azimuth"].toDouble(), 35.0);
+        QCOMPARE(cut["point"].toArray(), QJsonArray({25.0, 25.0, 25.0}));
+        const QImage picture(dir.path() + "/cut.png");
+        QCOMPARE(picture.size(), QSize(200, 160));
+        // The head is in it, on black.
+        QCOMPARE(picture.pixel(0, 0), qRgb(0, 0, 0));
+        QVERIFY(drawnBox(picture, qRgb(0, 0, 0)).height() > 80);
+        // It is the picture the window draws of the same view.
+        scan::View3D view;
+        view.size = QSize(200, 160);
+        const LoadResult read = loadScan(head);
+        view.point[0] = view.point[1] = view.point[2] = 24;
+        view.width = read.volume->high - read.volume->low;
+        view.level = (read.volume->high + read.volume->low) / 2.0;
+        QCOMPARE(picture.convertToFormat(QImage::Format_RGB32), scan::Solid::prepare(read.volume)->render(view));
+
+        // Every option changes the picture.
+        auto differs = [&](const QStringList &options) {
+            if (run(QStringList{"render", head, dir.path() + "/other.png", "--size", "200x160"} + options, &out, &errors) != 0)
+                return false;
+            return QImage(dir.path() + "/other.png") != picture;
+        };
+        QVERIFY(differs({"--azimuth", "120"}));
+        QVERIFY(differs({"--elevation", "-30"}));
+        QVERIFY(differs({"--zoom", "2"}));
+        QVERIFY(differs({"--style", "whole"}));
+        QVERIFY(differs({"--style", "see-through"}));
+        QVERIFY(differs({"--style", "cut-see-through"}));
+        QVERIFY(differs({"--point", "30,20,28"}));
+        QVERIFY(differs({"--window", "100", "--level", "200"}));
+        QVERIFY(differs({"--background", "#ffffff"}));
+        // A scan on the same grid marks what it holds above zero.
+        QVERIFY(write(dir.path() + "/mark.nii", headNifti(48, 48, {0, 0, 0}, "mark")));
+        QCOMPARE(run({"render", head, dir.path() + "/marked.png", "--size", "200x160", "--style", "see-through", "--mark", dir.path() + "/mark.nii", "--highlight", "#ff0000", "--json"}, &out, &errors), 0);
+        QVERIFY(QJsonDocument::fromJson(out).object()["marked_voxels"].toDouble() > 1000);
+        const QImage marked(dir.path() + "/marked.png");
+        QVERIFY(qRed(marked.pixel(100, 80)) > qGreen(marked.pixel(100, 80)) + 60);
+
+        // What can't be drawn exits 1 and says why, and writes nothing.
+        QCOMPARE(run({"render", dir.path() + "/thin.nii", dir.path() + "/no.png"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("too thin"), errors.constData());
+        QCOMPARE(run({"render", head, dir.path() + "/no.png", "--style", "x-ray"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("--style is"), errors.constData());
+        QCOMPARE(run({"render", head, dir.path() + "/no.png", "--point", "99,1,1"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("--point is within"), errors.constData());
+        QCOMPARE(run({"render", head, dir.path() + "/no.png", "--elevation", "120"}, &out, &errors), 1);
+        QCOMPARE(run({"render", head, dir.path() + "/no.png", "--size", "big"}, &out, &errors), 1);
+        QCOMPARE(run({"render", head}, &out, &errors), 1);
+        QVERIFY(!QFile::exists(dir.path() + "/no.png"));
+        // The skill and the summary tell an agent of it.
+        QCOMPARE(run({"skill"}, &out), 0);
+        QVERIFY(out.contains("omari render"));
+        QCOMPARE(run({"help"}, &out), 0);
+        QVERIFY(out.contains("render <scan> <output.png>"));
+    }
+
+    // When the layout changes, or another plane becomes the large one, the
+    // panes glide to their places: nothing jumps as the key is pressed, on
+    // the way each pane is between where it was and where it belongs, and
+    // it ends exactly where the layout puts it without a glide, with every
+    // slice fitted or placed as it is there. The scan in 3D fades in and out
+    // and is drawn once, at the size it rests at.
+    void theLayoutGlides_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("wide") << "en" << QSize(900, 700);
+        // The small panes go below the large one in a tall window.
+        QTest::newRow("tall") << "en" << QSize(640, 900);
+        // Right to left the panes stay as they are and the plates of text
+        // are in the other corners; they go along as the panes glide.
+        QTest::newRow("right to left") << "ar" << QSize(900, 700);
+    }
+    void theLayoutGlides() {
+        QFETCH(QString, language);
+        QFETCH(QSize, size);
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        if (language != "en") {
+            QVERIFY(write(shown.dir.path() + "/language", language.toUtf8() + "\n"));
+            QTRY_COMPARE(shown.translator.language(), language);
+        }
+        shown.window->resize(size);
+        QTRY_COMPARE(shown.window->size(), size);
+        QTRY_COMPARE(shown.find("view")->width(), double(size.width()));
+        QVERIFY(shown.window->property("glides").toBool());
+        const QStringList names{"pane0", "pane1", "pane2", "solid", "aboutPlate"};
+        auto gliding = [&] { return shown.window->property("gliding").toBool(); };
+        auto rect = [&](const QString &name) {
+            QQuickItem *it = shown.find(name);
+            return QRectF(it->x(), it->y(), it->width(), it->height());
+        };
+        // Everything that is to end as it does without a glide: where each
+        // pane and the first plate of text is, whether it shows, and how
+        // each slice is fitted.
+        auto state = [&] {
+            QVariantList all;
+            for (const QString &name : names)
+                all << rect(name) << shown.find(name)->isVisible() << shown.find(name)->opacity();
+            for (const QString &name : {QString("pane0.view"), QString("pane1.view"), QString("pane2.view"), QString("view")}) {
+                QQuickItem *view = shown.find(name);
+                all << view->property("fitted") << view->property("zoom") << view->property("offset") << view->property("margin")
+                    << QSizeF(view->width(), view->height());
+            }
+            all << rect("solid.view") << shown.find("solid.view")->scale();
+            return all;
+        };
+        const QList<Qt::Key> keys{Qt::Key_V, Qt::Key_2, Qt::Key_Tab, Qt::Key_1, Qt::Key_4, Qt::Key_3, Qt::Key_4, Qt::Key_V, Qt::Key_4, Qt::Key_4};
+
+        // Where each key puts things without a glide. The large pane is
+        // zoomed and moved, so that a slice that isn't fitted is among them.
+        shown.window->setProperty("glides", false);
+        QList<QVariantList> rests;
+        int glided = 0, caught = 0;
+        auto walk = [&](bool glides) {
+            for (int step = 0; step < keys.size(); ++step) {
+                QList<QRectF> before;
+                for (const QString &name : names)
+                    before << rect(name);
+                const int layout = shown.backend.layout(), plane = shown.backend.plane();
+                QTest::keyClick(shown.window, keys[step]);
+                // What a layout says of itself the first time would make
+                // the plate taller on one walk than on the other.
+                shown.window->setProperty("hint", QString());
+                const bool moves = shown.backend.layout() != layout || (shown.backend.layout() == 1 && shown.backend.plane() != plane);
+                if (!glides) {
+                    // The panes are in place at once; a plate of text
+                    // takes its height when the window next draws.
+                    QVERIFY(!gliding());
+                    const QVariantList atOnce = state();
+                    QTest::qWait(60);
+                    rests << state();
+                    for (int i = 0; i < 4 * 3; ++i)
+                        QCOMPARE(atOnce[i], rests.last()[i]);
+                } else {
+                    // On the way, each pane is as far from where it was to
+                    // where it belongs as the glide has come, to the pixel:
+                    // so it starts where it was, and nowhere does it jump.
+                    // From and to one plane alone, where the three don't
+                    // show, that plane's pane starts and ends as all of the
+                    // stage, where the single pane is, and so does the scan
+                    // in 3D; the other panes come from and go beyond the edge.
+                    const bool fromAlone = layout == 0, toAlone = shown.backend.layout() == 0;
+                    QCOMPARE(gliding(), moves);
+                    QList<std::pair<double, QList<QRectF>>> seen;
+                    while (gliding()) {
+                        QList<QRectF> now;
+                        const double glide = shown.window->property("glide").toDouble();
+                        for (const QString &name : names)
+                            now << rect(name);
+                        seen << std::pair{glide, now};
+                        // The grid shows all the way, also to one plane alone.
+                        QVERIFY(shown.find("pane0")->isVisible() && !shown.find("view")->isVisible());
+                        QTest::qWait(4);
+                    }
+                    QCOMPARE(shown.window->property("glide").toDouble(), 1.0);
+                    const QRectF whole(0, 0, shown.find("view")->width(), shown.find("view")->height());
+                    bool moved = false;
+                    for (const auto &sample : seen) {
+                        const double glide = sample.first;
+                        const QList<QRectF> &now = sample.second;
+                        moved = moved || (glide > 0.05 && glide < 0.95);
+                        // The first plate of text stays in its corner of the
+                        // large pane's place, which the scan in 3D keeps.
+                        QVERIFY2(now[4].top() == 6 && now[4].width() > 0 && now[4].width() < now[3].width() / 2
+                                 && std::abs(language == "ar" ? now[4].right() - (now[3].width() - 6) : now[4].left() - 6) < 0.01,
+                                 qPrintable(QString("the plate strayed at step %1, %2 of the way").arg(step).arg(glide)));
+                        for (int i = 0; i < 4; ++i) {
+                            if ((fromAlone || toAlone) && i != shown.backend.plane() && i != 3)
+                                continue;
+                            const QRectF from = fromAlone ? whole : before[i], to = toAlone ? whole : rect(names[i]), at = now[i];
+                            auto near = [&](double value, double start, double end) { return std::abs(value - (start + (end - start) * glide)) <= 1; };
+                            QVERIFY2(near(at.x(), from.x(), to.x()) && near(at.y(), from.y(), to.y())
+                                     && near(at.width(), from.width(), to.width()) && near(at.height(), from.height(), to.height()),
+                                     qPrintable(QString("%1 strayed at step %2, %3 of the way").arg(names[i]).arg(step).arg(glide)));
+                        }
+                    }
+                    if (moves)
+                        ++glided;
+                    if (moves && moved)
+                        ++caught;
+                    QTest::qWait(60);
+                    const QVariantList rested = state();
+                    QCOMPARE(rested.size(), rests[step].size());
+                    // A zoomed slice's shift is scaled with its pane at
+                    // every step of the way, so it is the same to within
+                    // what that rounds to, far below anything seen.
+                    auto same = [](const QVariant &one, const QVariant &other) {
+                        if (one.metaType() == QMetaType::fromType<QPointF>())
+                            return (one.toPointF() - other.toPointF()).manhattanLength() < 1e-6;
+                        return one == other;
+                    };
+                    for (int i = 0; i < rested.size(); ++i)
+                        QVERIFY2(same(rested[i], rests[step][i]), qPrintable(QString("step %1, item %2: %3 for %4").arg(step).arg(i)
+                                 .arg(QDebug::toString(rested[i]), QDebug::toString(rests[step][i]))));
+                }
+                if (step == 0) {
+                    QTest::keyClick(shown.window, Qt::Key_Plus);
+                    QTest::keyClick(shown.window, Qt::Key_Plus);
+                    QTest::keyClick(shown.window, Qt::Key_Left, Qt::ShiftModifier);
+                    QTest::keyClick(shown.window, Qt::Key_Up, Qt::ShiftModifier);
+                    QVERIFY(!shown.find("pane0.view")->property("fitted").toBool());
+                }
+            }
+            // Back as it began: one plane, the first, fitted.
+            QCOMPARE(shown.backend.layout(), 0);
+            QTest::keyClick(shown.window, Qt::Key_1);
+            for (int plane = 0; plane < 3; ++plane)
+                QMetaObject::invokeMethod(shown.find(QString("pane%1").arg(plane)), "resetZoom");
+        };
+        walk(false);
+        QVERIFY(!QTest::currentTestFailed());
+        QCOMPARE(rests.size(), keys.size());
+        shown.window->setProperty("glides", true);
+        walk(true);
+        QVERIFY(!QTest::currentTestFailed());
+        // Every key but 3 beside the scan in 3D, where no pane moves, glided,
+        // and a pane was caught on its way in nearly all: a frame may take
+        // long on a busy machine, never most of them.
+        QCOMPARE(glided, int(keys.size()) - 1);
+        QVERIFY2(caught >= glided - 3, qPrintable(QString::number(caught)));
+        // The plates of text are in the other corners right to left.
+        const QRectF about = rect("aboutPlate"), pane = QRectF(0, 0, shown.find("view")->width(), shown.find("view")->height());
+        QCOMPARE(about.center().x() > pane.center().x(), language == "ar");
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    // Resizing the window is as immediate as ever: the panes are where the
+    // layout puts them at every size, and nothing glides. Nor does anything
+    // when a scan opens over another, though the first plane is large again.
+    void onlyTheLayoutGlides() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        shown.window->resize(900, 700);
+        QTRY_COMPARE(shown.window->size(), QSize(900, 700));
+        QQuickItem *stage = shown.find("stage");
+        QQuickItem *large = shown.find("pane2");
+        QTest::keyClick(shown.window, Qt::Key_V);
+        QTest::keyClick(shown.window, Qt::Key_3);
+        QTRY_VERIFY(!shown.window->property("gliding").toBool());
+        QCOMPARE(large->height(), stage->height());
+        const double share = large->width() / stage->width();
+
+        QSignalSpy glide(shown.window, SIGNAL(glideChanged()));
+        for (const QSize &size : {QSize(1100, 800), QSize(700, 620), QSize(1000, 640)}) {
+            shown.window->resize(size);
+            QTRY_COMPARE(stage->width(), double(size.width()));
+            QTRY_COMPARE(large->height(), stage->height());
+            QVERIFY(std::abs(large->width() / stage->width() - share) < 0.01);
+            QCOMPARE(shown.find("pane0")->x(), large->width() + 2);
+            QVERIFY(!shown.window->property("gliding").toBool());
+        }
+        QCOMPARE(glide.count(), 0);
+
+        // The same scan again: the first plane is the large one at once.
+        shown.backend.openPath(shown.dir.path() + "/scan.nii");
+        QTRY_COMPARE(shown.backend.plane(), 0);
+        QVERIFY(!shown.window->property("gliding").toBool());
+        QCOMPARE(shown.find("pane0")->x(), 0.0);
+        QCOMPARE(shown.find("pane0")->height(), stage->height());
+        // A change of language or of text size moves nothing either.
+        QVERIFY(write(shown.dir.path() + "/language", "ar\n"));
+        QTRY_COMPARE(shown.translator.language(), QString("ar"));
+        QCOMPARE(shown.window->property("glide").toDouble(), 1.0);
+        QCOMPARE(glide.count(), 0);
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void theScanIn3DFitsItsPaneFromEveryAngle() {
+        // A long thing off the middle of its scan, with a knob at each end.
+        const auto solid = scan::Solid::prepare(balls(64, 96, {{20, 24, 12, 9}, {24, 28, 48, 12}, {44, 40, 84, 9}}));
+        QCOMPARE(solid->problem(), QString());
+        scan::View3D view;
+        view.cut = false;
+        view.background = QColor(3, 2, 1);
+        double widest = 0;
+        for (const QSize size : {QSize(300, 300), QSize(560, 410), QSize(600, 200), QSize(200, 520)}) {
+            view.size = size;
+            const int least = std::min(size.width(), size.height());
+            for (int azimuth = 0; azimuth < 360; azimuth += 30)
+                for (int elevation : {-80, -40, 0, 32, 80}) {
+                    view.azimuth = azimuth;
+                    view.elevation = elevation;
+                    const QRect drawn = drawnBox(solid->render(view), view.background.rgb());
+                    const QString where = QString("%1x%2 from %3, %4").arg(size.width()).arg(size.height()).arg(azimuth).arg(elevation);
+                    // All of it, with a little room on every side.
+                    QVERIFY2(!drawn.isNull() && drawn.left() >= 2 && drawn.top() >= 2 && drawn.right() <= size.width() - 3 && drawn.bottom() <= size.height() - 3,
+                             qPrintable(where));
+                    if (size == QSize(300, 300))
+                        widest = std::max(widest, double(std::max(drawn.width(), drawn.height())) / least);
+                }
+        }
+        // And not small in it: seen from its side it nearly fills the pane.
+        QVERIFY2(widest > 0.78, qPrintable(QString::number(widest)));
+        // It is as large from wherever it is seen: two places on the axis it
+        // turns around are as far apart in the picture all the way round.
+        view.size = QSize(400, 400);
+        view.elevation = 0;
+        double least = 1e9, most = 0;
+        for (int azimuth = 0; azimuth < 360; azimuth += 20) {
+            view.azimuth = azimuth;
+            const double apart = QLineF(solid->project(view, 24, 28, 12), solid->project(view, 24, 28, 84)).length();
+            least = std::min(least, apart);
+            most = std::max(most, apart);
+        }
+        QVERIFY2(most / least < 1.08, qPrintable(QString("%1 to %2").arg(least).arg(most)));
+    }
+
+    void faintSkinIsPartOfTheSurfaceIn3D() {
+        // A ball with a layer around it a quarter as bright, as skin is over
+        // the fat under it.
+        auto volume = balls(64, 64, {{32, 32, 32, 14}});
+        for (int z = 0; z < 64; ++z)
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x) {
+                    const double r = std::hypot(x - 32.0, y - 32.0, z - 32.0);
+                    if (r > 14 && r <= 20)
+                        volume->voxels[(z * 64 + y) * 64 + x] = 25;
+                }
+        scan::measureRange(*volume);
+        const auto solid = scan::Solid::prepare(volume);
+        scan::View3D view;
+        view.size = QSize(300, 300);
+        view.point[0] = view.point[1] = view.point[2] = 32;
+        view.level = 50;
+        view.width = 100;
+        // The layer is inside the surface: on the cut through the middle, a
+        // place in it shows its own gray, a quarter of the way up, where
+        // outside the surface there would be nothing.
+        const QRgb layer = pixelAt(*solid, view, solid->render(view), 49, 32, 32);
+        QVERIFY(layer != view.background.rgb());
+        QVERIFY2(std::abs(qRed(layer) - 64) <= 6 && qRed(layer) == qBlue(layer), qPrintable(QString::number(qRed(layer))));
+    }
+
+    void aSeeThroughShellIsOpenWhereTheScanEnds() {
+        // A column that runs through the scan from end to end, and a ball
+        // that stops short of both.
+        auto volume = balls(48, 48, {{12, 24, 24, 7}});
+        for (int z = 0; z < 48; ++z)
+            for (int y = 0; y < 48; ++y)
+                for (int x = 0; x < 48; ++x)
+                    if (std::hypot(x - 34.0, y - 24.0) <= 8)
+                        volume->voxels[(z * 48 + y) * 48 + x] = 100;
+        scan::measureRange(*volume);
+        const auto solid = scan::Solid::prepare(volume);
+        scan::View3D view;
+        view.size = QSize(300, 300);
+        view.cut = false;
+        view.glass = true;
+        view.azimuth = 0;
+        view.elevation = 89;
+        view.background = QColor(10, 20, 30);
+        const QRgb air = view.background.rgb();
+        const QImage image = solid->render(view);
+        // Down the column from above there is no shell to see: it is open at
+        // both ends, where a veil would be the scan's edge and not the
+        // patient's. Its sides are there, around.
+        QCOMPARE(pixelAt(*solid, view, image, 34, 24, 47), air);
+        QVERIFY(drawnBox(image, air).width() > 100);
+        // The ball has its shell all round.
+        QVERIFY(pixelAt(*solid, view, image, 12, 24, 24) != air);
+        // Solid, the column's end is a face of the scan's own gray.
+        view.glass = false;
+        QVERIFY(pixelAt(*solid, view, solid->render(view), 34, 24, 47) != air);
+    }
+
+    void savedVolumesShowIn3DWhenTheirScanOpens() {
+        // A head with something in it: air around, tissue, and a brighter
+        // ball inside to grow a volume in.
+        Volume head = ballsIn(48, 48, 48, {1, 1, 1}, 0, {{24, 24, 24, 19, 100}, {24, 24, 24, 7, 200}});
+        Shown shown(niftiOf(head));
+        QVERIFY(shown.ready());
+        auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
+        QVERIFY(view);
+        Measurements &m = *shown.backend.measurements();
+        // Whether what is measured shows: the picture is another without it.
+        auto marked = [&] {
+            if (!QTest::qWaitFor([&] { return view->settled(); }, 10000))
+                return false;
+            const QImage with = view->image();
+            view->setMask(nullptr);
+            if (!QTest::qWaitFor([&] { return view->settled(); }, 10000))
+                return false;
+            return view->image() != with;
+        };
+        view->setCut(false);
+        view->setGlass(true);
+
+        // Measured while the pane doesn't show, it is there when the pane does.
+        m.grow(0, 24, QPointF(24.5, 24.5));
+        m.growEnd();
+        QTRY_VERIFY(!m.growing());
+        QCOMPARE(m.count(), 1);
+        shown.backend.setLayout(2);
+        QVERIFY(marked());
+        // And measured while it shows, at once.
+        m.remove(0);
+        QCOMPARE(m.count(), 0);
+        QVERIFY(!marked());
+        m.grow(0, 24, QPointF(24.5, 24.5));
+        m.growEnd();
+        QTRY_VERIFY(!m.growing());
+        QVERIFY(marked());
+
+        // Saved beside the scan, it is there again when the scan opens
+        // again, in the pane that was showing all along.
+        QCOMPARE(m.save(), QString("saved"));
+        QVERIFY(write(shown.dir.path() + "/other.nii", headNifti(48, 48, {0, 0, 0}, "other")));
+        shown.backend.openPath(shown.dir.path() + "/other.nii");
+        QTRY_COMPARE(shown.backend.fileName(), QString("other.nii"));
+        QTRY_COMPARE(m.count(), 0);
+        QVERIFY(!marked());
+        shown.backend.openPath(shown.dir.path() + "/scan.nii");
+        QTRY_COMPARE(shown.backend.fileName(), QString("scan.nii"));
+        QTRY_COMPARE(m.count(), 1);
+        QTest::qWait(100);
+        view->setCut(false);
+        view->setGlass(true);
+        QVERIFY(marked());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void endlessValuesAreAirIn3D() {
+        // Values without end beside a ball, and one that is no number, as a
+        // scan divided by nothing has them.
+        auto small = balls(48, 48, {{24, 24, 24, 15}});
+        const float endless = std::numeric_limits<float>::infinity();
+        auto spoil = [&](Volume &v, int x, int y, int z) {
+            float *at = v.voxels.data() + (qsizetype(z) * v.ny + y) * v.nx + x;
+            at[0] = endless, at[1] = -endless, at[2] = qQNaN();
+        };
+        spoil(*small, 22, 24, 24);
+        spoil(*small, 4, 4, 4);
+        scan::measureRange(*small);
+        scan::View3D view;
+        view.size = QSize(200, 200);
+        view.point[0] = view.point[1] = view.point[2] = 24;
+        view.level = 50;
+        view.width = 100;
+        const auto solid = scan::Solid::prepare(small);
+        QCOMPARE(solid->problem(), QString());
+        // The cut goes through them: they are black or white there, and the
+        // tissue beside them is its own gray.
+        const QImage image = solid->render(view);
+        QVERIFY(drawnBox(image, view.background.rgb()).width() > 100);
+        const QRgb beside = pixelAt(*solid, view, image, 30, 20, 24);
+        QCOMPARE(qRed(beside), 255);
+        // Nothing of a window of no width, but no harm either.
+        view.width = 0;
+        QVERIFY(!solid->render(view).isNull());
+
+        // A scan so large that its voxels are taken two at a time, with one
+        // without end beside its opposite: together they are no number.
+        auto large = std::make_shared<Volume>();
+        large->nx = 320, large->ny = 280, large->nz = 270;
+        large->oriented = true;
+        large->voxels.fill(0, qsizetype(320) * 280 * 270);
+        for (int z = 60; z < 200; ++z)
+            for (int y = 60; y < 220; ++y)
+                std::fill_n(large->voxels.data() + (qsizetype(z) * 280 + y) * 320 + 80, 160, 100.0f);
+        for (int x = 0; x < 318; x += 3)
+            spoil(*large, x, 140, 130);
+        scan::measureRange(*large);
+        const auto halved = scan::Solid::prepare(large);
+        QCOMPARE(halved->problem(), QString());
+        view.width = 100;
+        view.point[0] = 160, view.point[1] = 140, view.point[2] = 130;
+        QVERIFY(drawnBox(halved->render(view), view.background.rgb()).width() > 60);
+    }
+
+    void theSideLettersIn3DMakeRoomForAPlate() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        shown.backend.setLayout(2);
+        auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
+        QVERIFY(view);
+        QTRY_VERIFY(view->isVisible() && view->height() > 300);
+        auto lowest = [&] {
+            double y = 0;
+            for (const QVariant &side : view->sides())
+                y = std::max(y, side.toMap().value("y").toDouble());
+            return y;
+        };
+        const double before = lowest();
+        QVERIFY(before > view->height() - 60 && before < view->height());
+        // Something of the window's takes the bottom 120 pixels of the pane:
+        // the letters are above it, as far from it as they were from the edge.
+        QSignalSpy drawn(view, &SolidItem::colorsChanged);
+        QVERIFY(view->setProperty("sidesAbove", 120.0));
+        QCOMPARE(drawn.count(), 1);
+        QCOMPARE(lowest(), before - 120);
+        QVERIFY(view->setProperty("sidesAbove", 0.0));
+        QCOMPARE(lowest(), before);
+    }
+
+    void aVolumeIsNotGrownWhereTheSecondScanShows() {
+        Shown shown(niftiOf(ballsIn(40, 48, 32, {1, 1, 1}, 100, {{14, 30, 20, 7, 200}})));
+        QVERIFY(shown.ready());
+        Backend &backend = shown.backend;
+        Measurements &m = *backend.measurements();
+        // The second scan has a ball where the first has only tissue.
+        QVERIFY(write(shown.dir.path() + "/second.nii", niftiOf(ballsIn(40, 48, 32, {1, 1, 1}, 100, {{28, 14, 20, 6, 300}}))));
+        backend.openSecondPath(shown.dir.path() + "/second.nii");
+        QTRY_VERIFY(backend.secondLoaded());
+        QSignalSpy failed(&m, &Measurements::growFailed);
+        auto click = [&](bool onSecond) {
+            m.grow(0, 20, QPointF(28.5, 14.5), onSecond);
+            m.growEnd();
+            return QTest::qWaitFor([&] { return !m.growing(); }, 20000);
+        };
+        // In the second's own pane, a press grows nothing in the first, which
+        // has nothing there, and says why at once.
+        m.grow(0, 20, QPointF(28.5, 14.5), true);
+        QVERIFY(!m.growing());
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(failed[0][0].toString(), QString("second"));
+        m.growTo(30);
+        m.growEnd();
+        QCOMPARE(m.count(), 0);
+        // So does one in any pane while the second shows alone.
+        backend.setCompareMode(2);
+        QVERIFY(click(false));
+        QCOMPARE(failed.size(), 2);
+        QCOMPARE(failed[1][0].toString(), QString("second"));
+        QCOMPARE(m.count(), 0);
+        // Where the first shows, the ball that is in it is grown, and its
+        // numbers in the second come with it.
+        backend.setCompareMode(0);
+        m.grow(0, 20, QPointF(14.5, 30.5));
+        m.growEnd();
+        QTRY_VERIFY(!m.growing());
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(failed.size(), 2);
+        QVERIFY(std::abs(m.current()["mean"].toDouble() - 200) < 6);
+        QVERIFY(std::abs(m.current()["second"].toMap()["mean"].toDouble() - 100) < 6);
+        // With the second closed, a pane is the first's whatever it says.
+        m.clear();
+        backend.closeSecond();
+        QVERIFY(click(true));
+        QVERIFY2(failed.size() == 3 && failed[2][0].toString() != "second", qPrintable(QString::number(failed.size())));
+
+        // In the window, the second's pane says so.
+        backend.openSecondPath(shown.dir.path() + "/second.nii");
+        QTRY_VERIFY(backend.secondLoaded());
+        backend.setCompareMode(0);
+        backend.setProperty("slice", 20);
+        QQuickItem *second = shown.find("second.view");
+        QTRY_VERIFY(second && second->isVisible() && second->width() > 0);
+        QTest::keyClick(shown.window, Qt::Key_G, Qt::ShiftModifier);
+        QCOMPARE(shown.window->property("tool").toString(), QString("volume"));
+        const QPoint at = second->mapToScene(QPointF(second->width() / 2, second->height() / 2)).toPoint();
+        QTest::mouseClick(shown.window, Qt::LeftButton, {}, at);
+        QTRY_COMPARE(shown.window->property("notice").toString(),
+                     QString("A volume is measured in the first scan: click there, and the second scan's numbers come with it"));
+        QVERIFY(!m.growing());
+        QCOMPARE(m.count(), 0);
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void savedVolumesAreGrownAgainBehindTheWindow() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/ball.nii";
+        const Volume ball = ballsIn(40, 48, 32, {1, 1, 1}, 100, {{14, 30, 20, 7, 200}});
+        QVERIFY(write(path, niftiOf(ball)));
+        const auto found = scan::flood(ball, 14, 30, 20, 0);
+        const auto grown = scan::grownAt(ball, *found, found->automatic);
+        sidecar::Entry volume;
+        volume.kind = 3;
+        volume.plane = 0;
+        volume.slice = 20;
+        volume.seed[0] = 14, volume.seed[1] = 30, volume.seed[2] = 20;
+        volume.tolerance = found->automatic;
+        const sidecar::Entry ruler{0, 0, 20, {{1, 1}, {5, 5}}};
+        QVERIFY(write(path + ".omari.json", sidecar::format({volume, ruler}, sidecar::gridOf(ball))));
+
+        Backend backend;
+        Measurements &m = *backend.measurements();
+        // As the scan opens, the list is whole and saved, and the volume has
+        // its place in it but no region yet: growing it is not waited for.
+        QVariantList atOpening;
+        QString tableAtOpening;
+        bool unsavedAtOpening = true, maskAtOpening = true;
+        bool removeAtOpening = false;
+        connect(&m, &Measurements::opened, this, [&] {
+            atOpening = m.items();
+            tableAtOpening = m.table();
+            unsavedAtOpening = m.unsaved();
+            maskAtOpening = bool(m.grownMask());
+            if (removeAtOpening)
+                m.remove(0);
+        });
+        QSignalSpy grownChanged(&m, &Measurements::grownChanged);
+        backend.openPath(path);
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(atOpening.size(), 2);
+        const QVariantMap pending = atOpening[0].toMap();
+        QCOMPARE(pending["kind"].toString(), QString("volume"));
+        QVERIFY(pending["pending"].toBool());
+        QCOMPARE(pending["count"].toInt(), 0);
+        QCOMPARE(pending["size"].toDouble(), 0.0);
+        QCOMPARE(pending["seed"].toList(), QVariantList({14, 30, 20}));
+        QCOMPARE(pending["tolerance"].toDouble(), found->automatic);
+        QVERIFY(!atOpening[1].toMap().contains("pending"));
+        QVERIFY(atOpening[1].toMap()["length"].toDouble() > 5);
+        QVERIFY(!unsavedAtOpening);
+        QVERIFY(!maskAtOpening);
+        // Its row has no numbers to give yet.
+        QVERIFY2(tableAtOpening.split('\n')[1].startsWith("volume\taxial\t21\t1\t\t\t\t\t\t\t\t\t"), qPrintable(tableAtOpening));
+        QVERIFY2(tableAtOpening.split('\n')[1].endsWith("\t"), qPrintable(tableAtOpening));
+
+        // Then it arrives: the same region as it was saved from, drawn, in
+        // the mask, and still saved.
+        QTRY_VERIFY(!m.items()[0].toMap().contains("pending"));
+        QCOMPARE(m.count(), 2);
+        QCOMPARE(m.items()[0].toMap()["count"].toInt(), int(grown->count));
+        QVERIFY(std::abs(m.items()[0].toMap()["mean"].toDouble() - 200) < 6);
+        QVERIFY(!m.cut(0, 0, 20).isEmpty());
+        QVERIFY(!m.unsaved());
+        QVERIFY(!m.canUndo());
+        QCOMPARE(grownChanged.size(), 1);
+        QVERIFY(m.grownMask() && m.grownMask()->at((qsizetype(20) * 48 + 30) * 40 + 14));
+        QVERIFY(m.table().split('\n')[1].endsWith(QString::number(double(grown->count), 'f', 2)));
+
+        // One removed before it arrived, and brought back, still gets its
+        // region: undo keeps the volume, not a hole.
+        removeAtOpening = true;
+        backend.openPath(path);
+        QTRY_COMPARE(m.count(), 1);
+        QTRY_VERIFY(backend.loaded());
+        QVERIFY(m.unsaved());
+        QTest::qWait(300);
+        m.undo();
+        QCOMPARE(m.count(), 2);
+        QTRY_VERIFY(!m.items()[0].toMap().contains("pending"));
+        QCOMPARE(m.items()[0].toMap()["count"].toInt(), int(grown->count));
+        QVERIFY(!m.unsaved());
+        m.redo();
+        m.undo();
+        QCOMPARE(m.items()[0].toMap()["count"].toInt(), int(grown->count));
+        // And one brought back at once, before anything could arrive.
+        removeAtOpening = false;
+        bool undone = false;
+        const auto once = connect(&m, &Measurements::opened, this, [&] {
+            m.remove(0);
+            m.undo();
+            undone = m.items()[0].toMap()["pending"].toBool();
+        });
+        backend.openPath(path);
+        QTRY_VERIFY(undone);
+        QTRY_VERIFY(!m.items()[0].toMap().contains("pending"));
+        QCOMPARE(m.items()[0].toMap()["count"].toInt(), int(grown->count));
+        disconnect(once);
+
+        // Another scan opened while one is awaited gets none of it.
+        QVERIFY(write(dir.path() + "/other.nii", niftiOf(grid(8, 6, 4, 1, 2, 3))));
+        bool left = false;
+        const auto leave = connect(&m, &Measurements::opened, this, [&] {
+            if (backend.fileName() == "ball.nii" && !left) {
+                left = true;
+                backend.openPath(dir.path() + "/other.nii");
+            }
+        }, Qt::QueuedConnection);
+        backend.openPath(path);
+        QTRY_COMPARE(backend.fileName(), QString("other.nii"));
+        QTest::qWait(300);
+        QCOMPARE(m.count(), 0);
+        QVERIFY(!m.grownMask());
+        disconnect(leave);
+
+        // A file holds no more volumes than it is worth growing, and no
+        // tolerance beyond any scan's values: the rest is skipped, and the
+        // file is then kept from being replaced unasked, as one read in part.
+        const sidecar::Grid g = sidecar::gridOf(ball);
+        QList<sidecar::Entry> many;
+        for (int i = 0; i < sidecar::maxVolumes + 6; ++i)
+            many << volume << ruler;
+        const sidecar::Read kept = sidecar::parse(sidecar::format(many, g), g);
+        QCOMPARE(kept.skipped, 6);
+        QCOMPARE(kept.error, QString("partial"));
+        QCOMPARE(kept.entries.size(), 2 * sidecar::maxVolumes + 6);
+        QCOMPARE(kept.entries.last(), ruler);
+        sidecar::Entry wide = volume;
+        wide.tolerance = 1e30;
+        QCOMPARE(sidecar::parse(sidecar::format({wide, ruler}, g), g).skipped, 1);
+        wide.tolerance = sidecar::maxTolerance;
+        QCOMPARE(sidecar::parse(sidecar::format({wide, ruler}, g), g).skipped, 0);
+    }
+
+    void aLargeVolumeIsDraggedWithoutHoldingTheWindow() {
+        QTemporaryDir dir;
+        // A ball of more voxels than are put together between two frames.
+        QVERIFY(write(dir.path() + "/large.nii", niftiOf(ballsIn(96, 96, 96, {1, 1, 1}, 100, {{48, 48, 48, 34, 200}}))));
+        Backend backend;
+        backend.openPath(dir.path() + "/large.nii");
+        QTRY_VERIFY(backend.loaded());
+        Measurements &m = *backend.measurements();
+        QSignalSpy grownChanged(&m, &Measurements::grownChanged);
+        m.grow(0, 48, QPointF(48.5, 48.5));
+        QTRY_COMPARE(m.count(), 1);
+        QVERIFY(m.growing());
+        const double worked = m.current()["tolerance"].toDouble();
+        QVERIFY2(m.current()["count"].toLongLong() > Measurements::quickRegion, qPrintable(m.current()["count"].toString()));
+
+        // The pointer moves three times before the window draws again: none
+        // of them is waited for, and only the last is worth making.
+        QSignalSpy changed(&m, &Measurements::changed);
+        m.growTo(Measurements::growReach * 0.9);
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(m.current()["tolerance"].toDouble(), worked);
+        m.growTo(Measurements::growReach * 0.8);
+        m.growTo(Measurements::growReach * 0.7);
+        QCOMPARE(changed.size(), 0);
+        // Let go meanwhile, it ends where the pointer last was.
+        m.growEnd();
+        QVERIFY(m.growing());
+        QTRY_VERIFY(!m.growing());
+        QVERIFY(std::abs(m.current()["tolerance"].toDouble() - worked * 0.7) < 1e-9 * worked);
+        QVERIFY2(changed.size() >= 1 && changed.size() <= 2, qPrintable(QString::number(changed.size())));
+        QCOMPARE(m.count(), 1);
+        // The whole press is one step to take back.
+        m.undo();
+        QCOMPARE(m.count(), 0);
+        m.redo();
+        QCOMPARE(m.count(), 1);
+
+        // The mask of every voxel grown is as large as the scan, so it is
+        // not made anew at each step of a drag: it changes when the press
+        // is over, once.
+        QCOMPARE(grownChanged.size(), 3);
+        m.clear();
+        grownChanged.clear();
+        m.grow(0, 48, QPointF(48.5, 48.5));
+        QTRY_COMPARE(m.count(), 1);
+        for (double part : {0.9, 0.5, 0.8, 0.6}) {
+            m.growTo(Measurements::growReach * part);
+            QTest::qWait(60);
+        }
+        QTRY_VERIFY(std::abs(m.current()["tolerance"].toDouble() - worked * 0.6) < 1e-9 * worked);
+        QCOMPARE(grownChanged.size(), 0);
+        QVERIFY(!m.grownMask());
+        m.growEnd();
+        QTRY_VERIFY(!m.growing());
+        QCOMPARE(grownChanged.size(), 1);
+        QVERIFY(m.grownMask() && m.grownMask()->at((qsizetype(48) * 96 + 48) * 96 + 48));
+
+        // A press dropped while its region is being put together leaves
+        // nothing behind.
+        m.clear();
+        m.grow(0, 48, QPointF(48.5, 48.5));
+        QTRY_COMPARE(m.count(), 1);
+        m.growTo(Measurements::growReach * 0.9);
+        m.clear();
+        QVERIFY(!m.growing());
+        QTest::qWait(400);
+        QCOMPARE(m.count(), 0);
+    }
+
+    void theMaskIsOfTheScanThatShows() {
+        QTemporaryDir dir;
+        // Two scans of one size, each with a ball of the same size saved as
+        // a volume, in different places.
+        const QList<std::array<int, 3>> seeds{{14, 30, 20}, {26, 14, 10}};
+        for (int i = 0; i < 2; ++i) {
+            const auto &s = seeds[i];
+            const Volume v = ballsIn(40, 48, 32, {1, 1, 1}, 100, {{double(s[0]), double(s[1]), double(s[2]), 7, 200}});
+            const QString path = dir.path() + QString("/%1.nii").arg(i);
+            QVERIFY(write(path, niftiOf(v)));
+            sidecar::Entry volume;
+            volume.kind = 3;
+            volume.slice = s[2];
+            std::copy_n(s.data(), 3, volume.seed);
+            volume.tolerance = scan::flood(v, s[0], s[1], s[2], 0)->automatic;
+            QVERIFY(write(path + ".omari.json", sidecar::format({volume}, sidecar::gridOf(v))));
+        }
+        auto at = [](const std::array<int, 3> &s) { return (qsizetype(s[2]) * 48 + s[1]) * 40 + s[0]; };
+        Backend backend;
+        Measurements &m = *backend.measurements();
+        // Whoever shows the mask takes it whenever it is said to have
+        // changed, and has no other way to know.
+        std::shared_ptr<const QVector<quint8>> taken;
+        connect(&m, &Measurements::grownChanged, this, [&] { taken = m.grownMask(); });
+        for (int round = 0; round < 6; ++round) {
+            const int i = round % 2;
+            backend.openPath(dir.path() + QString("/%1.nii").arg(i));
+            QTRY_COMPARE(backend.fileName(), QString("%1.nii").arg(i));
+            QTRY_VERIFY(m.count() == 1 && !m.items()[0].toMap().contains("pending") && m.items()[0].toMap()["count"].toInt() > 900);
+            QVERIFY2(taken && taken->at(at(seeds[i])) && !taken->at(at(seeds[1 - i])), qPrintable(QString::number(round)));
+        }
+    }
+
+    void aPressThatNeverEndsIsOver() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/ball.nii", niftiOf(ballsIn(40, 48, 32, {1, 1, 1}, 100, {{14, 30, 20, 7, 200}}))));
+        Backend backend;
+        backend.openPath(dir.path() + "/ball.nii");
+        QTRY_VERIFY(backend.loaded());
+        Measurements &m = *backend.measurements();
+        // A press with the volume tool, and then the panes change under it:
+        // no release ever comes.
+        m.grow(0, 20, QPointF(14.5, 30.5));
+        QTRY_COMPARE(m.count(), 1);
+        QVERIFY(m.growing());
+        backend.setLayout(1);
+        QVERIFY(!m.growing());
+        QCOMPARE(m.count(), 1);
+        // What is done next is a change of its own to take back.
+        m.add("ruler", 0, 20, {QPointF(1, 1), QPointF(5, 5)});
+        m.settle();
+        m.undo();
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.current()["kind"].toString(), QString("volume"));
+        m.undo();
+        QCOMPARE(m.count(), 0);
+        // One still being worked out when the panes change is finished, not
+        // lost, and the press is over then.
+        m.grow(0, 20, QPointF(14.5, 30.5));
+        backend.setLayout(0);
+        QTRY_VERIFY(!m.growing());
+        QCOMPARE(m.count(), 1);
+        // And a measurement drawn after a press that never ended ends it.
+        m.clear();
+        m.grow(0, 20, QPointF(14.5, 30.5));
+        QTRY_COMPARE(m.count(), 1);
+        m.add("ruler", 0, 20, {QPointF(1, 1), QPointF(5, 5)});
+        QVERIFY(!m.growing());
+        m.growTo(200);
+        QCOMPARE(m.count(), 2);
+        QCOMPARE(m.items()[0].toMap()["kind"].toString(), QString("volume"));
     }
 };
 

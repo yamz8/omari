@@ -62,8 +62,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString error READ error NOTIFY statusChanged)
     Q_PROPERTY(QString errorDetail READ errorDetail NOTIFY statusChanged)
 
-    // 0 shows the active plane alone, 1 the three planes in a grid. It
-    // outlives the scan, so a scan opened next shows the same way.
+    // 0 shows the active plane alone, 1 the three planes in a grid, 2 the
+    // scan in 3D with the three planes small beside it. It outlives the
+    // scan, so a scan opened next shows the same way.
     Q_PROPERTY(int layout READ layout WRITE setLayout NOTIFY layoutChanged)
     // The three planes, axial, coronal and sagittal, each a PlaneView.
     Q_PROPERTY(QList<QObject *> planes READ planes CONSTANT)
@@ -210,6 +211,8 @@ public:
     int hoveredScan() const { return m_hovered; }
     void setHoveredScan(int scan);
     int windowScan() const;
+    // The scan that is open, or null.
+    std::shared_ptr<const Volume> scan() const { return m_volume; }
     // The second scan on the first's grid, or null.
     const Volume *second() const { return m_second.get(); }
 
@@ -273,6 +276,9 @@ public:
     // Empty outside the slice. Without a plane, the active one.
     Q_INVOKABLE QVariantMap probe(int plane, double column, double row) const;
     Q_INVOKABLE QVariantMap probe(double column, double row) const { return probe(m_plane, column, row); }
+    // The first scan's value at a voxel in each of its volumes, in their
+    // order: how it changes over a time series. Empty outside the scan.
+    Q_INVOKABLE QVariantList valuesAt(int x, int y, int z) const;
 
     // Asks where to save a picture of the slice as it shows, then saves it.
     Q_INVOKABLE void exportSlice();
@@ -308,9 +314,9 @@ private:
     friend class Measurements;
     void finishLoading();
     PlaneView *active() const { return m_views[m_plane]; }
-    // Whether a pane shows the plane: all three do in the grid, only the
-    // active one alone.
-    bool shows(int plane) const { return m_layout == 1 || plane == m_plane; }
+    // Whether a pane shows the plane: all three do in the grid and beside
+    // the scan in 3D, only the active one alone.
+    bool shows(int plane) const { return m_layout != 0 || plane == m_plane; }
     // Whether the second scan's own pane shows the plane, beside the first's.
     bool showsSecond(int plane) const { return m_second && m_compare == SideBySide && m_layout == 0 && plane == m_plane; }
     // How a plane's own pane shows the pair; the first alone without one.

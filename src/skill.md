@@ -1,6 +1,6 @@
 ---
 name: omari
-description: Inspect MRI scans (NIfTI .nii/.nii.gz, DICOM series) from the command line with omari, without a display. Describe a scan's size, voxel spacing, position, value range, acquisition details and DICOM series, measure the voxels in a region of a slice, save any slice as a PNG to look at, alone or with a second scan drawn over it, and fit a second scan to the first when the patient moved between them. Use when asked about an MRI scan, a NIfTI or DICOM file, or to show a slice of one.
+description: Inspect MRI scans (NIfTI .nii/.nii.gz, DICOM series) from the command line with omari, without a display. Describe a scan's size, voxel spacing, position, value range, acquisition details and DICOM series, measure the voxels in a region of a slice or the volume of a lesion grown from one voxel, save any slice as a PNG to look at, picture the whole scan in 3D, alone or with a second scan drawn over it, and fit a second scan to the first when the patient moved between them. Use when asked about an MRI scan, a NIfTI or DICOM file, or to show a slice of one.
 ---
 
 # Omari
@@ -34,6 +34,22 @@ omari export study/ slice.png --plane sagittal --slice 40 --series 1.2.840...
 `--annotate` draws the measurements saved beside the scan (see below) and the letters of the patient's sides on the slice, scaled up to at least 1024 pixels so they read; `measurements` in the JSON is how many are on that slice.
 
 To look through a scan, export a few slices across a plane and read the PNGs.
+
+## Picture the scan in 3D
+
+```sh
+omari render scan.nii.gz head.png --json
+omari render scan.nii.gz head.png --azimuth 150 --elevation 30 --style whole --size 1280x960
+omari render scan.nii.gz lesion.png --style see-through --mark segmentation.nii.gz
+```
+
+Draws the patient's surface, lit, as seen from `--azimuth` degrees around the head-foot axis (0 faces the patient, 90 is from the patient's left, 180 from behind; default 35) and `--elevation` degrees above (-89 to 89, default 15). The patient's left is on the right of the picture when seen from the front, as it would be standing before them. `--zoom` enlarges (default 1 fits the whole scan), `--size` is the PNG's width and height (default `1024x1024`), `--background` its color.
+
+`--style` is `cut` (default), `whole`, `see-through` or `cut-see-through`. A cut picture has the part nearest the eye taken away along the three planes through `--point x,y,z` (a voxel counted from 1, by default the middle), and the cut faces show the scan's values as slices do, through `--window` and `--level`. To see a structure, put `--point` on it and look from the side it is nearest. `see-through` leaves a faint shell.
+
+`--mark` takes a second scan, such as a segmentation, put on the first scan's grid as an overlay is, and draws its voxels above zero in `--highlight` (a color): tinted on cut faces, and as a solid thing through a see-through shell. `marked_voxels` is how many there are.
+
+The surface is where the values rise from air to tissue, found from the scan itself, so it suits scans of a head or a body with air around; a scan of fewer than 8 voxels along an axis, or with nothing to tell from air, fails. Of a time series `--volume` picks the volume. A scan that doesn't say how it lies (`oriented` false) is drawn along its own axes, and its sides may be swapped.
 
 ## Compare two scans
 
@@ -70,6 +86,25 @@ omari stats scan.nii.gz --plane coronal --slice 128 --center 80,60 --radius 12,8
 
 `--center` and `--radius` are required; `--slice` defaults to the middle, `--series` picks a DICOM series. Gives `count`, `mean`, `sd`, `min` and `max` of the voxels whose centres lie inside the ellipse, and its `area_mm2`, which is null when the file doesn't say how large its pixels are; `area_px2` then has it in pixels. `--center` is column,row and `--radius` is across,down (one number for both), in the slice's pixels as `export` lays it out before squaring them: one pixel per voxel, column 0 on the left, row 0 at the top, the head at the top of a coronal or sagittal slice. `--slice` and `--volume` count from 1.
 
+## Measure a volume
+
+```sh
+omari stats scan.nii.gz --grow 62,169,197 --json
+omari stats scan.nii.gz --grow 62,169,197 --tolerance 2 --volume 3
+```
+
+`--grow` takes one voxel inside something (a tumor, a cyst, a ventricle) as x,y,z counted from 1, as `info` gives the `size` and the viewer names the voxel under the pointer. On an axial slice x is the column + 1 and y the row + 1 of `export`'s picture before squaring, and z the slice. A region is grown from it in three dimensions, through neighbours for as long as the step from one voxel to the next (in the scan lightly smoothed) is no more than the tolerance, so it stops at the thing's edge and follows it through every slice. Gives `volume_mm3` (null where the file doesn't give the voxel's size along every axis; `volume_voxels` then has it in voxels: never report that as a volume), `count` (voxels), `mean`, `sd`, `min`, `max`, the `tolerance` used and whether it was `automatic`.
+
+Without `--tolerance`, it is worked out from the scan: the largest before the region breaks out into its surroundings. It exits 1 when nothing stands out there (air, tissue that runs on without an edge such as white matter): then give a `--tolerance`, a small number of the scan's own units (a fiftieth to a hundredth of the brain's values is typical), and raise it to take in more. The region is an estimate from edges in one scan, not a segmentation a radiologist drew: save it in the viewer and `export --annotate` slices through it in all three planes to look at where its outline lies before relying on the number.
+
+## One voxel across the volumes
+
+```sh
+omari stats bold.nii.gz --voxel 32,40,18 --json
+```
+
+`--voxel` takes the place of the ellipse and gives one voxel's `values`, one for each volume of a time series in order (one value for a single volume). It is x,y,z in the scan's grid, each counted from 1, as the window's readout names a voxel; `info` gives the grid's size.
+
 ## Measurements saved in the viewer
 
 ```sh
@@ -77,7 +112,7 @@ omari measurements scan.nii.gz --json
 omari measurements study/ --series 1.2.840... --json
 ```
 
-The viewer saves its rulers, angles and regions (on `Ctrl+S` only) in a file beside the scan: `<scan>.omari.json` for NIfTI, `series-<hash>.omari.json` in the series' folder for DICOM. `measurements` gives `file`, `exists`, and `measurements`, each with `kind` (`ruler`, `angle`, `region`), `plane`, `slice` (from 1) and `points` (`[column, row]` in the slice's pixels, as `stats` takes them: a ruler's two ends, an angle's end, vertex and end, a region's opposite corners), and its numbers worked out from the scan: `length_mm`, `degrees`, or a region's `count`, `mean`, `sd`, `min`, `max` and `area_mm2` in the first volume. Where the file doesn't say how large a pixel is, `length_mm` and `area_mm2` are null and `length_px` and `area_px2` have them in pixels: never report those as millimeters. `skipped` counts measurements in the file that don't fit the scan, which are left out. A damaged file, one from a newer omari, or one of a scan with another grid fails. `info --json` has `measurements` with the `file`, its `count`, and `error` (null, or `json`, `grid`, `version`, `too-large`, `unreadable`, `partial`).
+The viewer saves its rulers, angles, regions and grown volumes (on `Ctrl+S` only) in a file beside the scan: `<scan>.omari.json` for NIfTI, `series-<hash>.omari.json` in the series' folder for DICOM. `measurements` gives `file`, `exists`, and `measurements`, each with `kind` (`ruler`, `angle`, `region`), `plane`, `slice` (from 1) and `points` (`[column, row]` in the slice's pixels, as `stats` takes them: a ruler's two ends, an angle's end, vertex and end, a region's opposite corners), and its numbers worked out from the scan: `length_mm`, `degrees`, or a region's `count`, `mean`, `sd`, `min`, `max` and `area_mm2` in the first volume. A `volume` (grown in the viewer with `Shift+G`, as `stats --grow` does) has no `points` but its `seed` (x, y, z from 1), `tolerance` and `grown_in_volume`, with `volume_mm3` (or `volume_voxels`), `count`, `mean`, `sd`, `min` and `max`; its `plane` and `slice` are where it was clicked. `export --annotate` outlines it on every slice it crosses, in any plane. Where the file doesn't say how large a pixel is, `length_mm` and `area_mm2` are null and `length_px` and `area_px2` have them in pixels: never report those as millimeters. `skipped` counts measurements in the file that don't fit the scan, which are left out. A damaged file, one from a newer omari, or one of a scan with another grid fails. `info --json` has `measurements` with the `file`, its `count`, and `error` (null, or `json`, `grid`, `version`, `too-large`, `unreadable`, `partial`).
 
 ## Limits
 

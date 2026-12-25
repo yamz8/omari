@@ -32,8 +32,9 @@ ApplicationWindow {
     property bool playing: false
     readonly property var planes: [qsTr("Axial"), qsTr("Coronal"), qsTr("Sagittal")]
     // What a left drag draws, rather than changing brightness and contrast
-    // or pointing: "ruler", "angle", "region", or "" for nothing. What it
-    // draws is kept in backend.measurements.
+    // or pointing: "ruler", "angle", "region", "volume" (which a click
+    // grows), or "" for nothing. What it draws is kept in
+    // backend.measurements.
     property string tool: ""
     // What is under the pointer: a map from backend.probe, empty off the slice.
     property var probed: ({})
@@ -48,21 +49,113 @@ ApplicationWindow {
     property bool pointingExplained: false
     // Whether the three planes draw the crosshair through the shared point.
     property bool crosshair: true
+    // How the scan shows in 3D: cut open at the shared point or whole, solid
+    // or as a see-through shell, and whether it turns by itself. And the
+    // layout that 4 goes back to from there.
+    property bool cut: true
+    property bool glass: false
+    property bool spinning: false
+    property int layoutBefore: 0
+    property bool solidExplained: false
+    // When the layout changes, or another plane becomes the large one, the
+    // panes glide to their places rather than jump, as tiles on the desktop
+    // do: each from where it was held to where the layout puts it, as glide
+    // runs from 0 to 1. At 1 they are exactly where the layout puts them,
+    // so that nothing else, such as resizing the window, is animated.
+    property bool glides: true
+    property real glide: 1
+    readonly property bool gliding: glide < 1
+    // A slice is painted for the size its pane has, and the last step of a
+    // glide may be less than a pixel, which alone repaints nothing.
+    onGlidingChanged: {
+        if (!win.gliding && !win.arranging)
+            for (let i = 0; i < panes.count; ++i)
+                panes.itemAt(i).repaint()
+    }
+    // backend.layout and backend.plane as the panes are told them, and the
+    // plane whose pane has the large one's margin: told one after another,
+    // so that a slice that is zoomed, which keeps its place through each
+    // change by how its pane was before, ends the same every time.
+    property int toLayout: 0
+    property int toPlane: 0
+    property int largePlane: 0
+    // While the panes are told, when what shows must not come and go.
+    property bool arranging: false
+    function arrange() {
+        const large = backend.layout !== 2 ? backend.plane : -1
+        // The pane that was large takes a small one's margin and then its
+        // size, the small ones their new sizes, and the one that is to be
+        // large the margin and then the size.
+        if (large !== win.largePlane) {
+            win.largePlane = -1
+            win.toPlane = -1
+        }
+        win.toLayout = backend.layout
+        win.largePlane = large
+        win.toPlane = backend.plane
+    }
+    function rearrange() {
+        const moves = backend.layout !== win.toLayout || (backend.plane !== win.toPlane && backend.layout === 1)
+        if (!(moves && win.glides && win.visible && backend.loaded && panes.count === 3)) {
+            win.arrange()
+            return
+        }
+        // Everything is put where it belongs at once, exactly as without a
+        // glide, and then shown from where it was held. From one plane
+        // alone, the grid only now gets its size, and its panes come from
+        // where the single pane is and from beyond the edge.
+        const alone = win.toLayout === 0 && !win.gliding
+        const larger = win.toPlane
+        for (let i = 0; i < panes.count; ++i)
+            panes.itemAt(i).hold()
+        solid.hold()
+        win.arranging = true
+        glider.stop()
+        win.glide = 1
+        win.arrange()
+        if (alone) {
+            stack.ensurePolished()
+            for (let i = 0; i < panes.count; ++i)
+                panes.itemAt(i).enter(i === larger)
+            solid.enter()
+        }
+        win.glide = 0
+        win.arranging = false
+        glider.start()
+    }
+    // A scan that opens is where it belongs at once.
+    function rest() {
+        glider.stop()
+        win.glide = 1
+        win.toLayout = backend.layout
+        win.largePlane = backend.layout !== 2 ? backend.plane : -1
+        win.toPlane = backend.plane
+    }
+    Component.onCompleted: win.rest()
+    // Quick and calm: no bounce, and nothing overshoots.
+    NumberAnimation { id: glider; target: win; property: "glide"; from: 0; to: 1; duration: 200; easing.type: Easing.OutCubic }
+    // What the corner says of the 3D view when it isn't as it opens.
+    readonly property string solidStyle: backend.layout !== 2 ? ""
+        : win.glass ? (win.cut ? qsTr("See-through, cut open") : qsTr("See-through"))
+        : win.cut ? "" : qsTr("Whole, not cut open")
+    // Whether a voxel's value across the volumes of a time series is plotted.
+    property bool curveShown: false
     // Set once the user has answered for the measurements, so that the
     // window closes without asking again.
     property bool leaving: false
     // Why the measurements saved beside the scan couldn't be read, if they
     // couldn't.
     readonly property string fileProblem: win.fileProblemText(backend.measurements.problem, backend.measurements.skipped, translator.language)
-    // The pane the keys act on: the single one, or the large one of the
-    // three, which is the active plane's.
-    readonly property PlanePane activePane: backend.layout === 1 && panes.count === 3 ? panes.itemAt(backend.plane) as PlanePane : single
+    // The pane the keys act on: the single one, the large one of the three,
+    // which is the active plane's, or the scan in 3D.
+    readonly property Item activePane: backend.layout === 2 ? solid
+                                     : backend.layout === 1 && panes.count === 3 ? panes.itemAt(backend.plane) : single
     // Which scan the picture shows, and so whose numbers a region's label
     // gives: the second when it shows alone, otherwise the first (beside it,
     // the second's own pane gives the second's).
     readonly property int shownScan: backend.secondLoaded && backend.compareMode === 2 ? 1 : 0
     // Whether the selected measurement is on the slice that shows.
-    readonly property bool selectionShows: backend.measurements.current.plane === backend.plane && backend.measurements.current.slice === backend.slice
+    readonly property bool selectionShows: win.crosses(backend.measurements.current, backend.plane, backend.slice)
     readonly property var selectionLines: {
         const m = backend.measurements.current
         if (m.kind === undefined)
@@ -72,6 +165,15 @@ ApplicationWindow {
             return [qsTr("Ruler %1").arg(win.plate(m, 0).brief) + where]
         if (m.kind === "angle")
             return [qsTr("Angle %1").arg(win.plate(m, 0).brief) + where]
+        if (m.kind === "volume") {
+            const size = qsTr("Volume %1").arg(win.volumeSize(m.size, m.millimeters)) + where
+            if (m.second === undefined)
+                return [size, qsTr("Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd))
+                              + " · " + qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + qsTr("%Ln voxels", "", m.count)]
+            return [size, win.regionLine(qsTr("First scan: mean %1 · SD %2"), m),
+                    m.second.count > 0 ? win.regionLine(qsTr("Second scan: mean %1 · SD %2"), m.second)
+                                       : qsTr("Second scan: doesn't reach the volume")]
+        }
         if (m.second === undefined)
             return [qsTr("Region · Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd)) + where,
                     qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + win.area(m.area, m.millimeters) + " · " + qsTr("%Ln voxels", "", m.count)]
@@ -92,8 +194,13 @@ ApplicationWindow {
     readonly property var cornerSelection: {
         const m = backend.measurements.current
         // With a second scan only these lines name each scan's numbers.
-        if (m.kind === undefined || !win.showing(m) || (m.kind === "region" && m.second !== undefined))
+        if (m.kind === undefined || !win.showing(m) || ((m.kind === "region" || m.kind === "volume") && m.second !== undefined))
             return win.selectionLines
+        // A volume's label says only how large it is, and is on the slices
+        // through the voxel it grew from: on the others the size is here.
+        if (m.kind === "volume")
+            return m.seed[2 - backend.plane] !== backend.slice ? win.selectionLines : [qsTr("Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd)),
+                    qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + qsTr("%Ln voxels", "", m.count)]
         return m.kind === "region" && m.count > 0 ? [qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max))] : []
     }
     // One scan's numbers for a region, in the pattern that names the scan.
@@ -111,6 +218,7 @@ ApplicationWindow {
         win.tool = name
         win.suggest(name === "ruler" ? qsTr("Ruler: drag from one end to the other")
                   : name === "region" ? qsTr("Region: drag across the ellipse, Shift for a circle")
+                  : name === "volume" ? qsTr("Volume: click inside it, or drag away to take in more")
                   : name === "angle" ? qsTr("Angle: drag the first arm to the vertex, then click") : "")
     }
     function toggleTool(name) {
@@ -118,10 +226,18 @@ ApplicationWindow {
     }
 
     // Whether a measurement is on a slice that shows: any of the three in
-    // the grid, the active plane's alone.
+    // the grid and beside the scan in 3D, the active plane's alone.
     function showing(m) {
-        return backend.layout === 1 ? m.slice === backend.planes[m.plane].slice
-                                    : m.plane === backend.plane && m.slice === backend.slice
+        if (backend.layout !== 0)
+            return [0, 1, 2].some(plane => win.crosses(m, plane, backend.planes[plane].slice))
+        return win.crosses(m, backend.plane, backend.slice)
+    }
+    // Whether a measurement is on a slice of a plane: the one it was drawn
+    // on, or for a volume, any that it crosses.
+    function crosses(m, plane, slice) {
+        if (m.kind === "volume")
+            return slice >= m.spans[plane][0] && slice <= m.spans[plane][1]
+        return m.plane === plane && m.slice === slice
     }
 
     // A value of the scan, with the decimals its size calls for: none for
@@ -136,6 +252,13 @@ ApplicationWindow {
         if (!millimeters)
             return qsTr("%1 px²").arg(win.number(mm2, mm2 < 10 ? 1 : 0))
         return mm2 >= 100 ? qsTr("%1 cm²").arg(win.number(mm2 / 100, 1)) : qsTr("%1 mm²").arg(win.number(mm2, mm2 < 10 ? 1 : 0))
+    }
+    // A volume, in cubic centimeters once it is one; in voxels where the
+    // file doesn't give the voxel's size along every axis.
+    function volumeSize(mm3, millimeters) {
+        if (!millimeters)
+            return qsTr("%Ln voxels", "", mm3)
+        return mm3 >= 1000 ? qsTr("%1 cm³").arg(win.number(mm3 / 1000, 1)) : qsTr("%1 mm³").arg(win.number(mm3, mm3 < 10 ? 1 : 0))
     }
     // What a measurement's label on the slice says: its lines, and a brief
     // one for when there isn't room for them. A region's numbers are those of
@@ -152,6 +275,11 @@ ApplicationWindow {
             const degrees = "\u200e" + qsTr("%1°").arg(win.number(m.degrees, 1)) + "\u200e"
             return { label: [degrees], brief: degrees }
         }
+        if (m.kind === "volume") {
+            // How large it is, which is the same over either scan.
+            const size = win.volumeSize(m.size, m.millimeters)
+            return { label: [size], brief: size }
+        }
         const stats = scan === 1 && m.second !== undefined ? m.second : m
         const size = win.area(m.area, m.millimeters) + " · " + qsTr("%Ln voxels", "", stats.count)
         if (stats.count === 0)
@@ -166,9 +294,19 @@ ApplicationWindow {
     function annotationsOn(plane, slice, scan) {
         // An angle with one arm has no number to give yet.
         const waiting = backend.measurements.unfinished
-        return backend.measurements.items.map((m, index) => index === waiting ? Object.assign({ label: [], brief: "" }, m)
-                                                                               : Object.assign(win.plate(m, scan), m))
-                                         .filter(m => m.plane === plane && m.slice === slice)
+        return backend.measurements.items.map((m, index) => {
+            if (m.kind === "volume") {
+                // A volume shows wherever it crosses the slice, and says how
+                // large it is on the slices through the voxel it grew from.
+                const cut = backend.measurements.cut(index, plane, slice)
+                if (cut.points === undefined)
+                    return null
+                return Object.assign(cut.from !== undefined ? win.plate(m, scan) : { label: [], brief: "" }, m, cut)
+            }
+            if (m.plane !== plane || m.slice !== slice)
+                return null
+            return index === waiting ? Object.assign({ label: [], brief: "" }, m) : Object.assign(win.plate(m, scan), m)
+        }).filter(m => m !== null)
     }
 
     // Saves the slice with its measurements and the patient's sides on it, in
@@ -252,10 +390,30 @@ ApplicationWindow {
     // What the keys do that takes more than a line, so that the shortcuts
     // sheet can do the same.
     function playOrOpen() {
-        if (backend.loaded)
-            win.playing = !win.playing
-        else
+        if (!backend.loaded)
             backend.chooseScan()
+        else if (backend.layout === 2)
+            win.spinning = !win.spinning
+        else
+            win.playing = !win.playing
+    }
+    // Goes to the scan in 3D, or back to the layout it was reached from.
+    function toggleSolid() {
+        if (backend.layout === 2) {
+            backend.layout = win.layoutBefore
+        } else {
+            win.layoutBefore = backend.layout
+            backend.layout = 2
+        }
+    }
+    // What X does: with the three planes it hides or shows the crosshair,
+    // and beside the scan in 3D, where the crosshair is where the cut is,
+    // it closes the cut or opens it.
+    function toggleCross() {
+        if (backend.layout === 2)
+            win.cut = !win.cut
+        else
+            win.crosshair = !win.crosshair
     }
     function changeCompare() {
         if (backend.secondLoaded)
@@ -285,6 +443,10 @@ ApplicationWindow {
             win.tell(qsTr("Copied %Ln measurements", "", copied))
     }
     function showDetails() { details.open() }
+    function toggleCurve() {
+        win.curveShown = !win.curveShown
+        win.suggest(win.curveShown ? qsTr("The curve follows the pointer · Click it to go to a volume") : "")
+    }
 
     // A series' name: its description, or its number when it has none,
     // and for a part of a series cut in parts, which part it is.
@@ -334,6 +496,7 @@ ApplicationWindow {
         target: backend
         function onScanChanged() {
             win.playing = false
+            win.spinning = false
             win.probed = ({})
             // A study of several series, or a scan of several volumes, says
             // once how to get to the others.
@@ -343,6 +506,13 @@ ApplicationWindow {
             second.resetZoom()
             for (let i = 0; i < panes.count; ++i)
                 (panes.itemAt(i) as PlanePane).resetZoom()
+            solid.resetZoom()
+            win.rest()
+        }
+        // Another plane may have become the large one.
+        function onViewChanged() {
+            if (backend.plane !== win.toPlane)
+                win.rearrange()
         }
         function onSaved(fileName) {
             win.tell(qsTr("Saved %1").arg(fileName))
@@ -355,11 +525,19 @@ ApplicationWindow {
                 win.suggest([qsTr("D to change"), qsTr("F to fit by the pictures"), qsTr("Shift+D to close")].join(" · "))
             win.comparing = backend.secondLoaded
         }
-        // The three planes say once what a click does there.
+        // The three planes say once what a click does there, and the scan
+        // in 3D what a drag does. Neither the slices nor the scan go on
+        // moving by themselves into another layout.
         function onLayoutChanged() {
+            win.rearrange()
+            win.playing = false
+            win.spinning = false
             if (backend.layout === 1 && !win.pointingExplained) {
                 win.pointingExplained = true
                 win.suggest(qsTr("Click to move the crosshair, Shift and drag for brightness and contrast"))
+            } else if (backend.layout === 2 && !win.solidExplained) {
+                win.solidExplained = true
+                win.suggest(qsTr("Drag to turn, the wheel zooms, a click in a plane moves the cut"))
             }
         }
     }
@@ -376,6 +554,10 @@ ApplicationWindow {
                 win.tell(win.fileProblemText(problem, skipped, translator.language))
             else if (count > 0)
                 win.tell(qsTr("Showing %Ln saved measurements", "", count))
+        }
+        // A click that found nothing to measure says so, and what to do.
+        function onGrowFailed(reason) {
+            win.tell(reason === "second" ? qsTr("A volume is measured in the first scan: click there, and the second scan's numbers come with it") : qsTr("Nothing stands out to measure there: drag away from the click to take in more by hand"))
         }
     }
 
@@ -437,7 +619,9 @@ ApplicationWindow {
     Shortcut { sequence: "Shift+Up"; enabled: win.viewing; onActivated: win.activePane.panBy(0, 60) }
     Shortcut { sequence: "Shift+Down"; enabled: win.viewing; onActivated: win.activePane.panBy(0, -60) }
     Shortcut { sequence: "V"; enabled: win.viewing; onActivated: backend.layout = backend.layout === 1 ? 0 : 1 }
-    Shortcut { sequence: "X"; enabled: win.viewing && backend.layout === 1; onActivated: win.crosshair = !win.crosshair }
+    Shortcut { sequence: "4"; enabled: win.viewing; onActivated: win.toggleSolid() }
+    Shortcut { sequence: "X"; enabled: win.viewing && backend.layout !== 0; onActivated: win.toggleCross() }
+    Shortcut { sequence: "Shift+X"; enabled: win.viewing && backend.layout === 2; onActivated: win.glass = !win.glass }
     // A second scan, to compare with the first: opened, shown in one of four
     // ways, overlaid more or less strongly, and windowed on its own.
     Shortcut { sequence: "Shift+O"; enabled: win.viewing; onActivated: backend.chooseSecondScan() }
@@ -458,9 +642,11 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+W"; enabled: win.viewing && backend.secondLoaded; onActivated: win.nextWindow(1) }
     Shortcut { sequence: "["; enabled: win.viewing && backend.volumeCount > 1; onActivated: backend.volume = backend.volume - 1 }
     Shortcut { sequence: "]"; enabled: win.viewing && backend.volumeCount > 1; onActivated: backend.volume = backend.volume + 1 }
+    Shortcut { sequence: "T"; enabled: win.viewing && backend.volumeCount > 1; onActivated: win.toggleCurve() }
     Shortcut { sequence: "M"; enabled: win.viewing; onActivated: win.toggleTool("ruler") }
     Shortcut { sequence: "A"; enabled: win.viewing; onActivated: win.toggleTool("angle") }
     Shortcut { sequence: "G"; enabled: win.viewing; onActivated: win.toggleTool("region") }
+    Shortcut { sequence: "Shift+G"; enabled: win.viewing; onActivated: win.toggleTool("volume") }
     Shortcut {
         sequences: ["Del", "Backspace"]
         enabled: win.viewing && backend.measurements.selected >= 0
@@ -531,11 +717,15 @@ ApplicationWindow {
                 }
 
                 // The active plane alone, or the three planes in a grid,
-                // as backend.layout says.
+                // as backend.layout says; the scan in 3D is the grid with
+                // it as the large pane.
                 StackLayout {
+                    id: stack
                     anchors.fill: parent
                     visible: backend.loaded
-                    currentIndex: backend.layout
+                    // The grid stays until its panes have glided to
+                    // where the single one is.
+                    currentIndex: win.toLayout === 0 && !win.gliding && !win.arranging ? 0 : 1
 
                     // StackLayout sizes its pages and ignores their margins,
                     // so each page is a plain Item.
@@ -631,13 +821,36 @@ ApplicationWindow {
                         id: grid
                         LayoutMirroring.enabled: false
                         LayoutMirroring.childrenInherit: true
+                        // A pane that glides beyond the edge is cut there.
+                        clip: win.gliding
                         readonly property real gap: 2
+                        // Whether the large pane is the scan in 3D, with all
+                        // three planes small beside it.
+                        readonly property bool withSolid: win.toLayout === 2
+                        // With one plane alone the grid doesn't show, and
+                        // its panes are where they are with three. They
+                        // glide from and to one alone, though: the large
+                        // one from where the single pane is, and the small
+                        // ones from beyond the edge. The grid has no size
+                        // of its own while it doesn't show.
+                        readonly property bool alone: win.toLayout === 0
+                        readonly property size whole: Qt.size(page.sideBySide ? (stack.width - page.gap) / 2 : stack.width, stack.height)
+                        // How far beyond the edge the small panes are.
+                        readonly property point beyond: grid.beside ? Qt.point(width - largeWidth, 0) : Qt.point(0, height - largeHeight)
+                        readonly property int smalls: grid.withSolid ? 3 : 2
+                        // Three small panes in a column or a row are about
+                        // as wide as they are tall, and take no more than
+                        // three tenths of the window from the scan.
+                        readonly property real columnWidth: Math.round(Math.min(width * 0.3, height / 3 * 1.15))
+                        readonly property real rowHeight: Math.round(Math.min(height * 0.3, width / 3))
                         // The small panes go beside the large one, or below
                         // it in a tall window: whichever leaves the large
-                        // one's slice, about as wide as it is tall, larger.
-                        readonly property bool beside: Math.min(width * 2 / 3, height) >= Math.min(width, height * 2 / 3)
-                        // Whether either small pane has no room for the words of its
-                        // slice's number, so that neither says them.
+                        // one's picture, about as wide as it is tall, larger.
+                        readonly property bool solidBeside: Math.min(width - gap - columnWidth, height) >= Math.min(width, height - gap - rowHeight)
+                        readonly property bool beside: grid.withSolid ? grid.solidBeside
+                                                             : Math.min(width * 2 / 3, height) >= Math.min(width, height * 2 / 3)
+                        // Whether any small pane has no room for the words of its
+                        // slice's number, so that none says them.
                         readonly property bool brief: {
                             let any = false
                             for (let i = 0; i < panes.count; ++i) {
@@ -646,12 +859,17 @@ ApplicationWindow {
                             }
                             return any
                         }
-                        readonly property real largeWidth: beside ? Math.round((width - gap) * 2 / 3) : width
-                        readonly property real largeHeight: beside ? height : Math.round((height - gap) * 2 / 3)
-                        readonly property real smallWidth: beside ? width - gap - largeWidth : (width - gap) / 2
-                        readonly property real smallHeight: beside ? (height - gap) / 2 : height - gap - largeHeight
-                        // Axial, sagittal, coronal, less the large one.
-                        readonly property var order: [0, 2, 1].filter(plane => plane !== backend.plane)
+                        readonly property real largeWidth: !beside ? width : grid.withSolid ? width - gap - columnWidth : Math.round((width - gap) * 2 / 3)
+                        readonly property real largeHeight: beside ? height : grid.withSolid ? height - gap - rowHeight : Math.round((height - gap) * 2 / 3)
+                        readonly property real smallWidth: beside ? width - gap - largeWidth : (width - (smalls - 1) * gap) / smalls
+                        readonly property real smallHeight: beside ? (height - (smalls - 1) * gap) / smalls : height - gap - largeHeight
+                        // The scan in 3D is drawn at the size it has as the
+                        // large pane, whatever it glides through.
+                        readonly property real solidWidth: grid.solidBeside ? width - gap - columnWidth : width
+                        readonly property real solidHeight: grid.solidBeside ? height : height - gap - rowHeight
+                        // Axial, sagittal, coronal, less the large one; beside the scan in 3D,
+                        // all three in the order the bar names them.
+                        readonly property var order: grid.withSolid ? [0, 1, 2] : [0, 2, 1].filter(plane => plane !== backend.plane)
 
                         Rectangle {
                             x: grid.beside ? grid.largeWidth : 0
@@ -659,13 +877,54 @@ ApplicationWindow {
                             width: grid.beside ? grid.gap : grid.width
                             height: grid.beside ? grid.height : grid.gap
                             color: "#2a2a2a"
+                            visible: !grid.alone
+                            opacity: win.glide
                         }
-                        Rectangle {
-                            x: grid.beside ? grid.largeWidth + grid.gap : grid.smallWidth
-                            y: grid.beside ? grid.smallHeight : grid.largeHeight + grid.gap
-                            width: grid.beside ? grid.smallWidth : grid.gap
-                            height: grid.beside ? grid.gap : grid.smallHeight
-                            color: "#2a2a2a"
+                        // Between one small pane and the next.
+                        Repeater {
+                            model: grid.smalls - 1
+                            delegate: Rectangle {
+                                required property int index
+                                x: grid.beside ? grid.largeWidth + grid.gap : (index + 1) * grid.smallWidth + index * grid.gap
+                                y: grid.beside ? (index + 1) * grid.smallHeight + index * grid.gap : grid.largeHeight + grid.gap
+                                width: grid.beside ? grid.smallWidth : grid.gap
+                                height: grid.beside ? grid.gap : grid.smallHeight
+                                color: "#2a2a2a"
+                                visible: !grid.alone
+                                opacity: win.glide
+                            }
+                        }
+
+                        // The scan in 3D, in the large pane's place. The
+                        // crosshair in the planes beside it is where it is
+                        // cut, and stepping a plane's slices moves the cut.
+                        SolidPane {
+                            id: solid
+                            objectName: "solid"
+                            platesBelow: curve.visible ? curve.height + 12 : 0
+                            // It fades in and out, at the size it has
+                            // at rest.
+                            property size from
+                            property real fromFade: 0
+                            readonly property size aim: grid.alone ? grid.whole : Qt.size(grid.largeWidth, grid.largeHeight)
+                            function hold() {
+                                from = Qt.size(width, height)
+                                fromFade = opacity
+                            }
+                            function enter() {
+                                from = grid.whole
+                                fromFade = 0
+                            }
+                            visible: grid.withSolid || opacity > 0 || win.arranging
+                            opacity: win.gliding ? fromFade + ((grid.withSolid ? 1 : 0) - fromFade) * win.glide : grid.withSolid ? 1 : 0
+                            width: win.gliding ? Math.round(from.width + (aim.width - from.width) * win.glide) : grid.largeWidth
+                            height: win.gliding ? Math.round(from.height + (aim.height - from.height) * win.glide) : grid.largeHeight
+                            settledWidth: grid.solidWidth
+                            settledHeight: grid.solidHeight
+                            cut: win.cut
+                            glass: win.glass
+                            // It stops while the window is in the background.
+                            spinning: win.spinning && win.active
                         }
 
                         // Indexed by plane, so that itemAt(backend.plane) is
@@ -675,23 +934,71 @@ ApplicationWindow {
                             model: 3
                             delegate: PlanePane {
                                 required property int index
-                                readonly property bool large: backend.plane === index
+                                readonly property bool large: !grid.withSolid && win.toPlane === index
                                 // Which of the two small places it has.
                                 readonly property int place: Math.max(0, grid.order.indexOf(index))
                                 objectName: "pane" + index
                                 prefix: "pane" + index + "."
-                                x: large ? 0 : grid.beside ? grid.largeWidth + grid.gap : place * (grid.smallWidth + grid.gap)
-                                y: large ? 0 : grid.beside ? place * (grid.smallHeight + grid.gap) : grid.largeHeight + grid.gap
-                                width: large ? grid.largeWidth : grid.smallWidth
-                                height: large ? grid.largeHeight : grid.smallHeight
-                                margin: large ? 36 : 28
+                                // Where the layout puts it, and where it
+                                // was held when the layout last changed.
+                                readonly property real restX: large ? 0 : grid.beside ? grid.largeWidth + grid.gap : place * (grid.smallWidth + grid.gap)
+                                readonly property real restY: large ? 0 : grid.beside ? place * (grid.smallHeight + grid.gap) : grid.largeHeight + grid.gap
+                                readonly property real restWidth: large ? grid.largeWidth : grid.smallWidth
+                                readonly property real restHeight: large ? grid.largeHeight : grid.smallHeight
+                                // Where it is on the way to, which with one
+                                // plane alone is not where it rests: all of
+                                // the stage, or beyond the edge from where
+                                // it was.
+                                readonly property rect aim: !grid.alone ? Qt.rect(restX, restY, restWidth, restHeight)
+                                                          : large ? Qt.rect(0, 0, grid.whole.width, grid.whole.height) : away
+                                readonly property real aimFade: grid.alone && !large ? 0 : 1
+                                readonly property int restMargin: win.largePlane === index ? 36 : 28
+                                property rect from
+                                property rect away
+                                property real fromFade: 1
+                                property int fromMargin: 28
+                                property bool wasLarge: false
+                                function hold() {
+                                    wasLarge = large
+                                    from = Qt.rect(x, y, width, height)
+                                    away = Qt.rect(x + grid.beyond.x, y + grid.beyond.y, width, height)
+                                    fromFade = opacity
+                                    fromMargin = margin
+                                }
+                                // From one plane alone: the pane of the
+                                // plane that showed comes from where the
+                                // single pane is, the others from beyond the
+                                // edge.
+                                function enter(shown) {
+                                    wasLarge = shown
+                                    from = shown ? Qt.rect(0, 0, grid.whole.width, grid.whole.height)
+                                                 : Qt.rect(restX + grid.beyond.x, restY + grid.beyond.y, restWidth, restHeight)
+                                    fromFade = shown ? 1 : 0
+                                }
+                                x: win.gliding ? Math.round(from.x + (aim.x - from.x) * win.glide) : restX
+                                y: win.gliding ? Math.round(from.y + (aim.y - from.y) * win.glide) : restY
+                                width: win.gliding ? Math.round(from.width + (aim.width - from.width) * win.glide) : restWidth
+                                height: win.gliding ? Math.round(from.height + (aim.height - from.height) * win.glide) : restHeight
+                                // The one that grows is over the others, and
+                                // the small ones fade as they come and go.
+                                z: large ? 1 : 0
+                                opacity: win.gliding ? fromFade + (aimFade - fromFade) * win.glide : 1
+                                // A fitted slice takes its margin gradually
+                                // too. One that is zoomed keeps its place by
+                                // the margin, so it has the one it rests at.
+                                margin: win.gliding && fitted ? Math.round(fromMargin + (restMargin - fromMargin) * win.glide) : restMargin
                                 covered: large ? stage.platesOver(this, stage.plates) : []
                                 planeView: backend.planes[index]
                                 title: win.planes[index]
                                 linked: true
                                 captioned: !large
+                                // The large pane has the window's text in
+                                // its corner, so the caption it takes as it
+                                // becomes small comes in as it moves away.
+                                captionFade: win.gliding && wasLarge ? win.glide : 1
+                                current: grid.withSolid && backend.plane === index
                                 briefly: grid.brief
-                                crosshairShown: win.crosshair
+                                crosshairShown: grid.withSolid ? win.cut : win.crosshair
                                 tool: win.tool
                                 annotations: win.annotationsOn(index, planeView.slice, win.shownScan)
                                 onProbed: voxel => win.probed = voxel
@@ -705,8 +1012,13 @@ ApplicationWindow {
                 // the large one of the three. Side by side the second plate
                 // goes over the second scan's pane, so that each pane carries
                 // what is said of its own scan.
-                readonly property Item firstPane: win.activePane
-                readonly property Item lastPane: backend.layout === 0 && page.sideBySide ? second : win.activePane
+                // While the panes glide, the plates stay with the large
+                // pane's place rather than jump into a pane that is still
+                // small: the scan in 3D, shown or not, is where the large
+                // pane was and glides to where it will be.
+                readonly property Item glidingPane: win.gliding ? solid : null
+                readonly property Item firstPane: glidingPane ?? win.activePane
+                readonly property Item lastPane: glidingPane ? glidingPane : backend.layout === 0 && page.sideBySide ? second : win.activePane
                 // The plates go in the top corners of the picture, beside
                 // the letter at its top edge. Side by side in a narrow
                 // window, where that leaves the second too narrow to read,
@@ -723,11 +1035,15 @@ ApplicationWindow {
                 function room(pane, top) {
                     return pane.y + pane.height - top - 56
                 }
-                readonly property var plates: [aboutPlate, showingPlate, probePlate].map(it => it.visible ? Qt.rect(it.x, it.y, it.width, it.height) : Qt.rect(0, 0, 0, 0))
+                readonly property var plates: [aboutPlate, showingPlate, probePlate, curve].map(it => it.visible ? Qt.rect(it.x, it.y, it.width, it.height) : Qt.rect(0, 0, 0, 0))
                 // The plates, in the pixels of a pane.
                 function platesOver(pane, plates) {
                     return plates.filter(r => r.width > 0).map(r => Qt.rect(r.x - pane.x, r.y - pane.y, r.width, r.height))
                 }
+
+                // A voxel's value across the volumes, under the plates of
+                // text, which may run down over it in a low pane.
+                TimeCurve { id: curve; host: win; pane: stage.firstPane; room: stage.cornerWidth; readout: probePlate }
 
                 // What is open and how it is shown, in a corner of the
                 // picture, on a dark plate so it reads over a zoomed slice.
@@ -838,9 +1154,11 @@ ApplicationWindow {
                             // Side by side in a narrow window, each pane's
                             // own label has the numbers, and saying them
                             // again here would cover the slice.
-                            selection: backend.layout === 1 && !win.selectionShows ? win.selectionLines
+                            selection: backend.layout !== 0 && !win.selectionShows ? win.selectionLines
                                      : stage.across && page.paneWidth < 460 && win.selectionShows ? [] : win.cornerSelection
                             fileProblem: win.fileProblem
+                            solid: win.solidStyle
+                            firstOnly: backend.layout === 2 && backend.secondLoaded
                         }
                     }
                 }
@@ -861,7 +1179,7 @@ ApplicationWindow {
                         : qsTr("Voxel %1, %2, %3 · Value %4").arg(win.number(win.probed.x + 1, 0)).arg(win.number(win.probed.y + 1, 0)).arg(win.number(win.probed.z + 1, 0)).arg(win.value(win.probed.value))
                     // Its widest item, which no row can be narrower than.
                     readonly property real widest: Math.max(...said.split(" · ").map(part => probeMetrics.advanceWidth(part)))
-                    readonly property bool across: widest > stage.cornerWidth - 12
+                    readonly property bool across: probePlate.widest > stage.cornerWidth - 12
                     readonly property real room: (across ? stage.firstPane.width - 12 : stage.cornerWidth) - 12
                     visible: backend.loaded && said !== ""
                     x: win.rightToLeft ? stage.firstPane.x + stage.firstPane.width - width - 6 : stage.firstPane.x + 6
@@ -957,9 +1275,9 @@ ApplicationWindow {
                 Rectangle {
                     id: noticePlate
                     objectName: "noticePlate"
-                    // With the three planes it goes at the foot of the
+                    // With several panes it goes at the foot of the
                     // large one, where it covers no line between panes.
-                    readonly property Item over: backend.loaded && backend.layout === 1 ? win.activePane : null
+                    readonly property Item over: backend.loaded && backend.layout !== 0 ? win.activePane : null
                     readonly property real room: over ? over.width : parent.width
                     visible: errorLabel.text !== ""
                     x: (over ? over.x : 0) + (room - width) / 2

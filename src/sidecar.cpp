@@ -16,7 +16,7 @@ namespace sidecar {
 
 namespace {
 
-const QStringList kinds{"ruler", "angle", "region"};
+const QStringList kinds{"ruler", "angle", "region", "volume"};
 const QStringList planes{"axial", "coronal", "sagittal"};
 const char *ending = ".omari.json";
 
@@ -74,15 +74,37 @@ bool entry(const QJsonValue &value, const Grid &grid, Entry *out) {
     const int slices = plane == 0 ? grid.nz : plane == 1 ? grid.ny : grid.nx;
     if (slice < 1 || slice > slices)
         return false;
+    Entry e;
+    e.kind = kind;
+    e.plane = plane;
+    e.slice = int(slice - 1);
+    if (kind == 3) {
+        // A voxel of the grid, on the slice it says it was clicked on, in a
+        // volume the scan has, with a tolerance that is a distance.
+        const QJsonArray seed = object.value("seed").toArray();
+        const int size[3] = {grid.nx, grid.ny, grid.nz};
+        qint64 at = 0, volume = 0;
+        if (seed.size() != 3 || !integer(object.value("volume"), &volume) || volume < 1 || volume > grid.nt)
+            return false;
+        for (int a = 0; a < 3; ++a) {
+            if (!integer(seed[a], &at) || at < 1 || at > size[a])
+                return false;
+            e.seed[a] = int(at - 1);
+        }
+        const QJsonValue tolerance = object.value("tolerance");
+        if (e.seed[2 - plane] != e.slice || !tolerance.isDouble() || !std::isfinite(tolerance.toDouble())
+            || tolerance.toDouble() < 0 || tolerance.toDouble() > maxTolerance)
+            return false;
+        e.time = int(volume - 1);
+        e.tolerance = tolerance.toDouble();
+        *out = e;
+        return true;
+    }
     const double width = plane == 2 ? grid.ny : grid.nx;
     const double height = plane == 0 ? grid.ny : grid.nz;
     const QJsonArray points = object.value("points").toArray();
     if (points.size() != (kind == 1 ? 3 : 2))
         return false;
-    Entry e;
-    e.kind = kind;
-    e.plane = plane;
-    e.slice = int(slice - 1);
     for (const QJsonValue &point : points) {
         const QJsonArray xy = point.toArray();
         if (xy.size() != 2 || !xy[0].isDouble() || !xy[1].isDouble())
@@ -106,7 +128,7 @@ Read failed(const QString &error, bool exists = true) {
 }
 
 Grid gridOf(const Volume &v) {
-    return {v.nx, v.ny, v.nz, v.sx, v.sy, v.sz};
+    return {v.nx, v.ny, v.nz, v.sx, v.sy, v.sz, v.nt};
 }
 
 QString kindName(int kind) {
@@ -131,7 +153,18 @@ QString pathFor(const QString &scanPath, const QString &seriesFolder, const QStr
 
 QByteArray format(const QList<Entry> &entries, const Grid &grid) {
     QJsonArray list;
+    int written = 1;
     for (const Entry &e : entries) {
+        if (e.kind == 3) {
+            written = 2;
+            list << QJsonObject{{"kind", kindName(e.kind)},
+                                {"plane", planeName(e.plane)},
+                                {"slice", e.slice + 1},
+                                {"seed", QJsonArray{e.seed[0] + 1, e.seed[1] + 1, e.seed[2] + 1}},
+                                {"volume", e.time + 1},
+                                {"tolerance", e.tolerance}};
+            continue;
+        }
         QJsonArray points;
         for (const QPointF &p : e.points)
             points << QJsonArray{p.x(), p.y()};
@@ -142,7 +175,7 @@ QByteArray format(const QList<Entry> &entries, const Grid &grid) {
     }
     const QJsonObject object{
         {"omari", "measurements"},
-        {"version", version},
+        {"version", written},
         {"grid", QJsonObject{{"size", QJsonArray{grid.nx, grid.ny, grid.nz}},
                              {"voxel_mm", QJsonArray{grid.sx, grid.sy, grid.sz}}}},
         {"measurements", list}};
@@ -178,9 +211,10 @@ Read parse(const QByteArray &bytes, const Grid &grid) {
         return failed("too-large");
     Read read;
     read.exists = true;
+    int volumes = 0;
     for (const QJsonValue &value : list) {
         Entry e;
-        if (entry(value, grid, &e))
+        if (entry(value, grid, &e) && (e.kind != 3 || ++volumes <= maxVolumes))
             read.entries << e;
         else
             ++read.skipped;

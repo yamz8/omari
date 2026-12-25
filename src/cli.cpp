@@ -2,6 +2,7 @@
 
 #include <QCommandLineParser>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -12,8 +13,10 @@
 #include <cmath>
 #include <cstdio>
 
+#include "grow.h"
 #include "picture.h"
 #include "register.h"
+#include "render3d.h"
 #include "sidecar.h"
 #include "volume.h"
 
@@ -142,6 +145,24 @@ QVariantList annotationsOn(const Volume &v, int plane, int slice, int volume, co
     };
     QVariantList out;
     for (const sidecar::Entry &e : entries) {
+        if (e.kind == 3) {
+            // A volume shows on every slice it crosses, and says how large
+            // it is on those through the voxel it was grown from.
+            const auto region = scan::grow(v, e.seed[0], e.seed[1], e.seed[2], e.time, e.tolerance);
+            QVariantMap drawn = drawnSection(*region, plane, slice);
+            if (drawn.isEmpty())
+                continue;
+            const bool large = region->millimeters && region->volume >= 1000;
+            const QString size = !region->millimeters ? english.toString(region->count) + " voxels"
+                                 : QString("%1 %2").arg(english.toString(large ? region->volume / 1000 : region->volume, 'f',
+                                                                         large || region->volume < 10 ? 1 : 0),
+                                                        large ? "cm³" : "mm³");
+            drawn["kind"] = sidecar::kindName(e.kind);
+            drawn["label"] = drawn.contains("from") ? QStringList{size} : QStringList();
+            drawn["brief"] = drawn.contains("from") ? size : QString();
+            out << drawn;
+            continue;
+        }
         if (e.plane != plane || e.slice != slice)
             continue;
         const QList<QPointF> &p = e.points;
@@ -266,7 +287,8 @@ int info(const QStringList &arguments) {
 
 int measurements(const QStringList &arguments) {
     QCommandLineParser parser;
-    parser.setApplicationDescription("List the measurements saved beside a scan in the viewer, with their numbers.");
+    parser.setApplicationDescription("List the measurements saved beside a scan in the viewer, with their numbers: "
+                                     "rulers, angles, regions and grown volumes.");
     parser.addHelpOption();
     parser.addPositionalArgument("scan", "A NIfTI file, a DICOM file, or a folder of DICOM files");
     parser.addOption({"series", "The DICOM series, by its id", "id"});
@@ -302,6 +324,28 @@ int measurements(const QStringList &arguments) {
         const bool mm = scan::inMillimeters(v, e.plane);
         const QString unit = mm ? "mm" : "px";
         const QString where = QString("%1 slice %2").arg(planes[e.plane]).arg(e.slice + 1);
+        if (e.kind == 3) {
+            // Grown again from its voxel, in the volume it was grown in,
+            // and its numbers those of the first volume, as a region's.
+            const auto region = scan::grow(v, e.seed[0], e.seed[1], e.seed[2], e.time, e.tolerance);
+            const scan::RegionStats s = scan::grownStats(v, *region, 0);
+            item.remove("points");
+            item.insert("seed", QJsonArray{e.seed[0] + 1, e.seed[1] + 1, e.seed[2] + 1});
+            item.insert("grown_in_volume", e.time + 1);
+            item.insert("tolerance", e.tolerance);
+            item.insert("count", double(region->count));
+            item.insert("mean", s.mean);
+            item.insert("sd", s.sd);
+            item.insert("min", s.min);
+            item.insert("max", s.max);
+            insertMeasured(&item, "volume_mm3", "volume_voxels", region->volume, region->millimeters);
+            const QString size = region->millimeters ? QString("%1 cm3").arg(region->volume / 1000, 0, 'f', 2) : QString("of a size the file doesn't give");
+            lines << QString("volume from voxel %1,%2,%3: %4 voxels, %5, mean %6, sd %7, min %8, max %9")
+                         .arg(e.seed[0] + 1).arg(e.seed[1] + 1).arg(e.seed[2] + 1).arg(region->count).arg(size)
+                         .arg(s.mean).arg(s.sd).arg(s.min).arg(s.max);
+            list << item;
+            continue;
+        }
         if (e.kind == 0) {
             const double length = scan::distance(v, e.plane, p[0], p[1]);
             insertMeasured(&item, "length_mm", "length_px", length, mm);
@@ -350,9 +394,64 @@ bool pair(const QString &text, double *a, double *b, bool single) {
     return okA && (parts.size() == 1 || okB) && std::isfinite(*a) && std::isfinite(*b);
 }
 
+// The volume of the thing around one voxel, for stats --grow.
+int grown(const QCommandLineParser &parser, const QString &path) {
+    const QStringList parts = parser.value("grow").split(',');
+    int seed[3] = {0, 0, 0};
+    bool ok = parts.size() == 3;
+    for (int a = 0; a < 3 && ok; ++a)
+        seed[a] = parts[a].trimmed().toInt(&ok);
+    if (!ok)
+        return fail("--grow is a voxel as x,y,z, counted from 1, as 62,169,197.");
+    double tolerance = -1;
+    if (parser.isSet("tolerance")) {
+        tolerance = parser.value("tolerance").toDouble(&ok);
+        if (!ok || !std::isfinite(tolerance) || tolerance < 0)
+            return fail("--tolerance is a number, 0 or above.");
+    }
+    const LoadResult result = loadScan(path, parser.isSet("series") ? parser.value("series") : QString());
+    if (!result.volume)
+        return fail(reason(result, path));
+    const Volume &v = *result.volume;
+    if (seed[0] < 1 || seed[0] > v.nx || seed[1] < 1 || seed[1] > v.ny || seed[2] < 1 || seed[2] > v.nz)
+        return fail(QString("--grow is a voxel of the scan: up to %1,%2,%3.").arg(v.nx).arg(v.ny).arg(v.nz));
+    const int volume = parser.value("volume").toInt(&ok);
+    if (!ok || volume < 1 || volume > v.nt)
+        return fail(QString("--volume is 1 to %1 for this scan.").arg(v.nt));
+
+    const bool automatic = tolerance < 0;
+    const auto flood = scan::flood(v, seed[0] - 1, seed[1] - 1, seed[2] - 1, volume - 1, tolerance);
+    if (automatic && flood->automatic < 0) {
+        return fail(flood->failure == "outside"
+                        ? "That voxel holds no value."
+                        : flood->failure == "small"
+                              ? "Nothing stands out to measure there: hardly a voxel around that one is like it. "
+                                "Give a --tolerance to say how much to take in."
+                              : "Nothing stands out to measure there: what is around that voxel runs on into its "
+                                "surroundings. Give a --tolerance to say how much to take in.");
+    }
+    const auto region = scan::grownAt(v, *flood, automatic ? flood->automatic : tolerance);
+    const scan::RegionStats s = scan::grownStats(v, *region, volume - 1);
+    if (parser.isSet("json")) {
+        QJsonObject json{{"seed", QJsonArray{seed[0], seed[1], seed[2]}}, {"volume", volume},
+                         {"tolerance", region->tolerance}, {"automatic", automatic},
+                         {"count", double(region->count)}, {"mean", s.mean}, {"sd", s.sd}, {"min", s.min}, {"max", s.max}};
+        insertMeasured(&json, "volume_mm3", "volume_voxels", region->volume, region->millimeters);
+        print(json);
+    } else {
+        const QString size = !region->millimeters ? QString("%1 voxels, of a size the file doesn't give").arg(region->count)
+                             : QString("%1 voxels, %2 cm3 (%3 mm3)").arg(region->count).arg(region->volume / 1000, 0, 'f', 2).arg(region->volume, 0, 'f', 1);
+        print(stdout, QString("%1 grown from voxel %2,%3,%4 at tolerance %5%6").arg(size).arg(seed[0]).arg(seed[1]).arg(seed[2])
+                          .arg(region->tolerance).arg(automatic ? " (worked out from the scan)" : ""));
+        print(stdout, QString("Mean %1, sd %2, min %3, max %4").arg(s.mean).arg(s.sd).arg(s.min).arg(s.max));
+    }
+    return 0;
+}
+
 int stats(const QStringList &arguments) {
     QCommandLineParser parser;
-    parser.setApplicationDescription("Measure the voxels inside an ellipse on one slice of a scan.");
+    parser.setApplicationDescription("Measure the voxels inside an ellipse on one slice of a scan; or with --grow, the "
+                                     "volume of the thing around one voxel; or with --voxel, one voxel in every volume.");
     parser.addHelpOption();
     parser.addPositionalArgument("scan", "A NIfTI file, a DICOM file, or a folder of DICOM files");
     parser.addOption({"plane", "axial (the default), coronal or sagittal", "plane", "axial"});
@@ -361,24 +460,59 @@ int stats(const QStringList &arguments) {
     parser.addOption({"series", "The DICOM series, by its id", "id"});
     parser.addOption({"center", "The ellipse's centre in the slice's pixels, as column,row", "column,row"});
     parser.addOption({"radius", "The ellipse's radii in pixels, across and down; one for a circle of pixels", "a[,b]"});
+    parser.addOption({"grow", "Measure a volume instead: grow a region from this voxel, as x,y,z counted from 1, through "
+                              "the neighbours that are like it", "x,y,z"});
+    parser.addOption({"tolerance", "With --grow, how large a step from one voxel's value to the next the region may "
+                                   "cross; worked out from the scan by default", "value"});
+    parser.addOption({"voxel", "Instead of an ellipse: one voxel's value in every volume, as x,y,z counted from 1", "x,y,z"});
     parser.addOption({"json", "Print JSON"});
     parser.process(QStringList{arguments[0] + " stats"} + arguments.mid(2));
     if (parser.positionalArguments().size() != 1)
         return fail("stats takes one scan. See omari stats --help.");
     const QString path = parser.positionalArguments().constFirst();
+    if (parser.isSet("grow"))
+        return grown(parser, path);
+    if (parser.isSet("tolerance"))
+        return fail("--tolerance goes with --grow.");
     const int plane = planes.indexOf(parser.value("plane"));
     if (plane < 0)
         return fail("--plane is axial, coronal or sagittal.");
+    const bool voxel = parser.isSet("voxel");
     double column = 0, row = 0, across = 0, down = 0;
-    if (!parser.isSet("center") || !pair(parser.value("center"), &column, &row, false))
+    if (!voxel && (!parser.isSet("center") || !pair(parser.value("center"), &column, &row, false)))
         return fail("--center is the column and row of the ellipse's centre, as 40,52.");
-    if (!parser.isSet("radius") || !pair(parser.value("radius"), &across, &down, true) || across <= 0 || down <= 0)
+    if (!voxel && (!parser.isSet("radius") || !pair(parser.value("radius"), &across, &down, true) || across <= 0 || down <= 0))
         return fail("--radius is one radius above 0, or two as 10,6.");
 
     const LoadResult result = loadScan(path, parser.isSet("series") ? parser.value("series") : QString());
     if (!result.volume)
         return fail(reason(result, path));
     const Volume &v = *result.volume;
+    // One voxel across the volumes, numbered as the window's readout does.
+    if (voxel) {
+        const QStringList given = parser.value("voxel").split(',');
+        const int size[3] = {v.nx, v.ny, v.nz};
+        int at[3] = {0, 0, 0};
+        bool inside = given.size() == 3;
+        for (int axis = 0; inside && axis < 3; ++axis) {
+            at[axis] = given[axis].trimmed().toInt(&inside);
+            inside = inside && at[axis] >= 1 && at[axis] <= size[axis];
+        }
+        if (!inside)
+            return fail(QString("--voxel is x,y,z, from 1,1,1 to %1,%2,%3 for this scan.").arg(v.nx).arg(v.ny).arg(v.nz));
+        QJsonArray values;
+        QStringList said;
+        for (int t = 0; t < v.nt; ++t) {
+            const double value = v.at(at[0] - 1, at[1] - 1, at[2] - 1, t);
+            values << value;
+            said << QString::number(value);
+        }
+        if (parser.isSet("json"))
+            print(QJsonObject{{"voxel", QJsonArray{at[0], at[1], at[2]}}, {"values", values}});
+        else
+            print(stdout, said.join(' '));
+        return 0;
+    }
     const int count = scan::sliceCount(v, plane);
     bool ok = true;
     const int slice = parser.isSet("slice") ? parser.value("slice").toInt(&ok) : count / 2 + 1;
@@ -544,6 +678,153 @@ int exportSlice(const QStringList &arguments) {
     return 0;
 }
 
+// Three numbers given as "a,b,c".
+bool triple(const QString &text, double out[3]) {
+    const QStringList parts = text.split(',');
+    if (parts.size() != 3)
+        return false;
+    for (int i = 0; i < 3; ++i) {
+        bool ok = false;
+        out[i] = parts[i].trimmed().toDouble(&ok);
+        if (!ok || !std::isfinite(out[i]))
+            return false;
+    }
+    return true;
+}
+
+const QStringList styles{"cut", "whole", "see-through", "cut-see-through"};
+
+int render(const QStringList &arguments) {
+    QCommandLineParser parser;
+    parser.setApplicationDescription(
+        "Save a picture of a scan in 3D: the surface of the patient, cut open at a point to show the scan's own "
+        "values on the cut faces.");
+    parser.addHelpOption();
+    parser.addPositionalArgument("scan", "A NIfTI file, a DICOM file, or a folder of DICOM files");
+    parser.addPositionalArgument("output", "The PNG to write");
+    parser.addOption({"size", "The picture's size in pixels, as 1024x1024 (the default)", "WxH", "1024x1024"});
+    parser.addOption({"azimuth", "Where the eye is around the patient, in degrees: 0 in front, 90 at the patient's "
+                                 "left, 180 behind (35 by default)", "degrees", "35"});
+    parser.addOption({"elevation", "How far above the eye is, in degrees, -89 to 89 (15 by default)", "degrees", "15"});
+    parser.addOption({"zoom", "How much larger than fitted the scan is drawn (1 by default)", "factor", "1"});
+    parser.addOption({"style", "cut (the default), whole, see-through or cut-see-through", "style", "cut"});
+    parser.addOption({"point", "The voxel the cut goes through, as x,y,z counted from 1; the middle by default", "x,y,z"});
+    parser.addOption({"volume", "The volume of a time series, counted from 1", "number", "1"});
+    parser.addOption({"series", "The DICOM series, by its id", "id"});
+    parser.addOption({"window", "The width of the range of values the cut faces show", "width"});
+    parser.addOption({"level", "The middle of the range of values the cut faces show", "level"});
+    parser.addOption({"mark", "A second scan whose voxels above zero are drawn in the highlight color, such as a "
+                              "segmentation of this one", "scan"});
+    parser.addOption({"background", "The color behind the scan (black by default)", "color", "#000000"});
+    parser.addOption({"highlight", "The color of what is marked", "color", "#ffd60a"});
+    parser.addOption({"json", "Print JSON"});
+    parser.process(QStringList{arguments[0] + " render"} + arguments.mid(2));
+    if (parser.positionalArguments().size() != 2)
+        return fail("render takes a scan and an output file. See omari render --help.");
+    const QString path = parser.positionalArguments().at(0);
+    const QString output = parser.positionalArguments().at(1);
+
+    scan::View3D view;
+    const QStringList size = parser.value("size").split('x');
+    bool wide = false, tall = false;
+    view.size = size.size() == 2 ? QSize(size[0].toInt(&wide), size[1].toInt(&tall)) : QSize();
+    if (!wide || !tall || view.size.width() < 16 || view.size.height() < 16 || view.size.width() > 8192 || view.size.height() > 8192)
+        return fail("--size is a width and a height from 16 to 8192, as 1024x768.");
+    bool turned = false, lifted = false, zoomed = false;
+    view.azimuth = parser.value("azimuth").toDouble(&turned);
+    view.elevation = parser.value("elevation").toDouble(&lifted);
+    view.zoom = parser.value("zoom").toDouble(&zoomed);
+    if (!turned || !lifted || !std::isfinite(view.azimuth) || !(view.elevation >= -89 && view.elevation <= 89))
+        return fail("--azimuth is a number of degrees, and --elevation one from -89 to 89.");
+    if (!zoomed || !(view.zoom >= 0.1 && view.zoom <= 20))
+        return fail("--zoom is 0.1 to 20.");
+    const int style = styles.indexOf(parser.value("style"));
+    if (style < 0)
+        return fail("--style is cut, whole, see-through or cut-see-through.");
+    view.cut = style == 0 || style == 3;
+    view.glass = style >= 2;
+    view.background = QColor::fromString(parser.value("background"));
+    view.highlight = QColor::fromString(parser.value("highlight"));
+    if (!view.background.isValid() || !view.highlight.isValid())
+        return fail("--background and --highlight are colors, as #1e1e2e.");
+
+    const LoadResult result = loadScan(path, parser.isSet("series") ? parser.value("series") : QString());
+    if (!result.volume)
+        return fail(reason(result, path));
+    const Volume &v = *result.volume;
+    bool ok = true;
+    const int volume = parser.value("volume").toInt(&ok);
+    if (!ok || volume < 1 || volume > v.nt)
+        return fail(QString("--volume is 1 to %1 for this scan.").arg(v.nt));
+    bool widthOk = true, levelOk = true;
+    view.width = parser.isSet("window") ? parser.value("window").toDouble(&widthOk) : v.high - v.low;
+    view.level = parser.isSet("level") ? parser.value("level").toDouble(&levelOk) : (v.high + v.low) / 2.0;
+    if (!widthOk || !levelOk || view.width <= 0)
+        return fail("--window is a width above 0, and --level a number.");
+    double point[3] = {v.nx / 2 + 1.0, v.ny / 2 + 1.0, v.nz / 2 + 1.0};
+    const int counts[3] = {v.nx, v.ny, v.nz};
+    if (parser.isSet("point") && !triple(parser.value("point"), point))
+        return fail("--point is a voxel as x,y,z.");
+    for (int a = 0; a < 3; ++a) {
+        if (point[a] < 1 || point[a] > counts[a])
+            return fail(QString("--point is within 1,1,1 and %1,%2,%3 for this scan.").arg(v.nx).arg(v.ny).arg(v.nz));
+        view.point[a] = point[a] - 1;
+    }
+
+    QElapsedTimer timer;
+    timer.start();
+    const auto solid = scan::Solid::prepare(result.volume, volume - 1);
+    if (solid->problem() == "thin")
+        return fail("The scan is too thin to draw in 3D: it has fewer than 8 voxels along an axis.");
+    if (!solid->problem().isEmpty())
+        return fail("There is nothing in the scan to draw in 3D: no patient to tell from the air.");
+    std::shared_ptr<const scan::Marked> marked;
+    qsizetype markedVoxels = 0;
+    if (parser.isSet("mark")) {
+        // Put on this scan's grid through where each lies in the patient, as
+        // an overlay is, and marked where more than half a voxel is above zero.
+        const QString second = parser.value("mark");
+        const LoadResult read = loadScan(second);
+        if (!read.volume)
+            return fail(reason(read, second));
+        qsizetype covered = 0;
+        const auto placed = scan::resample(*read.volume, v, 0, &covered);
+        if (covered == 0)
+            return fail(reason(scan::failure("apart"), second));
+        auto mask = std::make_shared<QVector<quint8>>(qsizetype(v.nx) * v.ny * v.nz, 0);
+        for (qsizetype i = 0; i < mask->size(); ++i)
+            if (placed->voxels[i] > 0.5f) {
+                (*mask)[i] = 1;
+                ++markedVoxels;
+            }
+        marked = solid->mark(mask);
+        if (!marked)
+            return fail("Nothing in " + second + " is above zero, so nothing is marked.");
+    }
+    const double prepared = timer.restart() / 1000.0;
+    const QImage image = solid->render(view, marked.get());
+    const double drawn = timer.elapsed() / 1000.0;
+    if (!scan::savePng(image, output))
+        return fail("Couldn't write " + output);
+    if (parser.isSet("json")) {
+        QJsonObject json{{"output", QFileInfo(output).absoluteFilePath()}, {"width", image.width()}, {"height", image.height()},
+                         {"azimuth", view.azimuth}, {"elevation", view.elevation}, {"zoom", view.zoom},
+                         {"style", styles[style]}, {"point", QJsonArray{point[0], point[1], point[2]}}, {"volume", volume},
+                         {"window", QJsonObject{{"width", view.width}, {"level", view.level}}},
+                         {"oriented", v.oriented},
+                         {"seconds", QJsonObject{{"prepare", prepared}, {"render", drawn}}}};
+        if (marked)
+            json.insert("marked_voxels", double(markedVoxels));
+        print(json);
+    } else {
+        print(stdout, QString("Wrote %1: %2 x %3, %4, from %5 degrees around and %6 above").arg(output).arg(image.width()).arg(image.height())
+                          .arg(styles[style]).arg(view.azimuth).arg(view.elevation));
+        if (!v.oriented)
+            print(stdout, "No orientation in the file: the axes are the file's own, and the sides may be swapped");
+    }
+    return 0;
+}
+
 int registerScans(const QStringList &arguments) {
     QCommandLineParser parser;
     parser.setApplicationDescription(
@@ -643,7 +924,10 @@ QString cliSummary() {
            "  info <scan>                   Describe a scan and the series beside it\n"
            "  export <scan> <output.png>    Save one slice as a PNG, with --annotate its\n"
            "                                measurements, with --overlay <scan> drawn over it\n"
-           "  stats <scan>                  Measure the voxels in an ellipse on a slice\n"
+           "  render <scan> <output.png>    Save a picture of the scan in 3D, cut open at a point\n"
+           "  stats <scan>                  Measure the voxels in an ellipse on a slice, with\n"
+           "                                --grow x,y,z the volume of what is there, or with\n"
+           "                                --voxel x,y,z one voxel in every volume\n"
            "  measurements <scan>           List the measurements saved beside a scan\n"
            "  register <first> <second>     Fit the second scan to the first by the pictures\n"
            "  skill [install]               Print the skill for coding agents, or install it\n\n"
@@ -652,7 +936,7 @@ QString cliSummary() {
 }
 
 bool isCliCommand(const QString &word) {
-    return QStringList{"info", "export", "stats", "measurements", "register", "skill", "help"}.contains(word);
+    return QStringList{"info", "export", "render", "stats", "measurements", "register", "skill", "help"}.contains(word);
 }
 
 int runCli(const QStringList &arguments) {
@@ -661,6 +945,8 @@ int runCli(const QStringList &arguments) {
         return info(arguments);
     if (command == "export")
         return exportSlice(arguments);
+    if (command == "render")
+        return render(arguments);
     if (command == "stats")
         return stats(arguments);
     if (command == "measurements")

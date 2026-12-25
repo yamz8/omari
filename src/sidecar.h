@@ -15,24 +15,43 @@ struct Volume;
 // anything that doesn't fit the scan it sits beside is refused.
 namespace sidecar {
 
-// The version written; a file of a later one isn't read.
-constexpr int version = 1;
+// The latest version written and read; a file of a later one isn't read.
+// Version 2 added grown volumes. A file is written as the earliest version
+// that can hold what is in it: one without a volume is still version 1, and
+// reads in an Omari from before there were any, while one with a volume
+// says it is from a later Omari there, rather than showing in part.
+constexpr int version = 2;
 // Far beyond what anyone draws, and small enough to read at once.
 constexpr qint64 maxBytes = 2 * 1024 * 1024;
 constexpr int maxMeasurements = 2000;
+// A volume is grown again from the scan when its file is read, which takes
+// far longer than reading a ruler: a file holds no more of them than anyone
+// measures in one scan, and the rest are skipped. Nor is a tolerance read
+// that no scan's values could step by.
+constexpr int maxVolumes = 64;
+constexpr double maxTolerance = 1e9;
 
 // One measurement as the file keeps it. kind is 0 ruler, 1 angle, 2 region,
-// as Measurements::Kind; plane is 0 axial, 1 coronal, 2 sagittal; slice
-// counts from 0 here and from 1 in the file; the points are in the slice's
-// pixels as renderSlice lays it out: two for a ruler and a region's corners,
-// three for an angle.
+// 3 volume, as Measurements::Kind; plane is 0 axial, 1 coronal, 2 sagittal;
+// slice counts from 0 here and from 1 in the file; the points are in the
+// slice's pixels as renderSlice lays it out: two for a ruler and a region's
+// corners, three for an angle. A volume has no points: it is the voxel it
+// was grown from, the volume of a time series it was grown in, and the
+// tolerance, which give the same region again (see grow.h). Voxels and
+// volumes count from 0 here and from 1 in the file. Its plane and slice are
+// where it was clicked, the slice through the seed.
 struct Entry {
     int kind = 0;
     int plane = 0;
     int slice = 0;
     QList<QPointF> points;
+    int seed[3] = {0, 0, 0};
+    int time = 0;
+    double tolerance = 0;
     bool operator==(const Entry &other) const {
-        return kind == other.kind && plane == other.plane && slice == other.slice && points == other.points;
+        return kind == other.kind && plane == other.plane && slice == other.slice && points == other.points
+               && seed[0] == other.seed[0] && seed[1] == other.seed[1] && seed[2] == other.seed[2]
+               && time == other.time && tolerance == other.tolerance;
     }
     bool operator!=(const Entry &other) const { return !(*this == other); }
 };
@@ -41,6 +60,8 @@ struct Entry {
 struct Grid {
     int nx = 0, ny = 0, nz = 0;
     double sx = 1, sy = 1, sz = 1;
+    // How many volumes the scan holds, which a grown volume names one of.
+    int nt = 1;
 };
 Grid gridOf(const Volume &volume);
 

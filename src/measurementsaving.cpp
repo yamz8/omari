@@ -17,7 +17,13 @@ QList<sidecar::Entry> Measurements::entries() const {
         if (i == m_unfinished)
             continue;
         const Measurement &m = m_list[i];
-        out << sidecar::Entry{int(m.kind), m.plane, m.slice, m.points};
+        sidecar::Entry e{int(m.kind), m.plane, m.slice, m.points};
+        if (m.kind == Kind::Volume) {
+            std::copy_n(m.seed, 3, e.seed);
+            e.time = m.grownIn;
+            e.tolerance = m.tolerance;
+        }
+        out << e;
     }
     return out;
 }
@@ -27,6 +33,12 @@ bool Measurements::unsaved() const {
 }
 
 void Measurements::reload() {
+    dropGrowing();
+    dropSaved();
+    // The regions the mask was made of are the last scan's.
+    const bool masked = !m_masked.isEmpty();
+    m_masked.clear();
+    m_mask.reset();
     m_list.clear();
     m_undo.clear();
     m_redo.clear();
@@ -48,7 +60,17 @@ void Measurements::reload() {
             m.plane = e.plane;
             m.slice = e.slice;
             m.points = e.points;
-            // Worked out from the scan, never taken from the file.
+            std::copy_n(e.seed, 3, m.seed);
+            m.grownIn = e.time;
+            m.tolerance = e.tolerance;
+            // Worked out from the scan, never taken from the file. A
+            // volume's region takes too long to make the window wait for:
+            // it is in the list at once, as the file has it, and is grown
+            // behind the window.
+            if (m.kind == Kind::Volume) {
+                m.awaited = ++m_lastAwaited;
+                m.grown = nothingGrown();
+            }
             compute(m);
             m_list << m;
         }
@@ -57,6 +79,10 @@ void Measurements::reload() {
         m_saved = read.entries;
     }
     emit changed();
+    // The mask of the last scan's volumes is gone, whatever this one has.
+    if (masked)
+        emit grownChanged();
+    growSaved();
     if (m_backend->m_volume)
         emit opened(int(m_list.size()), m_problem, m_skipped);
 }

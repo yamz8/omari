@@ -106,9 +106,13 @@ Popup {
     }
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool linked: backend.layout === 1
+    readonly property bool linked: backend.layout !== 0
+    // Whether the large pane is the scan in 3D.
+    readonly property bool solid: backend.layout === 2
 
     // Each section a title and its rows, each row the keys and what they do.
+    // In an order that splits into two columns of nearly one height, which
+    // is what lets them fit the smallest window.
     // Keys stay as they are in every language; the few words among them
     // (a drag) are translated.
     readonly property var sections: [
@@ -121,22 +125,17 @@ Popup {
         { title: qsTr("Planes and slices"), rows: [
             { keys: "1  2  3", action: qsTr("Axial, coronal, sagittal"), on: () => host.viewing },
             { keys: "Tab", action: qsTr("Next plane"), on: () => host.viewing, run: () => backend.plane = (backend.plane + 1) % 3 },
-            { keys: "V", action: qsTr("One plane, or all three"), on: () => host.viewing, run: () => backend.layout = backend.layout === 1 ? 0 : 1 }
-        ].concat(panel.linked ? [{ keys: "X", action: qsTr("Hide or show the crosshair"), on: () => host.viewing, run: () => host.crosshair = !host.crosshair }] : []).concat([
+            { keys: "V", action: qsTr("One plane, or all three"), on: () => host.viewing, run: () => backend.layout = backend.layout === 1 ? 0 : 1 },
+            { keys: "4", action: qsTr("The scan in 3D, and back"), on: () => host.viewing, run: () => host.toggleSolid() }
+        ].concat(panel.solid ? [{ keys: "X  Shift+X", action: qsTr("Cut open or whole, solid or see-through"), on: () => host.viewing, run: () => host.toggleCross() }]
+               : panel.linked ? [{ keys: "X", action: qsTr("Hide or show the crosshair"), on: () => host.viewing, run: () => host.toggleCross() }] : []).concat([
             { keys: "↑  ↓", action: qsTr("Next or previous slice (also K, J, and the wheel)"), on: () => host.viewing, run: () => backend.step(1) },
             { keys: "PgUp  PgDn", action: qsTr("Ten slices at a time"), on: () => host.viewing, run: () => backend.step(10) },
             { keys: "Home  End", action: qsTr("First or last slice"), on: () => host.viewing, run: () => backend.slice = 0 },
             { keys: "[  ]", action: qsTr("Previous or next volume"), on: () => host.viewing && backend.volumeCount > 1, run: () => backend.volume = backend.volume + 1 },
-            { keys: "Space", action: qsTr("Play through the slices, or pause"), on: () => host.viewing, run: () => host.playOrOpen() }
+            { keys: "T", action: qsTr("Plot a voxel across the volumes"), on: () => host.viewing && backend.volumeCount > 1, run: () => host.toggleCurve() },
+            { keys: "Space", action: panel.solid ? qsTr("Turn the scan slowly, or pause") : qsTr("Play through the slices, or pause"), on: () => host.viewing, run: () => host.playOrOpen() }
         ]) },
-        { title: qsTr("Picture"), rows: [
-            { keys: "B  Shift+B", action: qsTr("Brighter or darker"), on: () => host.viewing, run: () => backend.brighten(0.05) },
-            { keys: "C  Shift+C", action: qsTr("More or less contrast"), on: () => host.viewing, run: () => backend.sharpen(1.1) },
-            { keys: panel.linked ? qsTr("Shift+drag") : qsTr("Drag"), action: qsTr("Brightness up and down, contrast sideways"), on: () => host.viewing },
-            { keys: "R  W", action: qsTr("Reset brightness and contrast, or take the file's own"), on: () => host.viewing, run: () => backend.resetWindow() },
-            { keys: "+  −  0", action: qsTr("Zoom in, zoom out, fit (or Ctrl and the wheel)"), on: () => host.viewing, run: () => host.activePane.zoomBy(1.25) },
-            { keys: "Shift+←↑↓→", action: qsTr("Move a zoomed slice (or drag with the right button)"), on: () => host.viewing }
-        ] },
         { title: qsTr("Compare"), rows: [
             { keys: "Shift+O", action: qsTr("Open a second scan to compare"), on: () => host.viewing, run: () => backend.chooseSecondScan() },
             { keys: "Shift+S", action: qsTr("Compare with another series of the study"), on: () => host.viewing && backend.series.length > 1, run: () => host.chooseSeries(true) },
@@ -147,10 +146,19 @@ Popup {
             { keys: "F", action: qsTr("Fit the second scan by the pictures, or place it by position"), on: () => host.viewing && backend.secondLoaded, run: () => host.fitSecond() },
             { keys: "Shift+D", action: qsTr("Close the second scan"), on: () => host.viewing && (backend.secondLoaded || backend.secondLoading), run: () => backend.closeSecond() }
         ] },
+        { title: qsTr("Picture"), rows: [
+            { keys: "B  Shift+B", action: qsTr("Brighter or darker"), on: () => host.viewing, run: () => backend.brighten(0.05) },
+            { keys: "C  Shift+C", action: qsTr("More or less contrast"), on: () => host.viewing, run: () => backend.sharpen(1.1) },
+            { keys: panel.linked ? qsTr("Shift+drag") : qsTr("Drag"), action: qsTr("Brightness up and down, contrast sideways"), on: () => host.viewing },
+            { keys: "R  W", action: qsTr("Reset brightness and contrast, or take the file's own"), on: () => host.viewing, run: () => backend.resetWindow() },
+            { keys: "+  −  0", action: panel.solid ? qsTr("Zoom in, zoom out, the opening view (or the wheel, and a double click)") : qsTr("Zoom in, zoom out, fit (or Ctrl and the wheel)"), on: () => host.viewing, run: () => host.activePane.zoomBy(1.25) },
+            { keys: "Shift+←↑↓→", action: panel.solid ? qsTr("Turn the scan (or drag)") : qsTr("Move a zoomed slice (or drag with the right button)"), on: () => host.viewing }
+        ] },
         { title: qsTr("Measure"), rows: [
             { keys: "M", action: qsTr("Measure a distance with a ruler (Esc to stop)"), on: () => host.viewing, run: () => host.toggleTool("ruler") },
             { keys: "A", action: qsTr("Measure an angle: drag one arm, then click the other"), on: () => host.viewing, run: () => host.toggleTool("angle") },
             { keys: "G", action: qsTr("Measure the values in an ellipse (Shift for a circle)"), on: () => host.viewing, run: () => host.toggleTool("region") },
+            { keys: "Shift+G", action: qsTr("Measure the volume of what you click"), on: () => host.viewing, run: () => host.toggleTool("volume") },
             { keys: "Del  Shift+Del", action: qsTr("Remove the selected measurement, or all of them"), on: () => host.viewing && backend.measurements.count > 0, run: () => backend.measurements.selected >= 0 ? backend.measurements.removeSelected() : host.removeAll() },
             { keys: "Ctrl+Z", action: qsTr("Undo a change to a measurement (with Shift, redo)"), on: () => host.viewing && backend.measurements.canUndo, run: () => backend.measurements.undo() },
             { keys: "Ctrl+C", action: qsTr("Copy the measurements as a table"), on: () => host.viewing && backend.measurements.count > 0, run: () => host.copyMeasurements() },

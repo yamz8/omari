@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <QtQml>
 #include <QtConcurrent>
 
 #include <algorithm>
@@ -10,11 +11,17 @@
 
 #include "filepicker.h"
 #include "picture.h"
+#include "soliditem.h"
 
 Backend::Backend(FilePicker *picker, QObject *parent) : QObject(parent), m_picker(picker) {
     for (int plane = 0; plane < 3; ++plane)
         m_views[plane] = new PlaneView(plane, this);
     m_measurements = new Measurements(this);
+    // The window draws the scan in 3D with an item of its own, which is
+    // made known here, once, so that whatever opens the window on a backend
+    // has it: the app, the tests, and the tools that picture and film it.
+    static const int known = qmlRegisterType<SolidItem>("Omari", 1, 0, "SolidView");
+    Q_UNUSED(known);
     // Room for a scan opened while one given up on is still being read.
     m_work.setMaxThreadCount(std::max(3, m_work.maxThreadCount()));
     if (!m_picker)
@@ -386,7 +393,7 @@ void Backend::showFit(bool shown) {
 void Backend::setCompareMode(int mode) {
     mode = std::clamp(mode, 0, 3);
     // The grid has no room for a second pane beside each plane.
-    if (m_layout == 1 && mode == SideBySide)
+    if (m_layout != 0 && mode == SideBySide)
         mode = Overlay;
     if (mode == m_compare)
         return;
@@ -400,7 +407,7 @@ void Backend::cycleCompare() {
     if (!m_second)
         return;
     int next = (m_compare + 1) % 4;
-    if (m_layout == 1 && next == SideBySide)
+    if (m_layout != 0 && next == SideBySide)
         next = Overlay;
     setCompareMode(next);
 }
@@ -471,6 +478,16 @@ QVariantMap Backend::probe(int plane, double column, double row) const {
             voxel.insert("second", second);
     }
     return voxel;
+}
+
+QVariantList Backend::valuesAt(int x, int y, int z) const {
+    QVariantList values;
+    if (!m_volume || x < 0 || y < 0 || z < 0 || x >= m_volume->nx || y >= m_volume->ny || z >= m_volume->nz)
+        return values;
+    values.reserve(m_volume->nt);
+    for (int t = 0; t < m_volume->nt; ++t)
+        values << double(m_volume->at(x, y, z, t));
+    return values;
 }
 
 void Backend::pointAt(int plane, double column, double row) {
@@ -554,13 +571,13 @@ bool Backend::savePicture(const QImage &picture, const QString &path) {
 }
 
 void Backend::setLayout(int layout) {
-    layout = std::clamp(layout, 0, 1);
+    layout = std::clamp(layout, 0, 2);
     if (layout == m_layout)
         return;
     m_layout = layout;
     // The grid has no room for a second pane beside each plane, so the pair
     // shows one over the other there.
-    if (m_layout == 1 && m_compare == SideBySide) {
+    if (m_layout != 0 && m_compare == SideBySide) {
         m_compare = Overlay;
         if (m_second)
             invalidateAll();

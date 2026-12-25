@@ -70,3 +70,23 @@ QImage drawPicture(const Picture &p) {
     }
     return out;
 }
+
+QVariantMap drawnSection(const scan::Grown &grown, int plane, int slice) {
+    const scan::Section cut = scan::section(grown, plane, slice);
+    if (cut.width <= 0)
+        return {};
+    QImage outline(cut.width, cut.height, QImage::Format_Grayscale8);
+    for (int row = 0; row < cut.height; ++row) {
+        uchar *line = outline.scanLine(row);
+        for (int column = 0; column < cut.width; ++column)
+            line[column] = cut.mask[qsizetype(row) * cut.width + column] ? 255 : 0;
+    }
+    QVariantMap map{{"points", QVariantList{QPointF(cut.left, cut.top), QPointF(cut.left + cut.width, cut.top + cut.height)}},
+                    {"outline", outline}};
+    if (cut.seeded) {
+        const int *at = grown.seed;
+        const double up = grown.nz - 1 - at[2] + 0.5;
+        map["from"] = plane == 0 ? QPointF(at[0] + 0.5, at[1] + 0.5) : plane == 1 ? QPointF(at[0] + 0.5, up) : QPointF(at[1] + 0.5, up);
+    }
+    return map;
+}
