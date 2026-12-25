@@ -1,10 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <!-- An axial slice: the skull, the brain and its two ventricles, and the
-       line of the slice being looked at. Few shapes, so it holds at 16 px. -->
-  <rect width="64" height="64" rx="14" fill="#14161c"/>
-  <ellipse cx="32" cy="32" rx="19" ry="23" fill="none" stroke="#f2f2f2" stroke-width="4.5"/>
-  <ellipse cx="32" cy="32" rx="13.5" ry="17.5" fill="#a3a8b3"/>
-  <path id="v" fill="#14161c" d="M30.6 31.5 C29.6 27.5 26.6 23.6 22.4 21 C23.6 25.4 25 29 25.6 32 C25.2 35.4 23.4 39.8 20.8 44 C26 41.2 29.6 36.8 30.6 32.5 Z"/>
-  <use href="#v" transform="translate(64 0) scale(-1 1)"/>
-  <rect x="6" y="30.5" width="52" height="3" rx="1.5" fill="#FFD60A"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Omari</title>
+  <desc>An axial slice of a head, in Tokyo Night colors and as plain as Monologue's ring: the skull a pale ring with a hard shadow, and inside it the two halves of the brain in the main color.</desc>
+  <defs>
+    <linearGradient id="main" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#7aa2f7"/>
+      <stop offset="1" stop-color="#8faef6"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(256 256) scale(1.2) translate(-256 -256)">
+    <!-- The skull: a ring, with one hard shadow, as Hype's slides. -->
+    <path d="M256 84C340 84 400 160 400 256C400 352 340 428 256 428C172 428 112 352 112 256C112 160 172 84 256 84Z M256 112C190 112 140 174 140 256C140 338 190 400 256 400C322 400 372 338 372 256C372 174 322 112 256 112Z" fill="#0e0e14" fill-rule="evenodd" transform="translate(0 8)"/>
+    <path d="M256 84C340 84 400 160 400 256C400 352 340 428 256 428C172 428 112 352 112 256C112 160 172 84 256 84Z M256 112C190 112 140 174 140 256C140 338 190 400 256 400C322 400 372 338 372 256C372 174 322 112 256 112Z" fill="#c0caf5" fill-rule="evenodd"/>
+    <!-- The brain's two halves, their corners rounded by a stroke. -->
+    <g fill="url(#main)" stroke="url(#main)" stroke-width="12" stroke-linejoin="round">
+      <path d="M244 144C200 150 166 196 166 256C166 316 200 362 244 368Z"/>
+      <path d="M268 144C312 150 346 196 346 256C346 316 312 362 268 368Z"/>
+    </g>
+  </g>
 </svg>

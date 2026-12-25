@@ -1010,6 +1010,10 @@ QImage Solid::render(const View3D &view, const Marked *marked, const std::atomic
         };
         if (!met && !metMark && !within)
             return seen;
+        // Where the shell is open it is not left bare, which reads as a hole
+        // torn in the patient: it has the haze of glass seen face on, with
+        // no outline of its own, so the flat end still draws no box.
+        const float ajar = 0.12f;
         Vec color = background;
         if (met || within) {
             // The far side: the first skin a ray coming back the other way
@@ -1020,13 +1024,15 @@ QImage Solid::render(const View3D &view, const Marked *marked, const std::atomic
             const float back[3] = {end.x, end.y, end.z}, reverse[3] = {-dir[0], -dir[1], -dir[2]};
             float far = 0;
             bool open = false;
-            if (data.march(back, reverse, 0, to - (met ? skin + 1 : from), &far, &open) && !open)
-                color = veil(color, to - far, 0.55f);
+            if (data.march(back, reverse, 0, to - (met ? skin + 1 : from), &far, &open))
+                color = open ? mix(color, glass * 0.85f, 0.55f * ajar) : veil(color, to - far, 0.55f);
         }
         if (metMark)
             color = markColor(eye + ray * spot, ray);
         if (met && (!metMark || skin < spot))
             color = veil(color, skin, 1);
+        else if (within && (!metMark || from < spot))
+            color = mix(color, glass * 0.85f, ajar);
         seen.color = color;
         seen.kind = metMark ? Mark : met ? Skin : Nothing;
         seen.depth = metMark ? spot : met ? skin : 0;

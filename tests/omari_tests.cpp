@@ -1,3 +1,4 @@
+#include <utility>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -9357,6 +9358,12 @@ private slots:
                               it->mapToScene(QPointF(it->width() / 2, it->height() / 2)).toPoint());
         };
         QCOMPARE(shown.backend.layout(), 0);
+        // The bar is laid out once the scan's last slice number is measured,
+        // which moves the pictures along it: they are clicked where they rest.
+        QQuickItem *slider = shown.find("slider");
+        QVERIFY(slider);
+        qreal at = -1;
+        QTRY_VERIFY(std::exchange(at, choices[0]->mapToScene(QPointF()).x()) == choices[0]->mapToScene(QPointF()).x() && slider->width() > 0);
         click(1);
         QCOMPARE(shown.backend.layout(), 1);
         click(2);
@@ -10098,7 +10105,7 @@ private slots:
         QVERIFY2(std::abs(qRed(layer) - 64) <= 6 && qRed(layer) == qBlue(layer), qPrintable(QString::number(qRed(layer))));
     }
 
-    void aSeeThroughShellIsOpenWhereTheScanEnds() {
+    void aSeeThroughShellIsOnlyAHazeWhereTheScanEnds() {
         // A column that runs through the scan from end to end, and a ball
         // that stops short of both.
         auto volume = balls(48, 48, {{12, 24, 24, 7}});
@@ -10120,8 +10127,14 @@ private slots:
         const QImage image = solid->render(view);
         // Down the column from above there is no shell to see: it is open at
         // both ends, where a veil would be the scan's edge and not the
-        // patient's. Its sides are there, around.
-        QCOMPARE(pixelAt(*solid, view, image, 34, 24, 47), air);
+        // patient's. What is there is a haze, so that the opening doesn't
+        // read as a hole torn in the patient: faint, and the same all over,
+        // with no outline of its own. Its sides are there, around.
+        const QRgb haze = pixelAt(*solid, view, image, 34, 24, 47);
+        QVERIFY(haze != air);
+        QCOMPARE(pixelAt(*solid, view, image, 31, 22, 47), haze);
+        QCOMPARE(pixelAt(*solid, view, image, 37, 27, 47), haze);
+        QVERIFY2(qRed(haze) - qRed(air) < 60, qPrintable(QString::number(qRed(haze))));
         QVERIFY(drawnBox(image, air).width() > 100);
         // The ball has its shell all round.
         QVERIFY(pixelAt(*solid, view, image, 12, 24, 24) != air);
