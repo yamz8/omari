@@ -1,12 +1,12 @@
 #!/bin/bash
-# Films Omari on the Omarchy desktop: tools/film-desktop [--long]
+# Films Omari on the Omarchy desktop: tools/film-desktop [--long] [--plain]
 # [--scenes a,b,...] <T1 with a tumor> <second scan> <video.mp4>. The short
 # cut unless --long asks for the whole tour, or --scenes for some scenes
 # only: tools/film.cpp says which there are, and so does --list, which
 # films nothing. The desktop gets a monitor nobody sees, with its
-# own bar and wallpaper, where the film's window opens without taking the
-# keyboard; the film is of that whole monitor. Both the monitor and the rule
-# that places the window are taken away again, whatever happens.
+# own bar and wallpaper, where the film's window is tiled without taking the
+# keyboard; the film is of that whole monitor. The monitor and the rules
+# that place the window are taken away again, whatever happens.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -54,6 +54,7 @@ print(m["x"] + int(sys.argv[2]), m["y"] + int(sys.argv[3]))' "$focused" "$pointe
 
 tidy() {
   hyprctl eval 'hl.window_rule({ name = "omari-film", enabled = false })' >/dev/null || true
+  hyprctl eval "hl.workspace_rule({ workspace = \"m[$monitor]\", enabled = false, gaps_out = ${gap:-10} })" >/dev/null || true
   hyprctl output remove "$monitor" >/dev/null || true
   sleep 0.5
   restore
@@ -64,10 +65,22 @@ trap tidy EXIT
 # two points, about what a desktop of this size has, so that the bar and the
 # window are the size they are on a real screen.
 hyprctl output create headless "$monitor" >/dev/null
-hyprctl eval "hl.monitor({ output = \"$monitor\", mode = \"1920x1080@60\", position = \"0x6000\", scale = 1.5 })" >/dev/null
-# The window floats over the wallpaper, under the desktop's bar and the
-# title bar Hyprland gives it, with room below for the caption.
-hyprctl eval "hl.window_rule({ name = \"omari-film\", enabled = true, match = { class = \"^omari-film\$\" }, monitor = \"$monitor\", float = true, size = { 960, 600 }, move = { 160, 62 }, no_focus = true, no_initial_focus = true, focus_on_activate = false, render_unfocused = true })" >/dev/null
+hyprctl eval "hl.monitor({ output = \"$monitor\", mode = \"1920x1080@60\", position = \"0x6000\", scale = 1.5, reserved = { top = 0, bottom = 0, left = 0, right = 0 } })" >/dev/null
+# The foot of the monitor is kept clear for the caption, by a wider gap
+# under the window there: as high as the caption and one gap more, so that
+# the caption sits a gap under the window and a gap above the edge. The
+# dock, if the desktop keeps one out, is under the caption.
+gap=$(hyprctl getoption general:gaps_out | sed -n 's/^css gap data: \([0-9]*\) .*/\1/p')
+gap=${gap:-10}
+# A plain film has no caption, and the window has all of the workspace.
+room=49
+[[ " ${options[*]} " == *" --plain "* ]] && room=0
+hyprctl eval "hl.workspace_rule({ workspace = \"m[$monitor]\", enabled = true, gaps_out = { top = $gap, right = $gap, bottom = $((gap + room)), left = $gap } })" >/dev/null
+# The window is tiled, as a window is on Omarchy: alone on its workspace it
+# takes all of it but the gaps, under the desktop's bar, and the keyboard
+# stays with the person.
+border=$(hyprctl getoption general:col.active_border | sed -n 's/^gradient data: \([0-9a-f]\{2\}\)\([0-9a-f]\{6\}\).*/rgba(\2\1)/p')
+hyprctl eval "hl.window_rule({ name = \"omari-film\", enabled = true, match = { class = \"^omari-film\$\" }, monitor = \"$monitor\", tile = true, no_focus = true, no_initial_focus = true, focus_on_activate = false, render_unfocused = true })" >/dev/null
 # The bar and the wallpaper take a moment to come up on a new monitor.
 sleep 1
 restore
@@ -77,7 +90,18 @@ sleep 2
 # given back the moment the window is there, and looked after until the end.
 "$here/build/omari_film" "${options[@]}" "$1" "$2" "$monitor" "$3" &
 film=$!
+maximized=
 while kill -0 "$film" 2>/dev/null; do
+  # A dock that the desktop keeps out always lies over the foot of a tiled
+  # window, and makes way for a maximized one: alone on its workspace the
+  # window is the same size either way, so it is maximized once it is there.
+  if [[ -z $maximized ]] && hyprctl clients -j | grep -q '"class": "omari-film"'; then
+    hyprctl eval 'hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "set", window = "class:^omari-film$" }))' >/dev/null || true
+    # The border of the window being worked in, which it is in the film,
+    # though the keyboard never comes to it.
+    [[ -n $border ]] && hyprctl eval "hl.dispatch(hl.dsp.window.set_prop({ prop = \"inactive_border_color\", value = \"$border\", window = \"class:^omari-film\$\" }))" >/dev/null || true
+    maximized=1
+  fi
   if [[ $(hyprctl monitors -j | python3 -c 'import json, sys; print(next(m["name"] for m in json.load(sys.stdin) if m["focused"]))') == "$monitor" ]]; then
     restore
   fi

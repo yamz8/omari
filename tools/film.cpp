@@ -6,8 +6,9 @@
 // which gives the desktop a monitor nobody sees, with its bar and wallpaper,
 // runs this on it, and takes the monitor away again:
 //   build/omari_film [--long] [--scenes a,b,...] <T1 with a tumor> <second scan> <monitor> <video.mp4>
-// The film is a list of scenes, kShort or kLong below: the short cut of
-// about half a minute for a feed, or with --long the whole tour. To move,
+// The film is a list of scenes, kShort, kPlain or kLong below: the short cut
+// of about half a minute for a feed, with --plain the same without captions
+// or a card at the end, or with --long the whole tour. To move,
 // drop or add a scene, change those lists; --scenes films only the ones
 // named, in the order given, and --list says which there are.
 // Each frame is a picture of that whole monitor, taken with grim, with the
@@ -60,11 +61,17 @@ constexpr QSize kFrame(1920, 1080);
 // A scene whose way of playing isn't written yet is left out as the film
 // runs, so the three of the short cut that wait for their features cost
 // nothing today.
-// The short cut opens in under two seconds and goes straight to the 3D
-// view: what stops a thumb in a feed comes first. Without "open" at its
-// head a film starts with the window already there and the scan read, so
-// the first frame can be any scene's.
-const QStringList kShort = {"open", "solid", "volume", "solid-volume", "planes", "ruler", "compare", "search", "language", "end"};
+// The short cut starts with the window already there, tiled on the desktop
+// with a scan in it, and goes straight to the 3D view: what stops a thumb
+// in a feed comes first. A film whose first scene is "open" starts with
+// the empty desktop instead, and the window opening on it.
+const QStringList kShort = {"title", "solid", "volume", "solid-volume", "planes", "ruler", "compare", "search", "language", "end"};
+// With --plain: the app alone, no caption under it and no card after it,
+// and no scene held longer than it plays, since there is nothing to read.
+// Its first frame is the 3D view, which is what a feed shows of it before
+// it plays, and it ends on the measured volume turning inside the
+// see-through head, which is also where a film that loops looks best.
+const QStringList kPlain = {"solid-open", "planes", "ruler", "compare-once", "tongues", "volume", "solid-volume"};
 const QStringList kLong = {"tour-open",    "tour-walk", "tour-planes",    "tour-measure",   "tour-picture", "tour-compare",
                            "tour-overlay", "tour-fit",  "tour-shortcuts", "tour-languages", "tour-end"};
 // The one other language the short cut changes to, and its own name.
@@ -195,6 +202,8 @@ public:
 
     // Unseen: what is done is done, and waited for, but no frame is taken of
     // it, as when a scene is set up from where another left the window.
+    // Without the caption and the keys under the window.
+    void plain(bool plain) { m_plain = plain; }
     void quiet(bool quiet) {
         m_quiet = quiet;
         // The keys pressed unseen are nothing to show afterwards.
@@ -478,7 +487,7 @@ private:
     // scene is, what to know of it, and from the right the keys pressed.
     void captionStrip(QPainter &p) {
         const double in = m_caption.value() * (1 - m_cardIn.value());
-        if (in <= 0.001)
+        if (m_plain || in <= 0.001)
             return;
         const int below = kFrame.height() - m_place.bottom();
         const QRect strip(m_place.left() - 3, m_place.bottom() + 1 + (below - 58) / 2, m_place.width() + 6, 58);
@@ -560,6 +569,7 @@ private:
     int m_capAge = 0;
     bool m_capsLeave = false, m_captionIcon = false, m_quiet = false;
     Card m_card;
+    bool m_plain = false;
     const QFont m_words = QGuiApplication::font();
     QImage m_picture;
     QPointF m_pointer;
@@ -586,6 +596,7 @@ int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     QCommandLineParser asked;
     asked.addOptions({{"long", "The whole tour, not the short cut."},
+                      {"plain", "The app alone: no captions, no keys shown, no card at the end."},
                       {"scenes", "Only these scenes, in this order.", "a,b,..."},
                       {"list", "Say which scenes there are, and film nothing."}});
     asked.addHelpOption();
@@ -639,6 +650,7 @@ int main(int argc, char *argv[]) {
     // The desktop alone at first. The caption is where it will be under the
     // window: tools/film-desktop's rule puts the window there.
     Film film(asked.isSet("list") ? QString() : monitor, &theme, given.value(3));
+    film.plain(asked.isSet("plain"));
     film.place(QRect(QPoint(std::lround(160 * scale), std::lround(62 * scale)), QSize(960, 600) * scale), scale);
     QQuickWindow *window = nullptr;
 
@@ -816,6 +828,14 @@ int main(int argc, char *argv[]) {
              return read(kTumor);
          }},
 
+        // The app as it is on a desktop, already open with a scan in it, for
+        // as long as its name takes to read.
+        {"title", "Omari", "An MRI viewer for Omarchy", 1.3, Scene::Anywhere, From().onePlane().at(kCut).alone().unmarked().unpointed(),
+         [&] {
+             film.hold(1.0);
+             return true;
+         }},
+
         // The scan in 3D, seen from behind where the scalp is whole, cut
         // open through the tumor; turned by a drag, then the cut moved by
         // walking the slices.
@@ -831,6 +851,35 @@ int main(int argc, char *argv[]) {
              film.drag(middle + QPointF(60, 10), 1.3);
              film.vanish();
              // Down through the head: the cut follows the slice.
+             for (int i = 0; i < 14; ++i) {
+                 backend.step(-3);
+                 film.hold(1.0 / kRate);
+             }
+             for (int i = 0; i < 14; ++i) {
+                 backend.step(3);
+                 film.hold(1.0 / kRate);
+             }
+             return true;
+         }},
+
+        // The same, for a film whose first frame is the scan in 3D.
+        {"solid-open", "Your scan, in 3D.", "", 0, Scene::Anywhere, From().onePlane().at(kCut).alone().unmarked().unpointed(),
+         [&] {
+             film.quiet(true);
+             solidFrom(250, 32);
+             // What a drag does there is about to be shown.
+             window->setProperty("solidExplained", true);
+             backend.setLayout(2);
+             film.hold(0.6);
+             film.quiet(false);
+             QQuickItem *solid = pane("solid.view");
+             const QPointF middle = solid->mapToScene(QPointF(solid->width() / 2, solid->height() / 2));
+             film.hold(0.5);
+             film.cross(false);
+             film.appear(middle + QPointF(-70, 30));
+             film.hold(0.15);
+             film.drag(middle + QPointF(60, 10), 1.3);
+             film.vanish();
              for (int i = 0; i < 14; ++i) {
                  backend.step(-3);
                  film.hold(1.0 / kRate);
@@ -946,6 +995,27 @@ int main(int argc, char *argv[]) {
              return wait([&] { return backend.fitted(); });
          }},
 
+        // The same without the fit shown twice, for a film with no caption
+        // to say what the second look is for.
+        {"compare-once", "Compare. Overlay. Fit.", "", 0, Scene::Anywhere, From().onePlane().at(kTumor).alone().unmarked().unpointed(),
+         [&] {
+             film.key({"Shift", "O"}, Qt::Key_O, Qt::ShiftModifier);
+             if (!wait([&] { return !backend.secondLoading() && backend.secondLoaded(); }))
+                 return false;
+             film.hold(0.6);
+             film.key({"D"}, Qt::Key_D, {}, 0.4);
+             for (int i = 0; i < 3; ++i)
+                 film.key({",  fainter"}, Qt::Key_Comma, {}, 0.05);
+             for (int i = 0; i < 3; ++i)
+                 film.key({".  stronger"}, Qt::Key_Period, {}, 0.05);
+             film.hold(0.2);
+             film.key({"F"}, Qt::Key_F);
+             if (!wait([&] { return backend.fitted(); }))
+                 return false;
+             film.hold(0.6);
+             return true;
+         }},
+
         // What is typed is found; nothing is done with it here.
         {"search", "Search every command.", "", 2.7, Scene::Anywhere, From().unpointed(),
          [&] {
@@ -953,6 +1023,29 @@ int main(int argc, char *argv[]) {
              film.type("ruler", 0.1);
              film.hold(0.9);
              film.key({"Esc"}, Qt::Key_Escape, {}, 0.3);
+             return true;
+         }},
+
+        // Search and the languages on the one sheet, where every line of it
+        // changes: a word typed and found, taken out again, and the whole
+        // sheet in a language read from the left and one read from the right.
+        {"tongues", "Search every command, in 50 languages.", "", 0, Scene::Anywhere, From().onePlane().alone().unpointed(),
+         [&] {
+             film.key({"?"}, Qt::Key_Question, {}, 0.5);
+             film.type("ruler", 0.08);
+             film.hold(0.7);
+             for (int i = 0; i < 5; ++i) {
+                 QTest::keyClick(window, Qt::Key_Backspace);
+                 film.hold(0.04);
+             }
+             film.hold(0.2);
+             speak("de");
+             film.hold(0.8);
+             speak("ar");
+             film.hold(1.0);
+             speak("en");
+             film.hold(0.3);
+             film.key({"Esc"}, Qt::Key_Escape, {}, 0.2);
              return true;
          }},
 
@@ -968,9 +1061,9 @@ int main(int argc, char *argv[]) {
 
         {"end", "", "", 3.0, Scene::Last, {},
          [&] {
+             // Over the window as it stands: closing it would leave the
+             // empty desktop, and its dock, behind the card.
              film.follow(nullptr);
-             window->close();
-             film.live(0.5);
              film.card({"Omari", "github.com/yamz8/omari",
                         "For looking at scans, not for diagnosis.\nScans: BTC_preop, Aerts and Marinazzo, OpenNeuro ds001226 (CC0)", true},
                        12);
@@ -1173,7 +1266,7 @@ int main(int argc, char *argv[]) {
     }
 
     // The scenes asked for, each where it can be.
-    const QStringList names = asked.isSet("scenes") ? asked.value("scenes").split(',', Qt::SkipEmptyParts) : asked.isSet("long") ? kLong : kShort;
+    const QStringList names = asked.isSet("scenes") ? asked.value("scenes").split(',', Qt::SkipEmptyParts) : asked.isSet("long") ? kLong : asked.isSet("plain") ? kPlain : kShort;
     QList<const Scene *> playing;
     for (const QString &name : names) {
         const auto found = std::find_if(scenes.begin(), scenes.end(), [&](const Scene &scene) { return scene.name == name; });
@@ -1224,7 +1317,9 @@ int main(int argc, char *argv[]) {
             return 1;
         }
         const double played = film.seconds() - began;
-        film.hold(scene->seconds - played);
+        // A plain film goes on as soon as a scene has played, but for a
+        // breath, and rests a little longer on its last picture.
+        film.hold(asked.isSet("plain") ? (scene == playing.last() ? 0.8 : 0.25) : scene->seconds - played);
         took.append(QString("  %1 %2 s from %3 s, %4 s of it played%5")
                         .arg(scene->name, -15)
                         .arg(film.seconds() - began, 5, 'f', 1)
