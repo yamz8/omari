@@ -1,8 +1,8 @@
 # Omari
 
-![Omari showing the three planes of a T1 head scan through a tumor, with the tumor's region measured beside normal white matter, a ruler across it and an angle](docs/screenshot.png)
+![Omari showing a T1 head scan in 3D from behind, cut open through a tumor whose measured volume, 84.3 cm³, is tinted yellow on the cut faces, with the axial, coronal and sagittal planes beside it and the volume outlined in each](docs/screenshot.png)
 
-A viewer for MRI scans on [Omarchy](https://omarchy.org). It opens a scan and shows it in the axial, coronal and sagittal planes, one at a time or all three together, linked through one point. You walk through the slices, adjust brightness and contrast, zoom in, and read the value of any voxel. You measure distances, angles, and the values inside a region, and the measurements stay on the scan while you look around. A second scan of the same patient opens beside the first or over it, lined up through where each lies in the patient, and `F` fits it to the first by the pictures when the patient moved between the two. `I` shows what the file says about the scan. There is a key for every tool, and `?` shows them all. Omari never changes your scans: the only file it writes beside one is its measurements, and only when you press `Ctrl+S`.
+A viewer for MRI scans on [Omarchy](https://omarchy.org). It opens a scan and shows it in the axial, coronal and sagittal planes, one at a time or all three together, linked through one point, and in 3D, cut open at that point. You walk through the slices, adjust brightness and contrast, zoom in, and read the value of any voxel, and in a time series how that value changes from one volume to the next. You measure distances, angles, the values inside a region, and the volume of something from a click inside it, and the measurements stay on the scan while you look around. A second scan of the same patient opens beside the first or over it, lined up through where each lies in the patient, and `F` fits it to the first by the pictures when the patient moved between the two. `I` shows what the file says about the scan. There is a key for every tool, and `?` shows them all. Omari never changes your scans: the only file it writes beside one is its measurements, and only when you press `Ctrl+S`.
 
 Omari is for looking at scans, not for diagnosis.
 
@@ -15,7 +15,10 @@ Omari is for looking at scans, not for diagnosis.
 ## What it does
 
 - **One plane, or all three.** `1`, `2` and `3` show the axial, coronal and sagittal planes, and `V` shows all three at once, the one you are working on large and the other two beside it. In the three, a click or a drag moves a crosshair, and the other two planes cut through the point you picked. `X` hides the crosshair.
+- **The scan in 3D.** `4` shows the surface of the patient, shaded, and cut open at the point the planes share, so that the scan's own values show on the cut faces; `4` again goes back. A drag turns it, the wheel zooms, a double click returns to the view it opened with, and `Space` turns it slowly. `X` closes the cut or opens it, and `Shift+X` makes the surface see-through. The three planes stay beside it, small, and a click or a step through the slices in one of them moves the cut. A measured volume shows in the accent color: tinted on the cut faces, and whole inside the see-through surface.
 - **Measurements that stay.** `M` draws a ruler in millimeters, `A` an angle, and `G` an ellipse that gives the mean, standard deviation, range, area and voxel count of what is inside it. Draw as many as you like, on any plane: each stays on its slice, and you can select it, drag its handles, or remove it, and `Ctrl+Z` takes back any change. `Ctrl+S` saves them beside the scan, and they are there again the next time it opens; the window says when some aren't saved, and asks before closing or opening another scan would lose them. `Ctrl+C` copies them all as a table for a spreadsheet.
+- **The volume of something, from one click.** With `Shift+G`, click inside a tumor, a cyst or a ventricle: a region grows from the click through the neighboring voxels and slices for as long as each is like the one before, and stops at the thing's edge. Omari gives its volume in cm³ with the mean, standard deviation, range and voxel count of what it holds, and outlines it on every slice it crosses, in all three planes. To set by hand how much it takes in, hold the press and drag: the further from the click, the more. Where nothing stands out, Omari says so and adds nothing. It is an estimate to check by eye (see [Limits](#limits)).
+- **A voxel over time.** In a time series, `T` plots the value of the voxel under the pointer across the volumes, as a small curve in the corner of the picture, with its lowest and highest values beside it and a dot at the volume that is showing. A click on the curve goes to the volume there.
 - **Two scans compared.** `Shift+O` opens a second scan (a T2 or FLAIR beside a T1, after contrast beside before), and `Shift+S` takes another series of the same study. `D` shows them side by side, the second over the first, or either alone. The overlay is in color or gray, stronger or fainter, and each scan has its own brightness and contrast. The pointer reads both scans' values at once, and a region gives both scans' numbers. `F` fits the second to the first when the patient moved between them.
 - **Scan details.** `I` shows what the file says about the patient, the study, the acquisition (sequence, TR, TE, flip angle, field strength and so on), the grid and the scanner.
 - **A slice as a picture.** `E` saves the slice as you see it, overlay included, as a PNG with square pixels. `Shift+E` saves it to show someone: larger, with its measurements and the letters of the patient's sides drawn on it.
@@ -56,23 +59,15 @@ Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't r
 | `1` `2` `3` | Axial, coronal, sagittal |
 | `Tab` | Next plane |
 | `V` | One plane, or all three |
+| `4` | The scan in 3D, and back |
 | `X` | Hide or show the crosshair (in the three planes) |
+| `X` `Shift+X` | Cut open or whole, solid or see-through (in 3D) |
 | `↑` `↓` | Next or previous slice (also `K`, `J`, and the wheel) |
 | `PgUp` `PgDn` | Ten slices at a time |
 | `Home` `End` | First or last slice |
 | `[` `]` | Previous or next volume |
-| `Space` | Play through the slices, or pause |
-
-**Picture**
-
-| Key | Action |
-| --- | --- |
-| `B` `Shift+B` | Brighter or darker |
-| `C` `Shift+C` | More or less contrast |
-| Drag (`Shift`+drag in the three planes) | Brightness up and down, contrast sideways |
-| `R` `W` | Reset brightness and contrast, or take the file's own (again for the next, when it has several) |
-| `+` `-` `0` | Zoom in, zoom out, fit (or `Ctrl` and the wheel) |
-| `Shift+←↑↓→` | Move a zoomed slice (or drag with the right button) |
+| `T` | Plot a voxel across the volumes (in a time series) |
+| `Space` | Play through the slices, or pause (in 3D, turn the scan slowly, or pause) |
 
 **Compare**
 
@@ -87,6 +82,17 @@ Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't r
 | `F` | Fit the second scan to the first by the pictures, or place it by position |
 | `Shift+D` | Close the second scan |
 
+**Picture**
+
+| Key | Action |
+| --- | --- |
+| `B` `Shift+B` | Brighter or darker |
+| `C` `Shift+C` | More or less contrast |
+| Drag (`Shift`+drag in the three planes and in 3D) | Brightness up and down, contrast sideways |
+| `R` `W` | Reset brightness and contrast, or take the file's own (again for the next, when it has several) |
+| `+` `-` `0` | Zoom in, zoom out, fit (or `Ctrl` and the wheel); in 3D, zoom in, zoom out, the opening view (or the wheel, and a double click) |
+| `Shift+←↑↓→` | Move a zoomed slice (or drag with the right button); in 3D, turn the scan (or drag) |
+
 **Measure**
 
 | Key | Action |
@@ -94,6 +100,7 @@ Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't r
 | `M` | Measure a distance with a ruler (`Esc` to stop) |
 | `A` | Measure an angle: drag one arm, then click the other |
 | `G` | Measure the values in an ellipse (`Shift` for a circle) |
+| `Shift+G` | Measure the volume of what you click |
 | `Del` `Shift+Del` | Remove the selected measurement, or all of them |
 | `Ctrl+Z` `Ctrl+Shift+Z` | Undo or redo a change to the measurements |
 | `Ctrl+C` | Copy the measurements as a table |
@@ -108,12 +115,15 @@ Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't r
 
 Moving the pointer over the slice shows the voxel under it and its value, and with a second scan open, the second's value there too.
 
-With a tool on, a click on a measurement's label or handle selects it, and dragging a handle adjusts it. A region's numbers are of the volume of a time series that is showing.
+With a tool on, a click on a measurement's label or handle selects it, and dragging a handle adjusts it. With the volume tool, a click inside a volume that is already measured selects it. A region's numbers are of the volume of a time series that is showing, and a volume is grown in the one that was showing when you clicked.
 
 ## Limits
 
-- Measurements are saved as geometry, in a file beside the scan: `head.nii.gz.omari.json` beside `head.nii.gz`, and for a DICOM series a `series-<hash>.omari.json` in its folder, one per series. Their numbers are worked out again from the scan each time it opens. A file that doesn't fit the scan (another grid, damaged, or from a newer Omari) isn't shown, and is only replaced when you say so. Nothing about the patient goes in it.
-- Regions are ellipses (or circles); there is no freehand outline.
+- Measurements are saved as geometry, in a file beside the scan: `head.nii.gz.omari.json` beside `head.nii.gz`, and for a DICOM series a `series-<hash>.omari.json` in its folder, one per series. Their numbers are worked out again from the scan each time it opens. A file that doesn't fit the scan (another grid, damaged, or from a newer Omari) isn't shown, and is only replaced when you say so. Nothing about the patient goes in it. A volume is saved as the voxel it grew from and how strong an edge it stops at, and is grown again from the scan; a file with a volume in it isn't read by an Omari from before there were volumes.
+- Regions are ellipses (or circles), or volumes grown from a click; there is no freehand outline.
+- A measured volume is an estimate, not a segmentation. The region grows from the click for as long as the step from one voxel's value to the next, in the scan lightly smoothed, stays under a threshold, and Omari picks the threshold at which the region holds its size longest before it breaks out into what lies around it. That rule was tuned on few scans. It follows edges in the values of one scan, which is not always where the thing ends: where a tumor shades into the tissue beside it the region stops short or leaks, and a little more threshold can take in far more (the demo's tumor is 84 cm³ at the 2.6 Omari picks, 82 cm³ at 2, and 578 cm³ of brain at 3). Look at its outline in all three planes before using the number. What the region wholly encloses, a vessel or a speck, counts as part of it. It never takes more than a third of the scan or 1.5 million voxels, and where nothing stands out (air, white matter that runs on without an edge) it measures nothing until you drag.
+- The 3D view shows the first scan only, even with a second one open, and of a time series the volume that is showing. It shows a surface, the edge of the patient against the air, found from the scan's own values and smoothed; nothing of the inside shows except on the cut faces and as measured volumes. So it suits a head or a body with air around it; a scan with fewer than 8 voxels along an axis, or with nothing to tell from air, isn't drawn, and the window says so. It is drawn on the processor, not the graphics card: coarsely while it turns, finely once it rests. Seen from the front the patient's left is on the right of the picture, as when standing before them, which is the other way round from the planes; the small letters in its corner say which way the patient's sides run. A scan that doesn't say how it lies is drawn along its own axes, without those letters, and its sides may be swapped.
+- The curve of a voxel across the volumes is of the first scan. It is as tall as that voxel's own range, so a change of a few units looks as large as a change of hundreds: read the lowest and highest values written beside it.
 - A second scan that is a time series is compared by its first volume.
 - Scans are lined up through where their files say they lie until `F` fits them. The fit is rigid: it moves the second as one piece, so it takes the head to have moved without changing shape. It doesn't follow a brain that changed (swelling, surgery, a growing tumor), the jaw and neck moving apart from the skull, or the stretching that functional and diffusion scans carry along one direction; there it finds the best compromise, which can still be millimeters off in places. On synthetic heads it lands within 1 mm (0.1 to 0.7 mm); look at the overlay to check it before reading anything into the pair.
 - Most of the window's text in the 49 languages other than English is machine translated, and nobody who reads scans in them has checked it yet. Corrections are welcome: each language is one file in `src/i18n`.
@@ -129,13 +139,16 @@ omari info study/                     # size, voxels, values, where it lies, det
 omari export study/ slice.png --plane sagittal --slice 40
 omari export scan.nii.gz measured.png --slice 98 --annotate
 omari export t1.nii.gz overlay.png --overlay flair.nii.gz --opacity 40
+omari render scan.nii.gz head.png --azimuth 235 --elevation 32 --point 63,166,180
 omari stats scan.nii.gz --slice 98 --center 61,168 --radius 19,23
+omari stats scan.nii.gz --grow 63,166,197   # the volume of what is around a voxel
+omari stats run.nii.gz --voxel 36,68,18     # one voxel's value in every volume
 omari measurements scan.nii.gz        # the measurements saved beside it, with their numbers
 omari register t1.nii.gz flair.nii.gz # fit the second to the first by the pictures
 omari skill install                   # teach your coding agents to use them
 ```
 
-`info` gives where the first voxel lies in the patient and what the file says about the scan, the same details as `I`. `export --annotate` draws the measurements saved beside the scan on the slice, as `Shift+E` does. `export --overlay` draws a second scan over the slice in color, lined up as in the window, and `--register` fits it first, as `F` does. `register` gives the fit: the shift in millimeters and the turn in degrees, as a matrix too, and how alike the two are before and after; it exits 1 when it can't fit them. `stats` measures the voxels inside an ellipse on a slice, given in the slice's pixels. `measurements` lists what was saved with `Ctrl+S`, its numbers worked out from the scan, and `info` says how many there are. `omari <command> --help` lists every option.
+`info` gives where the first voxel lies in the patient and what the file says about the scan, the same details as `I`. `export --annotate` draws the measurements saved beside the scan on the slice, as `Shift+E` does. `export --overlay` draws a second scan over the slice in color, lined up as in the window, and `--register` fits it first, as `F` does. `register` gives the fit: the shift in millimeters and the turn in degrees, as a matrix too, and how alike the two are before and after; it exits 1 when it can't fit them. `render` saves a picture of the scan in 3D, as `4` shows it: seen from `--azimuth` degrees around the patient (0 in front, 90 at the patient's left, 180 behind) and `--elevation` degrees above, cut open at `--point`, or with `--style` `whole`, `see-through` or `cut-see-through`. `--mark` draws the voxels above zero of a second scan, such as a segmentation, in a highlight color; the volumes measured in the window aren't drawn. `stats` measures the voxels inside an ellipse on a slice, given in the slice's pixels. With `--grow x,y,z` it measures a volume instead, grown from that voxel as `Shift+G` grows it from a click, at the threshold it works out or the one `--tolerance` gives, and exits 1 when nothing stands out there. With `--voxel x,y,z` it gives one voxel's value in every volume of a time series, which is what `T` plots. Both take the voxel as the window names the one under the pointer, counted from 1. `measurements` lists what was saved with `Ctrl+S`, its numbers worked out from the scan, and `info` says how many there are. `omari <command> --help` lists every option.
 
 ## Building
 

@@ -2,7 +2,7 @@
 
 A walk through everything Omari does, on real scans. Every picture here is the real window, driven by `tools/demo.cpp`.
 
-![Omari walking through a head scan, changing planes, zooming, measuring, stepping through a time series, showing a tumor in three planes with regions measured, and comparing two scans](demo/demo.gif)
+![Omari walking through a head scan, changing planes, zooming, measuring, stepping through a time series and plotting a voxel across it, showing a tumor in three planes with regions and its volume measured, turning the scan in 3D, and comparing two scans](demo/demo.gif)
 
 The scans are public. The T1 head series and the functional run are the [datalad example DICOMs](https://github.com/datalad/example-dicom-structural) (public domain, PDDL), two scans from the studyforrest project, both of participant 02 as their files say; the two single images in the study are test files from [pydicom](https://github.com/pydicom/pydicom-data). The scan with a tumor is patient 3 of [BTC_preop](https://openneuro.org/datasets/ds001226) on OpenNeuro (Aerts and Marinazzo, CC0), a T1 NIfTI with the scanner's note cleared from its header.
 
@@ -31,7 +31,7 @@ Press `O` (or `Space`) for the open dialog, or drop a file or folder on the wind
 
 ![An axial slice of a T1 head scan](demo/02-axial.png)
 
-The corner says what is open, with its brightness and contrast under the name; the bar below has the planes, a slider through the slices, and which slice is showing. The scan's size and the size of a voxel are in its details ([step 12](#12-scan-details)). The letters at the edges say which side of the patient is where: **R**ight and **L**eft, **A**nterior and **P**osterior, **S**uperior and **I**nferior. The patient's right is on the left of the screen, as in radiology.
+The corner says what is open, with its brightness and contrast under the name; the bar below has the planes, a slider through the slices, and which slice is showing. The scan's size and the size of a voxel are in its details ([step 14](#14-scan-details)). The letters at the edges say which side of the patient is where: **R**ight and **L**eft, **A**nterior and **P**osterior, **S**uperior and **I**nferior. The patient's right is on the left of the screen, as in radiology.
 
 ## 2. Move through it
 
@@ -69,7 +69,7 @@ While the slice is zoomed, the corner says by how much. Wherever the pointer is,
 
 ## 6. Measure
 
-`M` turns measuring on. Drag from one point to another, and the ruler says how far apart they are in millimeters, in the patient, not on the screen. The ruler stays with its slice: walk away and come back, and it is still there. `Esc` leaves measuring and the ruler stays; `Del` removes it. Angles and regions come in [step 11](#11-measure-regions-and-angles).
+`M` turns measuring on. Drag from one point to another, and the ruler says how far apart they are in millimeters, in the patient, not on the screen. The ruler stays with its slice: walk away and come back, and it is still there. `Esc` leaves measuring and the ruler stays; `Del` removes it. Angles and regions come in [step 11](#11-measure-regions-and-angles), and volumes in [step 12](#12-measure-a-volume).
 
 ![A ruler across the head, reading 148.8 mm](demo/07-measure.png)
 
@@ -99,11 +99,15 @@ A functional run or a diffusion set is many volumes of the same place. Omari kee
 
 ![A functional run, volume 1 of 156](demo/10-volumes.png)
 
+`T` plots how one voxel's value changes across the volumes: a small curve in the corner of the picture, of the voxel under the pointer. Here the pointer is on voxel 36, 68, 18, at the back of the brain, which stays between 304 and 321 through the run; the curve is as tall as that voxel's own range, and the two numbers beside it say what the range is. The dot on the curve is the volume that is showing, 31 of 156. A click on the curve goes to the volume there, and `T` again puts the curve away.
+
+![The functional run with a small curve in the corner: voxel 36, 68, 18 across the 156 volumes, between 304 and 321](demo/11-curve.png)
+
 ## 10. All three planes at once
 
 `V` shows the axial, coronal and sagittal planes together: the one you are working on large, and the other two small beside it. They are linked through one point: click or drag in any of them, and the other two cut through the place you picked, where a crosshair marks it. Here a drag on the axial plane and one on the coronal put the point in the middle of a meningioma, and all three planes show it.
 
-![The three planes of a head scan, the crosshair through a tumor in each](demo/11-planes.png)
+![The three planes of a head scan, the crosshair through a tumor in each](demo/12-planes.png)
 
 The large plane is the one the keys act on. `1`, `2`, `3` and `Tab`, the plane buttons in the bar, or a click on a small plane's name make another one large; pointing in a small plane only moves the point. `X` hides the crosshair and shows it again, `Shift` and a drag change brightness and contrast here, and `V` goes back to one plane.
 
@@ -111,13 +115,13 @@ The large plane is the one the keys act on. `1`, `2`, `3` and `Tab`, the plane b
 
 `G` measures the values inside an ellipse: drag across it, holding `Shift` for a circle. Its label gives the mean and the standard deviation of the voxels inside, its area and how many voxels it holds, and the corner adds their range. Here one region lies inside the tumor and the other in the white matter across the midline from it, on the same slice:
 
-![Two regions on an axial slice: in the tumor, mean 197 and SD 12.3 over 13.8 cm²; in the white matter, mean 281 and SD 8.29 over 1.4 cm²](demo/12-regions.png)
+![Two regions on an axial slice: in the tumor, mean 197 and SD 12.3 over 13.8 cm²; in the white matter, mean 281 and SD 8.29 over 1.4 cm²](demo/13-regions.png)
 
 The tumor reads a mean of 197 (SD 12.3, over 1,376 voxels), darker than the white matter's 281 (SD 8.29, over 146 voxels), and about as even. These are the scanner's own units, which only compare within one scan.
 
 Measurements are kept together, on whichever planes they were drawn: here a ruler across the tumor in the coronal plane reads 52.1 mm, and an angle over it in the sagittal plane (`A`: drag one arm to the vertex, then click where the other ends) reads 56.3°. In the three planes each shows on its own plane, and the corner adds what the label of the selected one leaves out. The crosshair is hidden here with `X`, so that it doesn't run along the ruler.
 
-![The three planes through the tumor: the two regions on the axial plane, the ruler on the coronal and the angle on the sagittal](demo/13-together.png)
+![The three planes through the tumor: the two regions on the axial plane, the ruler on the coronal and the angle on the sagittal](demo/14-together.png)
 
 With a tool on, a click on a measurement's label or handle selects it, and its handles can be dragged. `Del` removes the selected one and `Shift+Del` all of them, `Ctrl+Z` takes back any change and `Ctrl+Shift+Z` makes it again. `Ctrl+S` saves them in a file beside the scan, so that they are there again when it next opens, and `Ctrl+C` copies them as a table, ready to paste into a spreadsheet:
 
@@ -128,31 +132,65 @@ With a tool on, a click on a measurement's label or handle selects it, and its h
 | ruler | coronal | 169 | | 52.13 | | | | | | | |
 | angle | sagittal | 61 | | | 56.35 | | | | | | |
 
-## 12. Scan details
+## 12. Measure a volume
+
+`Shift+G` measures the volume of a whole thing from one click inside it. A region grows from the voxel you click, through its neighbors and on through the slices above and below, for as long as each voxel is like the one before; it stops at the edge of the thing, and what it took is the volume. Here one click inside the tumor, on the slice under the regions, gives 84.3 cm³: 84,279 voxels, with a mean of 203 (SD 24.9) and values from 95 to 296.
+
+![The three planes through the tumor, its volume outlined and filled in each, labelled 84.3 cm³](demo/15-volume.png)
+
+The volume is outlined on every slice it crosses, in all three planes, and labelled on the slices through the voxel it grew from, where the crosshair is. It takes in more than the ellipse of step 11 did, the bright rim of the tumor as well as its even middle, so its values spread wider (SD 24.9 against 12.3).
+
+To set by hand how much it takes in, hold the press and drag: the further from the click, the more, and back toward the click, less. Where nothing stands out, as in white matter that runs on without an edge, a click adds nothing and Omari says so; a drag still grows a region there. A click inside a volume that is already measured selects it.
+
+A volume is kept with the other measurements, saved with `Ctrl+S` as the voxel it grew from, and copied with `Ctrl+C` as a row of its own, the table gaining a column for its size:
+
+| Kind | Plane | Slice | Volume | Length (mm) | Angle (°) | Mean | SD | Min | Max | Area (mm²) | Voxels | Grown volume (mm³) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| volume | axial | 197 | 1 | | | 203.2974644 | 24.89636332 | 95 | 296 | | 84279 | 84279.11 |
+
+This is an estimate from the edges in one scan, not an outline a radiologist drew. Look at where it lies in all three planes before using the number: where a thing shades into the tissue beside it, the region can stop short or run out into it.
+
+## 13. The scan in 3D
+
+`4` shows the scan in 3D: the surface of the patient, shaded, and cut open at the point the three planes share. The part between you and the point is taken away, and the cut faces show the scan's own values, as the slices do. Here the head is turned to show from behind and the cut goes down into the tumor, whose measured volume is tinted in the accent color on the cut faces:
+
+![The head in 3D from behind, a corner cut out of it down to the tumor, which is tinted yellow on the cut faces; the three planes small beside it](demo/16-solid.png)
+
+A drag turns it, the wheel zooms, and a double click goes back to the view it opened with; `Space` turns it slowly by itself. The three planes stay beside it, small: a click in one, or a step through its slices, moves the point, and the cut with it. `1`, `2` and `3` choose the plane the slice keys act on, whose name is then in the accent color. `Shift` and a drag change brightness and contrast, which the cut faces follow.
+
+`X` closes the cut, or opens it again, and `Shift+X` turns the surface into a faint shell that the measured volume shows through, whole:
+
+![The head as a see-through shell, the tumor's measured volume solid yellow inside it](demo/17-see-through.png)
+
+The corner says when the view isn't as it opens (here **See-through**), above the numbers of the selected measurement. `4` again goes back to where you were.
+
+The surface is the edge of the patient against the air, so nothing of the inside shows except on the cut faces and as measured volumes. This scan had its face taken off before it was published, which is why the demo looks at it from behind, and the rings on the scalp are in the scan itself, not drawn by Omari. With a second scan open, the 3D view shows the first.
+
+## 14. Scan details
 
 `I` shows what the file says about the scan: for a DICOM series the patient, the study, the acquisition (sequence, repetition and echo times, flip angle, field strength and more) and the scanner; for any scan its size, voxels, field of view, values and where its first voxel lies in the patient. A NIfTI file says little, and this one says only how its values are stored and what its coordinates are relative to. `I` or `Esc` closes it.
 
-![The scan details of the NIfTI scan: file, size, voxel size, field of view, values, where the first voxel lies, how it is stored](demo/14-details.png)
+![The scan details of the NIfTI scan: file, size, voxel size, field of view, values, where the first voxel lies, how it is stored](demo/18-details.png)
 
-## 13. Compare two scans
+## 15. Compare two scans
 
 `Shift+O` opens a second scan to compare with the first, and `Shift+S` picks one from the first's own study; from a terminal, `omari first second` opens both. The second is put on the first one's grid through where each lies in the patient, so the same slice and the same voxel are the same place in both. Here the T1 is compared with the functional run of the same participant, from another session, with voxels over four times as wide and slices five times as thick:
 
-![The T1 and the functional run side by side on the same axial slice through the ventricles, a ring in the second marking where the pointer is in the first](demo/15-side-by-side.png)
+![The T1 and the functional run side by side on the same axial slice through the ventricles, a ring in the second marking where the pointer is in the first](demo/19-side-by-side.png)
 
 Side by side, the two panes zoom and move together, a ring marks in each where the pointer is in the other, and the foot of the picture gives both scans' values under it. `D` goes on to the second over the first, then to either alone. In the three planes the pair shows overlaid:
 
-![The functional run over the T1 in color, in all three planes](demo/16-overlay.png)
+![The functional run over the T1 in color, in all three planes](demo/20-overlay.png)
 
 `,` and `.` make the overlay fainter or stronger (40% here), and `Shift+H` turns it from color to gray. `Alt+B`, `Alt+C`, `Alt+R` and `Alt+W` (with `Shift` for darker and less) change the second scan's brightness and contrast alone; here it was darkened a little, so that its values spread from red to yellow rather than all showing yellow. A region measured with two scans open gives both scans' numbers. `Shift+D` closes the second.
 
 Scans that don't say where they lie are lined up by their centers, and the corner says so, since the centers may not be the same place. Of a time series, the second scan's first volume is compared. If the patient moved between the two, `F` fits the second to the first by the pictures, and `F` again puts it back.
 
-## 14. The shortcuts
+## 16. The shortcuts
 
 `?` shows every key, grouped by what it acts on. So does a click on **Shortcuts**, at the end of the bar. Type to search them: only the rows that match stay, the arrows move through them, and `Return` does what the chosen row says.
 
-![The shortcuts overlay, in six groups](demo/17-shortcuts.png)
+![The shortcuts overlay, in six groups](demo/21-shortcuts.png)
 
 `Q` quits.
 
@@ -209,6 +247,50 @@ $ omari stats tumor.nii.gz --slice 198 --center 98,156 --radius 5,9
 144 voxels on axial slice 198, 141.372 mm2
 Mean 280.854, sd 8.30786, min 262, max 310
 ```
+
+With `--grow`, `stats` measures a volume instead, grown from one voxel as `Shift+G` grows it from a click. The voxel is x, y and z counted from 1, as the window names the one under the pointer. This is the click of step 12:
+
+```console
+$ omari stats tumor.nii.gz --grow 63,166,197
+84279 voxels, 84.28 cm3 (84279.1 mm3) grown from voxel 63,166,197 at tolerance 2.59368 (worked out from the scan)
+Mean 203.297, sd 24.8964, min 95, max 296
+```
+
+The tolerance is how large a step from one voxel's value to the next the region may cross, in the scan lightly smoothed. Omari works it out from the scan, as the largest before the region breaks out into what lies around it, and `--tolerance` sets it by hand. How much rests on it shows here: a little less changes little, and a little more takes in a good part of the brain.
+
+```console
+$ omari stats tumor.nii.gz --grow 63,166,197 --tolerance 2
+81535 voxels, 81.54 cm3 (81535.1 mm3) grown from voxel 63,166,197 at tolerance 2
+Mean 203.113, sd 24.4621, min 95, max 296
+$ omari stats tumor.nii.gz --grow 63,166,197 --tolerance 3
+577765 voxels, 577.77 cm3 (577765.8 mm3) grown from voxel 63,166,197 at tolerance 3
+Mean 287.885, sd 50.3049, min 95, max 436
+```
+
+Where nothing stands out, as in the white matter of step 11, it exits 1 and says so:
+
+```console
+$ omari stats tumor.nii.gz --grow 99,157,198
+omari: Nothing stands out to measure there: what is around that voxel runs on into its surroundings. Give a --tolerance to say how much to take in.
+```
+
+With `--voxel`, `stats` gives one voxel's value in every volume of a time series, which is what `T` plots (cut off here):
+
+```console
+$ omari stats run/ --voxel 36,68,18 | cut -c1-63
+312 319 310 311 310 309 308 309 311 311 307 309 310 312 309 308
+```
+
+`omari render` saves a picture of the scan in 3D, as `4` shows it: from `--azimuth` degrees around the patient (0 in front, 90 at the patient's left, 180 behind) and `--elevation` degrees above, cut open at `--point`:
+
+```console
+$ omari render tumor.nii.gz head.png --size 640x640 --azimuth 235 --elevation 32 --point 63,166,180
+Wrote head.png: 640 x 640, cut, from 235 degrees around and 32 above
+```
+
+![The head in 3D from behind, cut open down to the tumor, written by that command](demo/cli-render.png)
+
+`--style` is `cut`, `whole`, `see-through` or `cut-see-through`, `--zoom` enlarges, and `--window` and `--level` set the range of values the cut faces show. `--mark` takes a second scan, such as a segmentation, and draws its voxels above zero in a highlight color; the volumes measured in the window aren't drawn.
 
 `--annotate` makes `export` draw the measurements saved beside the scan, as `Shift+E` does. `omari measurements` lists them with their numbers, and `omari register` fits one scan to another, as `F` does.
 
