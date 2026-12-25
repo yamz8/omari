@@ -19,6 +19,7 @@
 
 #include "backend.h"
 #include "filepicker.h"
+#include "measurements.h"
 #include "sliceitem.h"
 #include "theme.h"
 #include "translator.h"
@@ -279,5 +280,76 @@ int main(int argc, char *argv[]) {
     QTest::qWait(60);
     shot("large-text-shortcuts");
     key(Qt::Key_Escape);
+
+    // A volume grown from a click in the tumor, and the scan in 3D with it.
+    QFile::remove(home.path() + "/shell.toml");
+    QTest::qWait(500);
+    key(Qt::Key_V);
+    backend.measurements()->clear();
+    backend.setProperty("slice", 196);
+    key(Qt::Key_G, Qt::ShiftModifier);
+    shot("volume-chosen");
+    QTest::mouseClick(window, Qt::LeftButton, {}, in(view, 61, 168));
+    wait([&] { return backend.measurements()->count() == 1 && !backend.measurements()->property("growing").toBool(); });
+    away();
+    shot("volume");
+    key(Qt::Key_Escape);
+    key(Qt::Key_V);
+    settle();
+    shot("volume-three");
+    auto *solid = pane("solid.view");
+    auto rested = [&] { QTest::qWait(200); wait([&] { return solid && solid->property("settled").toBool(); }); QTest::qWait(100); };
+    key(Qt::Key_4);
+    rested();
+    shot("solid-hint");
+    settle();
+    shot("solid-cut-volume");
+    key(Qt::Key_X, Qt::ShiftModifier);
+    rested();
+    shot("solid-see-through-cut-volume");
+    key(Qt::Key_X);
+    rested();
+    shot("solid-see-through-volume");
+    key(Qt::Key_X, Qt::ShiftModifier);
+    rested();
+    shot("solid-whole");
+    key(Qt::Key_X);
+    backend.measurements()->clear();
+    rested();
+    shot("solid-cut");
+    key(Qt::Key_2);
+    for (int i = 0; i < 4; ++i)
+        key(Qt::Key_PageUp);
+    rested();
+    shot("solid-cut-moved");
+    key(Qt::Key_1);
+    QTest::keyClick(window, '?');
+    QTest::qWait(60);
+    shot("solid-shortcuts");
+    key(Qt::Key_Escape);
+    window->resize(720, 600);
+    rested();
+    shot("solid-smallest");
+    window->resize(760, 1000);
+    rested();
+    shot("solid-tall");
+    window->resize(1600, 900);
+    rested();
+    shot("solid-wide");
+    window->resize(960, 720);
+    themed("catppuccin-latte");
+    rested();
+    shot("light-solid");
+    key(Qt::Key_X, Qt::ShiftModifier);
+    rested();
+    shot("light-solid-see-through");
+    key(Qt::Key_X, Qt::ShiftModifier);
+    QFile::remove(home.path() + "/theme/colors.toml");
+    QTest::qWait(400);
+    language("ar");
+    rested();
+    shot("arabic-solid");
+    language("en");
+    key(Qt::Key_4);
     return 0;
 }

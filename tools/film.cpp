@@ -2,10 +2,14 @@
 // keys and the mouse, with a caption and the keys pressed beneath it, as a
 // 1080p video. Not installed and not a test:
 //   cmake --build build --target omari_film
-//   tools/film-desktop <T1 with a tumor> <second scan> <video.mp4>
+//   tools/film-desktop [--long] [--scenes a,b,...] <T1 with a tumor> <second scan> <video.mp4>
 // which gives the desktop a monitor nobody sees, with its bar and wallpaper,
 // runs this on it, and takes the monitor away again:
-//   build/omari_film <T1 with a tumor> <second scan> <monitor> <video.mp4>
+//   build/omari_film [--long] [--scenes a,b,...] <T1 with a tumor> <second scan> <monitor> <video.mp4>
+// The film is a list of scenes, kShort or kLong below: the short cut of
+// about half a minute for a feed, or with --long the whole tour. To move,
+// drop or add a scene, change those lists; --scenes films only the ones
+// named, in the order given, and --list says which there are.
 // Each frame is a picture of that whole monitor, taken with grim, with the
 // caption, the keys and a pointer drawn over it. The window is the app's
 // own, laid out by Hyprland, in the desktop's theme; only what it is told to
@@ -14,6 +18,7 @@
 // acq-PA diffusion scan from OpenNeuro ds001226 (CC0), the notes cleared
 // from their headers. It encodes with ffmpeg and quits by itself.
 
+#include <QCommandLineParser>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -35,6 +40,7 @@
 #include <QThread>
 #include <QtQml>
 #include <QtTest>
+#include <functional>
 #include <qpa/qwindowsysteminterface.h>
 
 #include "backend.h"
@@ -48,6 +54,64 @@ namespace {
 
 constexpr int kRate = 30;
 constexpr QSize kFrame(1920, 1080);
+
+// The film, scene by scene: this is where one is moved, dropped or added.
+// The scenes themselves are in main, each with its caption and its length.
+// A scene whose way of playing isn't written yet is left out as the film
+// runs, so the three of the short cut that wait for their features cost
+// nothing today.
+// The short cut opens in under two seconds and goes straight to the 3D
+// view: what stops a thumb in a feed comes first. Without "open" at its
+// head a film starts with the window already there and the scan read, so
+// the first frame can be any scene's.
+const QStringList kShort = {"open", "solid", "volume", "solid-volume", "planes", "ruler", "compare", "search", "language", "end"};
+const QStringList kLong = {"tour-open",    "tour-walk", "tour-planes",    "tour-measure",   "tour-picture", "tour-compare",
+                           "tour-overlay", "tour-fit",  "tour-shortcuts", "tour-languages", "tour-end"};
+// The one other language the short cut changes to, and its own name.
+constexpr const char *kTongue = "ja";
+
+// What a scene starts from. Whatever of it isn't so when the scene comes is
+// made so between two frames, unseen: after the scene the tour has before it
+// that is nothing at all, and alone or after another it is a cut. What a
+// scene doesn't name it takes as it finds it.
+struct From {
+    enum Second { None, Beside, Overlaid };
+    int layout = -1, slice = -1, second = -1, marks = -1, pointer = -1;
+    From onePlane() const { return with(&From::layout, 0); }
+    From threePlanes() const { return with(&From::layout, 1); }
+    From at(int slice) const { return with(&From::slice, slice); }
+    From alone() const { return with(&From::second, None); }
+    From beside() const { return with(&From::second, Beside); }
+    From overlaid() const { return with(&From::second, Overlaid); }
+    From unmarked() const { return with(&From::marks, 0); }
+    From marked() const { return with(&From::marks, 1); }
+    From unpointed() const { return with(&From::pointer, 0); }
+    From pointed() const { return with(&From::pointer, 1); }
+
+private:
+    From with(int From::*what, int value) const {
+        From from = *this;
+        from.*what = value;
+        return from;
+    }
+};
+
+struct Scene {
+    // Where in a film it can be: the one that opens the window only first,
+    // the one that closes it only last.
+    enum Where { Anywhere, First, Last };
+    QString name;
+    // Three or four words under the window, and for the tour a quieter line
+    // after them saying more.
+    QString caption, line;
+    // How long it lasts: what its playing leaves of this, the film rests.
+    // None for a scene that is as long as its playing.
+    double seconds = 0;
+    Where where = Anywhere;
+    From from;
+    // Nothing yet for a scene whose feature isn't in the app.
+    std::function<bool()> play;
+};
 
 // Picks what the film says, at once.
 class ScriptedPicker : public FilePicker {
@@ -106,6 +170,9 @@ class Film {
 public:
     Film(const QString &monitor, Theme *theme, const QString &path) : m_monitor(monitor), m_theme(theme) {
         m_encoder.setProcessChannelMode(QProcess::ForwardedChannels);
+        // No film is made when it is only asked which scenes there are.
+        if (path.isEmpty())
+            return;
         m_encoder.start("ffmpeg", {"-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s",
                                    QString("%1x%2").arg(kFrame.width()).arg(kFrame.height()), "-r", QString::number(kRate),
                                    "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p",
@@ -126,6 +193,15 @@ public:
     }
     void follow(QQuickWindow *window) { m_window = window; }
 
+    // Unseen: what is done is done, and waited for, but no frame is taken of
+    // it, as when a scene is set up from where another left the window.
+    void quiet(bool quiet) {
+        m_quiet = quiet;
+        // The keys pressed unseen are nothing to show afterwards.
+        m_caps.clear();
+    }
+    bool pointerShown() const { return m_pointerIn.to > 0.5; }
+
     void hold(double seconds) {
         for (int i = 0; i < std::lround(seconds * kRate); ++i)
             frame();
@@ -141,6 +217,10 @@ public:
     // window: pictures as fast as they can be taken, each kept for as long
     // as it showed.
     void live(double seconds) {
+        if (m_quiet) {
+            QTest::qWait(int(seconds * 1000));
+            return;
+        }
         QList<std::pair<qint64, QImage>> taken;
         QElapsedTimer clock;
         clock.start();
@@ -263,15 +343,39 @@ public:
     // One frame: what was just done is drawn by the app and shown by the
     // desktop, which is given the time for both, and then pictured.
     void frame() {
+        if (m_quiet) {
+            QTest::qWait(30);
+            tick();
+            return;
+        }
         QTest::qWait(45);
+        // The scan in 3D takes longer to draw sharp than a frame lasts by
+        // the clock; a frame is only taken once it has.
+        if (m_ready && !m_ready()) {
+            (void)QTest::qWaitFor(m_ready, 3000);
+            // And the desktop has shown it.
+            QTest::qWait(70);
+        }
         write(capture());
     }
+    // What has to be so before a frame is taken, if anything.
+    void readyWhen(std::function<bool()> ready) { m_ready = std::move(ready); }
     double seconds() const { return double(m_count) / kRate; }
 
 private:
+    // The keys and the last card, in the desktop's own letters.
     QFont font(int size, bool bold) const {
         QFont font("JetBrainsMono Nerd Font");
         font.setStyleHint(QFont::Monospace);
+        font.setPixelSize(size);
+        font.setBold(bold);
+        return font;
+    }
+    // The caption, in the font the window's own words are in: the system's,
+    // which has every script a caption may be written in. The one the film
+    // began with, since the app takes another for some languages.
+    QFont words(int size, bool bold) const {
+        QFont font = m_words;
         font.setPixelSize(size);
         font.setBold(bold);
         return font;
@@ -310,10 +414,13 @@ private:
         m_encoder.write(reinterpret_cast<const char *>(out.constBits()), out.sizeInBytes());
         while (m_encoder.bytesToWrite() > 60'000'000 && m_encoder.waitForBytesWritten(20000)) {
         }
+        tick();
+        ++m_count;
+    }
+    void tick() {
         for (Glide *glide : {&m_caption, &m_cardIn, &m_pictureIn, &m_pictureCloser, &m_pointerIn})
             glide->tick();
         ++m_capAge;
-        ++m_count;
     }
 
     // The saved picture and the pointer, over the window.
@@ -384,13 +491,14 @@ private:
             p.setOpacity(1);
             left += 56;
         }
-        // Large enough to read where the film plays small, in a feed.
+        // Large enough to read where the film plays small, in a feed, and
+        // larger still when it stands alone.
         p.setPen(faded(ink, in));
-        p.setFont(font(30, true));
+        p.setFont(words(m_line.isEmpty() ? 36 : 30, true));
         p.drawText(QRect(left, strip.top(), strip.width(), strip.height()), Qt::AlignLeft | Qt::AlignVCenter, m_title);
         left += p.fontMetrics().horizontalAdvance(m_title) + 26;
         p.setPen(faded(ink, in * 0.75));
-        p.setFont(font(22, false));
+        p.setFont(words(22, false));
         p.drawText(QRect(left, strip.top() + 2, strip.right() - left, strip.height()), Qt::AlignLeft | Qt::AlignVCenter, m_line);
 
         // The keys, from the right, lit while they go down.
@@ -450,11 +558,13 @@ private:
     QString m_title, m_line;
     QStringList m_caps;
     int m_capAge = 0;
-    bool m_capsLeave = false, m_captionIcon = false;
+    bool m_capsLeave = false, m_captionIcon = false, m_quiet = false;
     Card m_card;
+    const QFont m_words = QGuiApplication::font();
     QImage m_picture;
     QPointF m_pointer;
     bool m_cross = false;
+    std::function<bool()> m_ready;
     Glide m_caption, m_cardIn, m_pictureIn, m_pictureCloser, m_pointerIn;
     QPointF m_closerAt;
 };
@@ -474,20 +584,29 @@ int main(int argc, char *argv[]) {
     // window leaves the person's own Omari windows alone.
     QGuiApplication::setDesktopFileName("omari-film");
     QGuiApplication app(argc, argv);
-    if (argc != 5) {
-        fputs("Usage: omari_film <T1 with a tumor> <second scan> <monitor> <video.mp4>\n", stderr);
+    QCommandLineParser asked;
+    asked.addOptions({{"long", "The whole tour, not the short cut."},
+                      {"scenes", "Only these scenes, in this order.", "a,b,..."},
+                      {"list", "Say which scenes there are, and film nothing."}});
+    asked.addHelpOption();
+    asked.addPositionalArgument("scans", "<T1 with a tumor> <second scan> <monitor> <video.mp4>");
+    asked.process(app);
+    const QStringList given = asked.positionalArguments();
+    if (given.size() != 4 && !asked.isSet("list")) {
+        fputs("Usage: omari_film [--long] [--scenes a,b,...] <T1 with a tumor> <second scan> <monitor> <video.mp4>\n", stderr);
         return 1;
     }
-    const QString monitor = argv[3];
+    const QString monitor = given.value(2);
 
     // The monitor, in the desktop's own pixels, and how many of the frame's
     // each of those is.
     QJsonObject screen;
-    for (const QJsonValue &value : hyprland("monitors").array())
-        if (value.toObject().value("name").toString() == monitor)
-            screen = value.toObject();
-    if (screen.isEmpty()) {
-        fprintf(stderr, "No monitor %s\n", argv[3]);
+    if (!asked.isSet("list"))
+        for (const QJsonValue &value : hyprland("monitors").array())
+            if (value.toObject().value("name").toString() == monitor)
+                screen = value.toObject();
+    if (screen.isEmpty() && !asked.isSet("list")) {
+        fprintf(stderr, "No monitor %s\n", qPrintable(monitor));
         return 1;
     }
     const double scale = screen.value("scale").toDouble(1);
@@ -506,8 +625,8 @@ int main(int argc, char *argv[]) {
     app.installTranslator(&translator);
     Theme theme;
     ScriptedPicker picker;
-    picker.first = QUrl::fromLocalFile(QFileInfo(argv[1]).absoluteFilePath());
-    picker.second = QUrl::fromLocalFile(QFileInfo(argv[2]).absoluteFilePath());
+    picker.first = QUrl::fromLocalFile(QFileInfo(given.value(0)).absoluteFilePath());
+    picker.second = QUrl::fromLocalFile(QFileInfo(given.value(1)).absoluteFilePath());
     picker.picture = QUrl::fromLocalFile(home.path() + "/picture.png");
     Backend backend(&picker);
     qmlRegisterType<SliceItem>("Omari", 1, 0, "SliceView");
@@ -517,218 +636,605 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("backend", &backend);
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
 
-    // The desktop alone, saying what is about to open on it. The caption is
-    // where it will be under the window: tools/film-desktop's rule puts the
-    // window there.
-    Film film(monitor, &theme, argv[4]);
+    // The desktop alone at first. The caption is where it will be under the
+    // window: tools/film-desktop's rule puts the window there.
+    Film film(asked.isSet("list") ? QString() : monitor, &theme, given.value(3));
     film.place(QRect(QPoint(std::lround(160 * scale), std::lround(62 * scale)), QSize(960, 600) * scale), scale);
-    film.opening("Omari", "An MRI viewer for Omarchy");
-    film.hold(0.8);
-
-    engine.load(QUrl("qrc:/Main.qml"));
-    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
-    if (!window)
-        return 1;
-    // Hyprland opens it in its own time.
-    film.live(1.0);
-    // The keys go to it whichever window the person's own keyboard is in:
-    // the film never takes that from them.
-    QWindowSystemInterface::handleFocusWindowChanged(window, Qt::ActiveWindowFocusReason);
-    QCoreApplication::processEvents();
-
-    // Where Hyprland put it, in the frame's pixels.
-    QRect place;
-    for (const QJsonValue &value : hyprland("clients").array()) {
-        const QJsonObject client = value.toObject();
-        if (client.value("pid").toInteger() != QCoreApplication::applicationPid())
-            continue;
-        const QJsonArray at = client.value("at").toArray(), size = client.value("size").toArray();
-        place = QRect(std::lround((at[0].toInt() - origin.x()) * scale), std::lround((at[1].toInt() - origin.y()) * scale),
-                      std::lround(size[0].toInt() * scale), std::lround(size[1].toInt() * scale));
-    }
-    if (place.isEmpty() || !QRect({}, kFrame).contains(place)) {
-        fprintf(stderr, "The window isn't where the film expects it on the monitor: %d,%d %dx%d of the frame\n", place.x(), place.y(),
-                place.width(), place.height());
-        for (const QJsonValue &value : hyprland("clients").array())
-            if (value.toObject().value("pid").toInteger() == QCoreApplication::applicationPid())
-                fputs(QJsonDocument(value.toObject()).toJson().constData(), stderr);
-        return 1;
-    }
-    film.place(place, scale);
-    film.follow(window);
+    QQuickWindow *window = nullptr;
 
     auto wait = [&](auto condition) { return film.until(condition); };
     auto pane = [&](const char *name) { return item(window->contentItem(), name); };
+    // The large picture, whichever layout it is in.
+    auto large = [&] { return pane(backend.layout() == 1 ? "pane0.view" : "view"); };
     // Where a pixel of the slice a view shows is in the window.
     auto in = [&](QQuickItem *view, double column, double row) {
         QPointF point;
         QMetaObject::invokeMethod(view, "fromImage", Q_RETURN_ARG(QPointF, point), Q_ARG(double, column), Q_ARG(double, row));
         return view->mapToScene(point);
     };
+    auto speak = [&](const QByteArray &code) {
+        put(home.path() + "/language", code + "\n");
+        (void)QTest::qWaitFor([&] { return translator.language() == code; }, 5000);
+    };
 
     // Where the tumor is in sub-PAT03's T1, in voxels: its middle at x 61,
     // y 168, z 196. On the axial slice it fills the box from 42,145 to
     // 80,191, and white matter lies across the midline from it, at 98,156.
     constexpr int kTumor = 197;
+    // Where the scan in 3D is cut open: a little lower, through more brain.
+    constexpr int kCut = 180;
+    film.readyWhen([&] {
+        if (!window || backend.layout() != 2)
+            return true;
+        QQuickItem *solid = pane("solid.view");
+        return !solid || solid->property("settled").toBool();
+    });
+    // Sets where the scan in 3D is seen from, and how, before it shows.
+    auto solidFrom = [&](double azimuth, double elevation) {
+        if (QQuickItem *solid = pane("solid.view")) {
+            QMetaObject::invokeMethod(solid, "resetView");
+            QMetaObject::invokeMethod(solid, "lookFrom", Q_ARG(double, azimuth), Q_ARG(double, elevation));
+        }
+        window->setProperty("cut", true);
+        window->setProperty("glass", false);
+        window->setProperty("spinning", false);
+    };
 
-    // Nothing open yet, as the app starts; O opens a scan.
-    film.hold(0.6);
-    film.key({"O"}, Qt::Key_O);
-    if (!wait([&] { return backend.loaded(); }))
-        return 1;
-    auto *view = pane("view");
-    backend.setProperty("slice", 138);
-    // Off the slice, so that no voxel is read under a pointer nobody sees.
-    film.put(in(view, -12, 128));
-    film.hold(0.9);
+    // The window comes up, in the desktop's own time, and is found where
+    // Hyprland put it.
+    auto open = [&](double given) {
+        engine.load(QUrl("qrc:/Main.qml"));
+        window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        if (!window)
+            return false;
+        // Hyprland opens it in its own time.
+        film.live(given);
+        // The keys go to it whichever window the person's own keyboard is in:
+        // the film never takes that from them.
+        QWindowSystemInterface::handleFocusWindowChanged(window, Qt::ActiveWindowFocusReason);
+        QCoreApplication::processEvents();
 
-    film.caption("Walk through a scan", "NIfTI or DICOM, with the wheel, the arrows, or Space");
-    film.appear(in(view, 118, 60));
-    film.moveTo(in(view, 92, 118), 0.5);
-    film.wheel(kTumor - backend.slice(), 2.4);
-    film.moveTo(in(view, 61, 168), 0.6);
-    film.hold(0.6);
+        // Where Hyprland put it, in the frame's pixels.
+        QRect place;
+        for (const QJsonValue &value : hyprland("clients").array()) {
+            const QJsonObject client = value.toObject();
+            if (client.value("pid").toInteger() != QCoreApplication::applicationPid())
+                continue;
+            const QJsonArray at = client.value("at").toArray(), size = client.value("size").toArray();
+            place = QRect(std::lround((at[0].toInt() - origin.x()) * scale), std::lround((at[1].toInt() - origin.y()) * scale),
+                          std::lround(size[0].toInt() * scale), std::lround(size[1].toInt() * scale));
+        }
+        if (place.isEmpty() || !QRect({}, kFrame).contains(place)) {
+            fprintf(stderr, "The window isn't where the film expects it on the monitor: %d,%d %dx%d of the frame\n", place.x(), place.y(),
+                    place.width(), place.height());
+            for (const QJsonValue &value : hyprland("clients").array())
+                if (value.toObject().value("pid").toInteger() == QCoreApplication::applicationPid())
+                    fputs(QJsonDocument(value.toObject()).toJson().constData(), stderr);
+            return false;
+        }
+        film.place(place, scale);
+        film.follow(window);
+        return true;
+    };
+    // O opens a scan, and the film goes on when it is read, at this slice.
+    auto read = [&](int slice) {
+        film.key({"O"}, Qt::Key_O);
+        if (!wait([&] { return backend.loaded(); }))
+            return false;
+        backend.setProperty("slice", slice);
+        // Off the slice, so that no voxel is read under a pointer nobody sees.
+        film.put(in(pane("view"), -12, 128));
+        return true;
+    };
 
-    film.caption("Three planes, one point", "Point in any of them, and the others follow");
-    film.key({"V"}, Qt::Key_V, {}, 0.5);
-    auto *axial = pane("pane0.view");
-    auto *coronal = pane("pane1.view");
-    const int nz = backend.depth();
-    film.cross(true);
-    film.moveTo(in(axial, 104, 96), 0.5);
-    film.press();
-    film.moveTo(in(axial, 98, 170), 0.7);
-    film.moveTo(in(axial, 61, 168), 0.7);
-    film.release();
-    film.hold(0.2);
-    // In a small pane too, which stays where it is.
-    film.moveTo(in(coronal, 61, nz - 1 - kTumor), 0.6);
-    film.press();
-    film.moveTo(in(coronal, 80, nz - 1 - 130), 0.7);
-    film.moveTo(in(coronal, 61, nz - 1 - kTumor), 0.8);
-    film.release();
-    film.hold(0.3);
-    // Any of the three can be the large one.
-    film.line("1, 2 and 3 choose the large one");
-    film.vanish();
-    film.key({"2"}, Qt::Key_2, {}, 0.8);
-    film.key({"3"}, Qt::Key_3, {}, 0.8);
-    film.key({"1"}, Qt::Key_1, {}, 0.5);
+    auto unmark = [&] {
+        QTest::keyClick(window, Qt::Key_Delete, Qt::ShiftModifier);
+        window->setProperty("notice", QString());
+        QTest::keyClick(window, Qt::Key_Escape);
+    };
+    // The tour's three measurements: the tumor, white matter to set against
+    // it, and the width of the head.
+    auto mark = [&] {
+        QQuickItem *view = pane("view");
+        film.cross(false);
+        film.appear(in(view, 100, 120));
+        film.key({"G"}, Qt::Key_G);
+        film.cross(true);
+        film.moveTo(in(view, 42, 145), 0.5);
+        film.drag(in(view, 80, 191), 0.9);
+        film.hold(0.3);
+        film.moveTo(in(view, 93, 147), 0.4);
+        film.drag(in(view, 103, 165), 0.5);
+        film.hold(0.2);
+        film.key({"M"}, Qt::Key_M);
+        film.moveTo(in(view, 32, 112), 0.5);
+        film.drag(in(view, 128, 112), 0.8);
+        film.moveTo(in(view, 112, 188), 0.4);
+    };
 
-    film.caption("Measure what you see", "Regions, rulers and angles");
-    backend.setProperty("slice", kTumor);
-    film.key({"V"}, Qt::Key_V, {}, 0.3);
-    view = pane("view");
-    film.cross(false);
-    film.appear(in(view, 100, 120));
-    film.key({"G"}, Qt::Key_G);
-    film.cross(true);
-    film.moveTo(in(view, 42, 145), 0.5);
-    film.drag(in(view, 80, 191), 0.9);
-    film.hold(0.3);
-    film.moveTo(in(view, 93, 147), 0.4);
-    film.drag(in(view, 103, 165), 0.5);
-    film.hold(0.2);
-    film.key({"M"}, Qt::Key_M);
-    film.moveTo(in(view, 32, 112), 0.5);
-    film.drag(in(view, 128, 112), 0.8);
-    film.moveTo(in(view, 112, 188), 0.4);
-    film.hold(0.7);
+    // Makes the window what a scene starts from, unseen, and touches
+    // nothing that already is so.
+    auto stage = [&](const From &from, bool last) {
+        film.quiet(true);
+        bool changed = false;
+        auto change = [&](bool needed, auto how) {
+            if (!needed)
+                return;
+            how();
+            changed = true;
+        };
+        // The last scene closes the window in whatever language it speaks.
+        change(!last && translator.language() != "en", [&] { speak("en"); });
+        change(from.marks == 0 && backend.measurements()->count() > 0, unmark);
+        change(from.layout >= 0 && backend.layout() != from.layout, [&] { backend.setLayout(from.layout); });
+        change(from.layout == 1 && backend.plane() != 0, [&] { backend.setProperty("plane", 0); });
+        change(from.second == From::None && (backend.secondLoaded() || backend.secondLoading()), [&] {
+            backend.closeSecond();
+            window->setProperty("notice", QString());
+        });
+        if (from.second > From::None) {
+            change(!backend.secondLoaded(), [&] {
+                backend.openSecond(picker.second);
+                wait([&] { return !backend.secondLoading() && backend.secondLoaded(); });
+                window->setProperty("notice", QString());
+            });
+            // As the second scan comes: placed by position, not yet fitted.
+            change(backend.fitted(), [&] { backend.toggleFit(); });
+            const int mode = from.second == From::Overlaid ? 1 : 0;
+            change(backend.compareMode() != mode, [&] { backend.setProperty("compareMode", mode); });
+        }
+        change(from.slice >= 0 && backend.slice() != from.slice, [&] { backend.setProperty("slice", from.slice); });
+        change(from.marks == 1 && backend.measurements()->count() == 0, mark);
+        change(from.pointer == 0 && film.pointerShown(), [&] {
+            film.vanish();
+            // Off the slice, so that no voxel is read under it.
+            film.put(in(large(), -12, 128));
+        });
+        change(from.pointer == 1 && !film.pointerShown(), [&] {
+            film.cross(false);
+            film.appear(in(large(), 61, 168));
+        });
+        // What changed is drawn before the next frame is taken.
+        if (changed)
+            film.hold(0.4);
+        film.quiet(false);
+    };
 
-    film.caption("Save a picture to show someone", "With its measurements and the patient's sides on it");
-    film.key({"Shift", "E"}, Qt::Key_E, Qt::ShiftModifier);
-    QImage saved;
-    if (!wait([&] { return saved.load(picker.picture.toLocalFile()); }))
-        return 1;
-    // What was said of the save would sit under the picture.
-    window->setProperty("notice", QString());
-    film.picture(saved);
-    film.hold(1.0);
-    film.closer({0.45, 0.6}, 24);
-    film.hold(1.7);
-    film.dropPicture();
-    film.hold(0.4);
+    // Every scene there is. Which of them a film has, and in what order, is
+    // kShort and kLong at the top; this is how each one plays.
+    const QList<Scene> scenes = {
+        // ---- The short cut ----
 
-    // The comparison is shown without the measurements.
-    film.caption("Compare two scans", "The same head and slice in another kind of scan");
-    QTest::keyClick(window, Qt::Key_Delete, Qt::ShiftModifier);
-    window->setProperty("notice", QString());
-    QTest::keyClick(window, Qt::Key_Escape);
-    // Out of sight until there are two pictures, and then on the first.
-    film.vanish();
-    film.cross(false);
-    film.key({"Shift", "O"}, Qt::Key_O, Qt::ShiftModifier);
-    if (!wait([&] { return !backend.secondLoading() && backend.secondLoaded(); }))
-        return 1;
-    view = pane("view");
-    film.appear(in(view, 100, 104));
-    film.hold(0.5);
-    film.moveTo(in(view, 61, 168), 0.8);
-    film.hold(0.4);
-    film.wheel(-14, 0.7);
-    film.wheel(14, 0.7);
-    film.hold(0.3);
+        // The desktop for a moment, the window, and a scan in it: no longer
+        // than it takes to see where this is, since the 3D view is the hook.
+        {"open", "Omari", "An MRI viewer for Omarchy", 1.9, Scene::First, {},
+         [&] {
+             film.hold(0.3);
+             if (!open(0.8))
+                 return false;
+             film.hold(0.2);
+             return read(kTumor);
+         }},
 
-    film.caption("Or lay one over the other", "As faint or as strong as you like");
-    film.key({"D"}, Qt::Key_D, {}, 0.4);
-    view = pane("view");
-    film.moveTo(in(view, 61, 168), 0.5);
-    for (int i = 0; i < 4; ++i)
-        film.key({",  fainter"}, Qt::Key_Comma, {}, 0.05);
-    film.hold(0.2);
-    for (int i = 0; i < 4; ++i)
-        film.key({".  stronger"}, Qt::Key_Period, {}, 0.05);
-    film.hold(0.3);
-    film.vanish();
-    film.caption("Fit them when the patient moved", "By the pictures, with one key");
-    film.key({"F"}, Qt::Key_F);
-    if (!wait([&] { return backend.fitted(); }))
-        return 1;
-    // Back and forth, since what a fit of a millimeter changes is only seen
-    // when the two pictures follow each other.
-    film.hold(1.0);
-    film.key({"F"}, Qt::Key_F, {}, 0.7);
-    film.key({"F"}, Qt::Key_F);
-    if (!wait([&] { return backend.fitted(); }))
-        return 1;
-    film.hold(1.0);
+        // The scan in 3D, seen from behind where the scalp is whole, cut
+        // open through the tumor; turned by a drag, then the cut moved by
+        // walking the slices.
+        {"solid", "Your scan, in 3D.", "", 3.6, Scene::Anywhere, From().onePlane().at(kCut).alone().unmarked().unpointed(),
+         [&] {
+             solidFrom(250, 32);
+             film.key({"4"}, Qt::Key_4, {}, 0.5);
+             QQuickItem *solid = pane("solid.view");
+             const QPointF middle = solid->mapToScene(QPointF(solid->width() / 2, solid->height() / 2));
+             film.cross(false);
+             film.appear(middle + QPointF(-70, 30));
+             film.hold(0.15);
+             film.drag(middle + QPointF(60, 10), 1.3);
+             film.vanish();
+             // Down through the head: the cut follows the slice.
+             for (int i = 0; i < 14; ++i) {
+                 backend.step(-3);
+                 film.hold(1.0 / kRate);
+             }
+             for (int i = 0; i < 14; ++i) {
+                 backend.step(3);
+                 film.hold(1.0 / kRate);
+             }
+             return true;
+         }},
 
-    // The sheet is the menu: what is typed is found, and Enter does it.
-    film.caption("Every command, one key away", "? lists them all, and typing finds one");
-    film.key({"?"}, Qt::Key_Question, {}, 1.5);
-    film.type("details", 0.12);
-    film.hold(0.6);
-    film.key({"Enter"}, Qt::Key_Return, {}, 1.8);
-    film.key({"Esc"}, Qt::Key_Escape, {}, 0.5);
+        // One click inside the tumor, and its volume on all three planes.
+        {"volume", "One click. Its volume.", "", 3.6, Scene::Anywhere, From().onePlane().at(kTumor - 1).alone().unmarked(),
+         [&] {
+             QQuickItem *view = pane("view");
+             film.key({"Shift", "G"}, Qt::Key_G, Qt::ShiftModifier, 0.2);
+             film.cross(true);
+             if (!film.pointerShown())
+                 film.appear(in(view, 110, 110));
+             film.moveTo(in(view, 61, 168), 0.6);
+             film.hold(0.15);
+             film.press();
+             film.release();
+             if (!wait([&] { return backend.measurements()->count() == 1 && !backend.measurements()->property("growing").toBool(); }))
+                 return false;
+             film.hold(0.9);
+             film.vanish();
+             // The three planes say how to point in them the first time they
+             // show; here that would lie over the head in the scene after.
+             window->setProperty("pointingExplained", true);
+             film.key({"V"}, Qt::Key_V, {}, 0.3);
+             return true;
+         }},
 
-    film.caption("Speaks 50 languages", "English");
-    // The three planes, which say the most, and one scan on them.
-    QTest::keyClick(window, Qt::Key_D, Qt::ShiftModifier);
-    window->setProperty("notice", QString());
-    QTest::keyClick(window, Qt::Key_V);
-    // Off the slice, so that the words are the app's own and no voxel's.
-    film.put(in(pane("pane0.view"), -40, 128));
-    film.hold(0.6);
-    const std::pair<const char *, const char *> tongues[] = {{"ja", "日本語"}, {"de", "Deutsch"}, {"hi", "हिन्दी"}, {"ar", "العربية"}};
-    for (const auto &[code, name] : tongues) {
-        put(home.path() + "/language", QByteArray(code) + "\n");
-        QTest::qWaitFor([&, code = code] { return translator.language() == code; }, 5000);
-        film.line(name);
-        film.hold(0.9);
+        // The same volume inside the head, which is drawn as glass for it.
+        // It starts from what "volume" leaves, so it names no marks to clear.
+        {"solid-volume", "What you measured, in 3D.", "", 3.4, Scene::Anywhere, From().alone(),
+         [&] {
+             solidFrom(250, 28);
+             film.key({"4"}, Qt::Key_4, {}, 0.4);
+             film.key({"X"}, Qt::Key_X, {}, 0.3);
+             film.key({"Shift", "X"}, Qt::Key_X, Qt::ShiftModifier, 0.2);
+             QQuickItem *solid = pane("solid.view");
+             // Round the back of the head, as Space turns it but in the film's
+             // own time, and away from the face this scan had removed.
+             for (int i = 0; i < 54; ++i) {
+                 QMetaObject::invokeMethod(solid, "lookFrom", Q_ARG(double, 250 - (i + 1) * 1.5), Q_ARG(double, 28.0));
+                 film.hold(1.0 / kRate);
+             }
+             return true;
+         }},
+
+        {"planes", "Three planes, one point.", "", 4.3, Scene::Anywhere, From().onePlane().at(kTumor).alone().unmarked().unpointed(),
+         [&] {
+             film.key({"V"}, Qt::Key_V, {}, 0.4);
+             auto *axial = pane("pane0.view");
+             auto *coronal = pane("pane1.view");
+             const int nz = backend.depth();
+             film.cross(true);
+             film.appear(in(axial, 104, 96));
+             film.hold(0.2);
+             film.press();
+             film.moveTo(in(axial, 98, 170), 0.6);
+             film.moveTo(in(axial, 61, 168), 0.6);
+             film.release();
+             // In a small pane too, which stays where it is.
+             film.moveTo(in(coronal, 61, nz - 1 - kTumor), 0.5);
+             film.press();
+             film.moveTo(in(coronal, 80, nz - 1 - 130), 0.6);
+             film.moveTo(in(coronal, 61, nz - 1 - kTumor), 0.6);
+             film.release();
+             return true;
+         }},
+
+        // Across the tumor, back in the one plane where it is largest.
+        {"ruler", "Measure in millimeters.", "", 3.0, Scene::Anywhere, From().threePlanes().at(kTumor).alone(),
+         [&] {
+             film.key({"V"}, Qt::Key_V, {}, 0.3);
+             QQuickItem *view = pane("view");
+             if (!film.pointerShown()) {
+                 film.cross(false);
+                 film.appear(in(view, 100, 120));
+             }
+             film.key({"M"}, Qt::Key_M);
+             film.cross(true);
+             film.moveTo(in(view, 42, 171), 0.5);
+             film.drag(in(view, 80, 165), 0.8);
+             film.moveTo(in(view, 108, 196), 0.4);
+             return true;
+         }},
+
+        // Side by side, one over the other, and fitted, each for a moment.
+        {"compare", "Compare. Overlay. Fit.", "", 5.6, Scene::Anywhere, From().onePlane().at(kTumor).alone().unmarked().unpointed(),
+         [&] {
+             film.key({"Shift", "O"}, Qt::Key_O, Qt::ShiftModifier);
+             if (!wait([&] { return !backend.secondLoading() && backend.secondLoaded(); }))
+                 return false;
+             film.hold(0.7);
+             film.key({"D"}, Qt::Key_D, {}, 0.5);
+             for (int i = 0; i < 3; ++i)
+                 film.key({",  fainter"}, Qt::Key_Comma, {}, 0.05);
+             for (int i = 0; i < 3; ++i)
+                 film.key({".  stronger"}, Qt::Key_Period, {}, 0.05);
+             film.hold(0.2);
+             film.key({"F"}, Qt::Key_F);
+             if (!wait([&] { return backend.fitted(); }))
+                 return false;
+             // Back and forth, since what a fit of a millimeter changes is
+             // only seen when the two pictures follow each other.
+             film.hold(0.7);
+             film.key({"F"}, Qt::Key_F, {}, 0.5);
+             film.key({"F"}, Qt::Key_F);
+             return wait([&] { return backend.fitted(); });
+         }},
+
+        // What is typed is found; nothing is done with it here.
+        {"search", "Search every command.", "", 2.7, Scene::Anywhere, From().unpointed(),
+         [&] {
+             film.key({"?"}, Qt::Key_Question, {}, 0.6);
+             film.type("ruler", 0.1);
+             film.hold(0.9);
+             film.key({"Esc"}, Qt::Key_Escape, {}, 0.3);
+             return true;
+         }},
+
+        // The three planes, which say the most, in English and then not.
+        {"language", "Speaks 50 languages.", "", 2.0, Scene::Anywhere, From().threePlanes().alone().unmarked().unpointed(),
+         [&] {
+             // Off the slice, so that the words are the app's own and no voxel's.
+             film.put(in(pane("pane0.view"), -40, 128));
+             film.hold(0.6);
+             speak(kTongue);
+             return true;
+         }},
+
+        {"end", "", "", 3.0, Scene::Last, {},
+         [&] {
+             film.follow(nullptr);
+             window->close();
+             film.live(0.5);
+             film.card({"Omari", "github.com/yamz8/omari",
+                        "For looking at scans, not for diagnosis.\nScans: BTC_preop, Aerts and Marinazzo, OpenNeuro ds001226 (CC0)", true},
+                       12);
+             return true;
+         }},
+
+        // ---- The whole tour ----
+        // Each of these starts from what the one before it in kLong leaves,
+        // and plays as it always has.
+
+        // The desktop alone, saying what is about to open on it, and then
+        // nothing open yet, as the app starts.
+        {"tour-open", "Omari", "An MRI viewer for Omarchy", 0, Scene::First, {},
+         [&] {
+             film.hold(0.8);
+             if (!open(1.0))
+                 return false;
+             film.hold(0.6);
+             if (!read(138))
+                 return false;
+             film.hold(0.9);
+             return true;
+         }},
+
+        {"tour-walk", "Walk through a scan", "NIfTI or DICOM, with the wheel, the arrows, or Space", 0, Scene::Anywhere,
+         From().onePlane().at(138).alone().unmarked().unpointed(),
+         [&] {
+             QQuickItem *view = pane("view");
+             film.appear(in(view, 118, 60));
+             film.moveTo(in(view, 92, 118), 0.5);
+             film.wheel(kTumor - backend.slice(), 2.4);
+             film.moveTo(in(view, 61, 168), 0.6);
+             film.hold(0.6);
+             return true;
+         }},
+
+        {"tour-planes", "Three planes, one point", "Point in any of them, and the others follow", 0, Scene::Anywhere,
+         From().onePlane().at(kTumor).alone().pointed(),
+         [&] {
+             film.key({"V"}, Qt::Key_V, {}, 0.5);
+             auto *axial = pane("pane0.view");
+             auto *coronal = pane("pane1.view");
+             const int nz = backend.depth();
+             film.cross(true);
+             film.moveTo(in(axial, 104, 96), 0.5);
+             film.press();
+             film.moveTo(in(axial, 98, 170), 0.7);
+             film.moveTo(in(axial, 61, 168), 0.7);
+             film.release();
+             film.hold(0.2);
+             // In a small pane too, which stays where it is.
+             film.moveTo(in(coronal, 61, nz - 1 - kTumor), 0.6);
+             film.press();
+             film.moveTo(in(coronal, 80, nz - 1 - 130), 0.7);
+             film.moveTo(in(coronal, 61, nz - 1 - kTumor), 0.8);
+             film.release();
+             film.hold(0.3);
+             // Any of the three can be the large one.
+             film.line("1, 2 and 3 choose the large one");
+             film.vanish();
+             film.key({"2"}, Qt::Key_2, {}, 0.8);
+             film.key({"3"}, Qt::Key_3, {}, 0.8);
+             film.key({"1"}, Qt::Key_1, {}, 0.5);
+             return true;
+         }},
+
+        {"tour-measure", "Measure what you see", "Regions, rulers and angles", 0, Scene::Anywhere,
+         From().threePlanes().alone().unmarked().unpointed(),
+         [&] {
+             backend.setProperty("slice", kTumor);
+             film.key({"V"}, Qt::Key_V, {}, 0.3);
+             mark();
+             film.hold(0.7);
+             return true;
+         }},
+
+        {"tour-picture", "Save a picture to show someone", "With its measurements and the patient's sides on it", 0, Scene::Anywhere,
+         From().onePlane().at(kTumor).alone().marked(),
+         [&] {
+             film.key({"Shift", "E"}, Qt::Key_E, Qt::ShiftModifier);
+             QImage saved;
+             if (!wait([&] { return saved.load(picker.picture.toLocalFile()); }))
+                 return false;
+             // What was said of the save would sit under the picture.
+             window->setProperty("notice", QString());
+             film.picture(saved);
+             film.hold(1.0);
+             film.closer({0.45, 0.6}, 24);
+             film.hold(1.7);
+             film.dropPicture();
+             film.hold(0.4);
+             return true;
+         }},
+
+        // The comparison is shown without the measurements, which this
+        // takes away itself as it starts, so it names none to clear.
+        {"tour-compare", "Compare two scans", "The same head and slice in another kind of scan", 0, Scene::Anywhere,
+         From().onePlane().at(kTumor).alone(),
+         [&] {
+             unmark();
+             // Out of sight until there are two pictures, and then on the first.
+             film.vanish();
+             film.cross(false);
+             film.key({"Shift", "O"}, Qt::Key_O, Qt::ShiftModifier);
+             if (!wait([&] { return !backend.secondLoading() && backend.secondLoaded(); }))
+                 return false;
+             QQuickItem *view = pane("view");
+             film.appear(in(view, 100, 104));
+             film.hold(0.5);
+             film.moveTo(in(view, 61, 168), 0.8);
+             film.hold(0.4);
+             film.wheel(-14, 0.7);
+             film.wheel(14, 0.7);
+             film.hold(0.3);
+             return true;
+         }},
+
+        {"tour-overlay", "Or lay one over the other", "As faint or as strong as you like", 0, Scene::Anywhere,
+         From().onePlane().at(kTumor).beside().unmarked().pointed(),
+         [&] {
+             film.key({"D"}, Qt::Key_D, {}, 0.4);
+             film.moveTo(in(pane("view"), 61, 168), 0.5);
+             for (int i = 0; i < 4; ++i)
+                 film.key({",  fainter"}, Qt::Key_Comma, {}, 0.05);
+             film.hold(0.2);
+             for (int i = 0; i < 4; ++i)
+                 film.key({".  stronger"}, Qt::Key_Period, {}, 0.05);
+             film.hold(0.3);
+             film.vanish();
+             return true;
+         }},
+
+        {"tour-fit", "Fit them when the patient moved", "By the pictures, with one key", 0, Scene::Anywhere,
+         From().onePlane().at(kTumor).overlaid().unpointed(),
+         [&] {
+             film.key({"F"}, Qt::Key_F);
+             if (!wait([&] { return backend.fitted(); }))
+                 return false;
+             // Back and forth, since what a fit of a millimeter changes is
+             // only seen when the two pictures follow each other.
+             film.hold(1.0);
+             film.key({"F"}, Qt::Key_F, {}, 0.7);
+             film.key({"F"}, Qt::Key_F);
+             if (!wait([&] { return backend.fitted(); }))
+                 return false;
+             film.hold(1.0);
+             return true;
+         }},
+
+        // The sheet is the menu: what is typed is found, and Enter does it.
+        {"tour-shortcuts", "Every command, one key away", "? lists them all, and typing finds one", 0, Scene::Anywhere, From().unpointed(),
+         [&] {
+             film.key({"?"}, Qt::Key_Question, {}, 1.5);
+             film.type("details", 0.12);
+             film.hold(0.6);
+             film.key({"Enter"}, Qt::Key_Return, {}, 1.8);
+             film.key({"Esc"}, Qt::Key_Escape, {}, 0.5);
+             return true;
+         }},
+
+        {"tour-languages", "Speaks 50 languages", "English", 0, Scene::Anywhere, From().onePlane().unpointed(),
+         [&] {
+             // The three planes, which say the most, and one scan on them.
+             if (backend.secondLoaded())
+                 QTest::keyClick(window, Qt::Key_D, Qt::ShiftModifier);
+             window->setProperty("notice", QString());
+             QTest::keyClick(window, Qt::Key_V);
+             // Off the slice, so that the words are the app's own and no voxel's.
+             film.put(in(pane("pane0.view"), -40, 128));
+             film.hold(0.6);
+             const std::pair<const char *, const char *> tongues[] = {{"ja", "日本語"}, {"de", "Deutsch"}, {"hi", "हिन्दी"}, {"ar", "العربية"}};
+             for (const auto &[code, name] : tongues) {
+                 speak(code);
+                 film.line(name);
+                 film.hold(0.9);
+             }
+             speak("en");
+             return true;
+         }},
+
+        // It closes as it opened, in the desktop's own time, and the last
+        // word is over the desktop it lives on.
+        {"tour-end", "", "", 0, Scene::Last, {},
+         [&] {
+             film.follow(nullptr);
+             window->close();
+             film.live(0.6);
+             film.card({"Omari", "github.com/yamz8/omari",
+                        "For looking at scans, not for diagnosis.\nScans: BTC_preop, Aerts and Marinazzo, OpenNeuro ds001226 (CC0)", true});
+             film.hold(3.2);
+             return true;
+         }},
+    };
+
+    if (asked.isSet("list")) {
+        for (const Scene &scene : scenes)
+            printf("%-15s %s %s%s\n", qPrintable(scene.name), kShort.contains(scene.name) ? "short" : kLong.contains(scene.name) ? "long " : "     ",
+                   qPrintable(scene.caption), scene.play ? "" : "  (not filmed yet)");
+        return 0;
     }
-    put(home.path() + "/language", "en\n");
-    QTest::qWaitFor([&] { return translator.language() == "en"; }, 5000);
 
-    // It closes as it opened, in the desktop's own time, and the last word
-    // is over the desktop it lives on.
-    film.caption("", "");
-    film.follow(nullptr);
-    window->close();
-    film.live(0.6);
-    film.card({"Omari", "github.com/yamz8/omari",
-               "For looking at scans, not for diagnosis.\nScans: BTC_preop, Aerts and Marinazzo, OpenNeuro ds001226 (CC0)", true});
-    film.hold(3.2);
+    // The scenes asked for, each where it can be.
+    const QStringList names = asked.isSet("scenes") ? asked.value("scenes").split(',', Qt::SkipEmptyParts) : asked.isSet("long") ? kLong : kShort;
+    QList<const Scene *> playing;
+    for (const QString &name : names) {
+        const auto found = std::find_if(scenes.begin(), scenes.end(), [&](const Scene &scene) { return scene.name == name; });
+        if (found == scenes.end()) {
+            fprintf(stderr, "No scene %s: --list says which there are\n", qPrintable(name));
+            return 1;
+        }
+        if (!found->play)
+            fprintf(stderr, "%s isn't filmed yet, and is left out\n", qPrintable(name));
+        else
+            playing.append(&*found);
+    }
+    for (qsizetype i = 0; i < playing.size(); ++i) {
+        if ((playing[i]->where == Scene::First && i > 0) || (playing[i]->where == Scene::Last && i + 1 < playing.size())) {
+            fprintf(stderr, "%s can only be the %s scene of a film\n", qPrintable(playing[i]->name),
+                    playing[i]->where == Scene::First ? "first" : "last");
+            return 1;
+        }
+    }
+    if (playing.isEmpty()) {
+        fputs("No scene to film\n", stderr);
+        return 1;
+    }
 
-    fprintf(stderr, "%.1f s of film\n", film.seconds());
+    QStringList took;
+    for (const Scene *scene : playing) {
+        const double began = film.seconds();
+        // A film that doesn't begin with the window opening begins with it
+        // open, and the scan read.
+        if (!window && scene->where != Scene::First) {
+            film.quiet(true);
+            const bool there = open(1.0) && read(kTumor);
+            film.quiet(false);
+            if (!there)
+                return 1;
+        }
+        // The first caption is there from the first frame, which is what a
+        // feed shows of a film before it plays, with the app's icon before
+        // it; the others take the place of the one before them.
+        if (film.seconds() == 0)
+            film.opening(scene->caption, scene->line);
+        else
+            film.caption(scene->caption, scene->line);
+        if (window)
+            stage(scene->from, scene->where == Scene::Last);
+        if (!scene->play()) {
+            fprintf(stderr, "%s didn't play to its end\n", qPrintable(scene->name));
+            return 1;
+        }
+        const double played = film.seconds() - began;
+        film.hold(scene->seconds - played);
+        took.append(QString("  %1 %2 s from %3 s, %4 s of it played%5")
+                        .arg(scene->name, -15)
+                        .arg(film.seconds() - began, 5, 'f', 1)
+                        .arg(began, 5, 'f', 1)
+                        .arg(played, 0, 'f', 1)
+                        .arg(scene->seconds > 0 && played > scene->seconds + 0.05
+                                 ? QString(", %1 s longer than it was given").arg(played - scene->seconds, 0, 'f', 1)
+                                 : QString()));
+    }
+
+    fprintf(stderr, "%s\n%.1f s of film\n", qPrintable(took.join('\n')), film.seconds());
     return film.finish() ? 0 : 1;
 }

@@ -6,7 +6,7 @@
 // The study folder holds DICOM series, the largest a T1 head scan; the time
 // series is a functional run of the same head, which is also compared with
 // the T1; the tumor scan is a T1 NIfTI with a tumor where its step below
-// says, in voxels.
+// says, in voxels, and is the scan shown in 3D.
 // The demo used the datalad example DICOMs (the T1 with two pydicom test
 // files beside it, and the functional run) and sub-PAT03_T1w.nii.gz of
 // OpenNeuro ds001226. It runs offscreen and quits by itself.
@@ -16,7 +16,8 @@
 //     [a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" demo.gif
 // <output folder>/screenshot.png is docs/screenshot.png, annotated.png is the
 // slice saved with Shift+E, and measurements.tsv is what Ctrl+C copies, for
-// the table in docs/demo.md.
+// the table in docs/demo.md; measurements-volume.tsv is the same once the
+// tumor's volume is measured too.
 
 #include <QDir>
 #include <QGuiApplication>
@@ -234,6 +235,24 @@ int main(int argc, char *argv[]) {
         film();
     }
 
+    // One voxel's value across the volumes: the curve follows the pointer,
+    // here to the gray matter at the back of the head, and a click on it
+    // goes to the volume it is across from.
+    key(Qt::Key_T);
+    const QImage run = backend.image();
+    QTest::mouseMove(window, at(run.width() * 0.50, run.height() * 0.80));
+    film(2);
+    QTest::mouseMove(window, at(run.width() * 0.44, run.height() * 0.84));
+    still("11-curve");
+    if (auto *plot = window->findChild<QQuickItem *>("curvePlot")) {
+        const QPoint across = plot->mapToScene(QPointF(plot->width() * 0.7, plot->height() / 2)).toPoint();
+        QTest::mouseMove(window, across);
+        film(2);
+        QTest::mouseClick(window, Qt::LeftButton, {}, across);
+        film(6);
+    }
+    key(Qt::Key_T);
+
     // A scan with a tumor, in the three planes at once. Where it is in
     // sub-PAT03_T1w, in voxels: its middle at x 61, y 168, z 196, so on the
     // axial slice it fills the box from 42,145 to 80,191; normal white
@@ -256,7 +275,7 @@ int main(int argc, char *argv[]) {
     drag(in(coronal, 61, nz - 1 - 127), in(coronal, 61, nz - 1 - 196), 10);
     QTest::mouseMove(window, in(axial, 62, 166));
     QTest::mouseMove(window, in(axial, 61, 168));
-    still("11-planes");
+    still("12-planes");
 
     // Two regions in the one plane: the tumor, and white matter across the
     // midline from it.
@@ -273,7 +292,7 @@ int main(int argc, char *argv[]) {
     film(4);
     drag(at(93, 147), at(103, 165));
     QTest::mouseMove(window, at(112, 120));
-    still("12-regions");
+    still("13-regions");
     key(Qt::Key_Escape);
     // The slice saved to show someone, with the two regions on it.
     picker.saveTo = out + "/annotated.png";
@@ -304,27 +323,84 @@ int main(int argc, char *argv[]) {
     QTest::mouseMove(window, in(axial, 61, 168));
     // Without the crosshair, which would hide the ruler.
     key(Qt::Key_X);
-    still("13-together");
+    still("14-together");
     key(Qt::Key_X);
     // What Ctrl+C copies, for the walkthrough.
     QFile table(out + "/measurements.tsv");
     if (table.open(QIODevice::WriteOnly))
         table.write(backend.measurements()->table().toUtf8());
 
+    // The volume of the tumor: one click inside it with the volume tool, on
+    // the axial slice under the regions' and a little off the point, so that
+    // the other two planes are clear of the ruler and the angle.
+    backend.setSlice(196);
+    film(4);
+    key(Qt::Key_G, Qt::ShiftModifier);
+    QTest::mouseMove(window, in(axial, 66, 163));
+    film(4);
+    QTest::mouseMove(window, in(axial, 63, 166));
+    QTest::mouseClick(window, Qt::LeftButton, {}, in(axial, 63, 166));
+    if (!wait([&] { return !backend.measurements()->growing() && backend.measurements()->count() == 5; }))
+        return 1;
+    key(Qt::Key_Escape);
+    backend.measurements()->select(4);
+    still("15-volume");
+    // What Ctrl+C copies now, with the volume's row and its column.
+    QFile grown(out + "/measurements-volume.tsv");
+    if (grown.open(QIODevice::WriteOnly))
+        grown.write(backend.measurements()->table().toUtf8());
+
+    // The scan in 3D, cut open at the point the planes share. This scan has
+    // its face taken off, so it is turned to show from behind, on the
+    // tumor's side, and the cut is brought down into the tumor.
+    key(Qt::Key_4);
+    auto *solid = item(window->contentItem(), "solid.view");
+    if (!solid)
+        return 1;
+    auto settle = [&] { return wait([&] { return solid->property("settled").toBool(); }); };
+    auto look = [&](double azimuth, double elevation) {
+        QMetaObject::invokeMethod(solid, "lookFrom", Q_ARG(double, azimuth), Q_ARG(double, elevation));
+    };
+    settle();
+    film(6);
+    for (int i = 1; i <= 16; ++i) {
+        look(35 + (235 - 35) * i / 16.0, 15 + (32 - 15) * i / 16.0);
+        film();
+    }
+    for (int i = 0; i < 4; ++i) {
+        backend.step(-4);
+        film();
+    }
+    backend.setSlice(179);
+    QTest::mouseMove(window, QPoint(300, 600));
+    settle();
+    still("16-solid");
     // The README's picture, larger.
     window->resize(1280, 860);
     QTest::qWait(600);
-    QTest::mouseMove(window, in(axial, 62, 166));
-    QTest::mouseMove(window, in(axial, 61, 168));
+    settle();
     QTest::qWait(300);
     window->grabWindow().save(out + "/screenshot.png");
     window->resize(960, 720);
     QTest::qWait(600);
+    settle();
+    // Whole and see-through, with the measured volume inside it.
+    key(Qt::Key_X);
+    film(3);
+    key(Qt::Key_X, Qt::ShiftModifier);
+    settle();
+    still("17-see-through");
+    key(Qt::Key_X, Qt::ShiftModifier);
+    key(Qt::Key_X);
+    // Back to the three planes, through the tumor as before.
+    key(Qt::Key_4);
+    backend.setSlice(196);
+    QTest::qWait(400);
 
     // What the file says about the scan.
     key(Qt::Key_I);
     QTest::qWait(500);
-    still("14-details");
+    still("18-details");
     QMetaObject::invokeMethod(window->findChild<QObject *>("details"), "close");
     QTest::qWait(300);
 
@@ -344,7 +420,7 @@ int main(int argc, char *argv[]) {
     const QImage pair = backend.image();
     QTest::mouseMove(window, at(pair.width() * 0.46, pair.height() * 0.40));
     QTest::mouseMove(window, at(pair.width() * 0.47, pair.height() * 0.42));
-    still("15-side-by-side");
+    still("19-side-by-side");
 
     // Overlaid, in the three planes.
     key(Qt::Key_V);
@@ -361,10 +437,10 @@ int main(int argc, char *argv[]) {
     }
     QTest::mouseMove(window, in(axial, pair.width() * 0.46, pair.height() * 0.40));
     QTest::mouseMove(window, in(axial, pair.width() * 0.47, pair.height() * 0.42));
-    still("16-overlay");
+    still("20-overlay");
 
     key(Qt::Key_Question);
     QTest::qWait(500);
-    still("17-shortcuts");
+    still("21-shortcuts");
     return 0;
 }

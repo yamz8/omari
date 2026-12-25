@@ -1,13 +1,26 @@
 #!/bin/bash
-# Films Omari on the Omarchy desktop: tools/film-desktop <T1 with a tumor>
-# <second scan> <video.mp4>. The desktop gets a monitor nobody sees, with its
+# Films Omari on the Omarchy desktop: tools/film-desktop [--long]
+# [--scenes a,b,...] <T1 with a tumor> <second scan> <video.mp4>. The short
+# cut unless --long asks for the whole tour, or --scenes for some scenes
+# only: tools/film.cpp says which there are, and so does --list, which
+# films nothing. The desktop gets a monitor nobody sees, with its
 # own bar and wallpaper, where the film's window opens without taking the
 # keyboard; the film is of that whole monitor. Both the monitor and the rule
 # that places the window are taken away again, whatever happens.
 set -euo pipefail
 
-[[ $# -eq 3 ]] || { echo "Usage: tools/film-desktop <T1 with a tumor> <second scan> <video.mp4>" >&2; exit 1; }
 here=$(cd "$(dirname "$0")/.." && pwd)
+# What comes before the scans is for the film itself.
+options=()
+while [[ ${1:-} == --* ]]; do
+  case $1 in
+    --list) exec "$here/build/omari_film" --list ;;
+    --scenes) [[ $# -ge 2 ]] || break; options+=("$1" "$2"); shift ;;
+    *) options+=("$1") ;;
+  esac
+  shift
+done
+[[ $# -eq 3 ]] || { echo "Usage: tools/film-desktop [--long] [--scenes a,b,...] <T1 with a tumor> <second scan> <video.mp4>" >&2; exit 1; }
 monitor=OMARI-FILM
 
 # A shell that isn't the desktop's own has to be told which Hyprland is
@@ -62,7 +75,7 @@ sleep 2
 
 # A window that opens may still draw the pointer to its monitor: it is
 # given back the moment the window is there, and looked after until the end.
-"$here/build/omari_film" "$1" "$2" "$monitor" "$3" &
+"$here/build/omari_film" "${options[@]}" "$1" "$2" "$monitor" "$3" &
 film=$!
 while kill -0 "$film" 2>/dev/null; do
   if [[ $(hyprctl monitors -j | python3 -c 'import json, sys; print(next(m["name"] for m in json.load(sys.stdin) if m["focused"]))') == "$monitor" ]]; then
