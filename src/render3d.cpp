@@ -204,6 +204,12 @@ inline bool clip(const float o[3], const float d[3], const float lo[3], const fl
 
 // The surface is where the smoothed values cross this, of 0 to 255.
 const float edge = 128;
+// The marked surface is where its field crosses this: below half, so that
+// what is thin keeps its size. A marked voxel that smoothing has worn below
+// it is put back at markKept, which between it and an empty voxel beside it
+// crosses the surface half a voxel from its middle: where the voxel ends.
+const quint8 markEdge = 96;
+const quint8 markKept = 192;
 
 }
 
@@ -212,11 +218,31 @@ const float edge = 128;
 // holds them and a little around.
 class Marked {
 public:
-    std::shared_ptr<const QVector<quint8>> mask;
-    // The box's first voxel and its size in voxels.
-    int first[3] = {0, 0, 0};
-    int n[3] = {0, 0, 0};
-    QVector<quint8> field;
+    struct Part {
+        // The voxels as they were given.
+        MarkBox box;
+        // The field's box, which is the voxels' and room around: its first
+        // voxel, which may lie off the scan, and its size in voxels.
+        int first[3] = {0, 0, 0};
+        int n[3] = {0, 0, 0};
+        QVector<quint8> field;
+
+        bool holds(int x, int y, int z) const {
+            x -= box.from[0];
+            y -= box.from[1];
+            z -= box.from[2];
+            return x >= 0 && y >= 0 && z >= 0 && x < box.size[0] && y < box.size[1] && z < box.size[2]
+                   && box.mask[(qsizetype(z) * box.size[1] + y) * box.size[0] + x];
+        }
+    };
+    std::vector<Part> parts;
+
+    bool holds(int x, int y, int z) const {
+        for (const Part &part : parts)
+            if (part.holds(x, y, z))
+                return true;
+        return false;
+    }
 };
 
 struct Solid::Data {
@@ -252,7 +278,7 @@ struct Solid::Data {
     float center[3] = {0, 0, 0};
     float radius = 0;
 
-    void build();
+    void build(qint64 mostCells, const std::atomic_bool *cancel);
     // Where the eye is for a view, and how far apart at a distance of 1 the
     // rays of two pixels are. It looks at the middle of what is drawn, from
     // where the ball around all of it fits the pane with a little room to
@@ -279,7 +305,8 @@ Solid::~Solid() = default;
 QString Solid::problem() const { return d->problem; }
 const Volume &Solid::volume() const { return *d->volume; }
 
-std::shared_ptr<const Solid> Solid::prepare(std::shared_ptr<const Volume> volume, int time) {
+std::shared_ptr<const Solid> Solid::prepare(std::shared_ptr<const Volume> volume, int time, qint64 mostCells,
+                                            const std::atomic_bool *cancel) {
     std::shared_ptr<Solid> solid(new Solid);
     Data &d = *solid->d;
     d.volume = volume;
@@ -292,18 +319,28 @@ std::shared_ptr<const Solid> Solid::prepare(std::shared_ptr<const Volume> volume
     if (std::min({d.n[0], d.n[1], d.n[2]}) < 8 || volume->voxels.size() < qsizetype(d.n[0]) * d.n[1] * d.n[2] * (d.time + 1))
         d.problem = "thin";
     else
-        d.build();
+        d.build(mostCells, cancel);
     return solid;
 }
 
-void Solid::Data::build() {
+void Solid::Data::build(qint64 mostCells, const std::atomic_bool *cancel) {
+    // Told to stop, it gives up between one step and the next, with
+    // nothing to draw.
+    const auto stopped = [&] {
+        if (!cancel || !cancel->load())
+            return false;
+        problem = "stopped";
+        return true;
+    };
     const Volume &v = *volume;
     // A very large scan is drawn from a coarser grid, halved along its
     // finest axis until it is of a size a ray gets through in time. The cut
-    // faces still show every voxel.
+    // faces still show every voxel. Where an axis doesn't divide evenly,
+    // its last cell holds the voxels that are left over, so that none of
+    // the scan's far end is missing from the picture.
     for (int a = 0; a < 3; ++a)
         gn[a] = n[a];
-    while (qint64(gn[0]) * gn[1] * gn[2] > 24000000) {
+    while (qint64(gn[0]) * gn[1] * gn[2] > std::max<qint64>(mostCells, 1)) {
         int finest = -1;
         for (int a = 0; a < 3; ++a)
             if (gn[a] >= 64 && (finest < 0 || s[a] * factor[a] < s[finest] * factor[finest]))
@@ -311,7 +348,7 @@ void Solid::Data::build() {
         if (finest < 0)
             break;
         factor[finest] *= 2;
-        gn[finest] = n[finest] / factor[finest];
+        gn[finest] = (n[finest] + factor[finest] - 1) / factor[finest];
     }
     for (int a = 0; a < 3; ++a) {
         scale[a] = 1 / (s[a] * factor[a]);
@@ -334,10 +371,10 @@ void Solid::Data::build() {
             for (int x = 0; x < gn[0]; ++x) {
                 float sum = 0;
                 int count = 0;
-                for (int k = 0; k < factor[2]; ++k)
-                    for (int j = 0; j < factor[1]; ++j) {
+                for (int k = 0; k < factor[2] && z * factor[2] + k < n[2]; ++k)
+                    for (int j = 0; j < factor[1] && y * factor[1] + j < n[1]; ++j) {
                         const float *row = voxels + (qsizetype(z * factor[2] + k) * n[1] + y * factor[1] + j) * n[0] + x * factor[0];
-                        for (int i = 0; i < factor[0]; ++i)
+                        for (int i = 0; i < factor[0] && x * factor[0] + i < n[0]; ++i)
                             if (std::isfinite(row[i])) {
                                 sum += row[i];
                                 ++count;
@@ -351,6 +388,8 @@ void Solid::Data::build() {
             }
     });
 
+    if (stopped())
+        return;
     // Where the patient ends and the air begins: the values fall into two
     // heaps, and the edge is set between the two, nearer the air so that
     // dim skin is still inside. Otsu's split of a histogram finds the heaps.
@@ -399,6 +438,8 @@ void Solid::Data::build() {
     });
     values = QVector<float>();
 
+    if (stopped())
+        return;
     // At half the grid, with room around it that counts as air: which cells
     // have any of the patient in them.
     for (int a = 0; a < 3; ++a)
@@ -429,6 +470,8 @@ void Solid::Data::build() {
             }
     });
 
+    if (stopped())
+        return;
     // Noise in the air makes specks that float around the patient. Whatever
     // hangs together is kept if it is of a size to be a thing: the patient,
     // a hand beside it, a marker on the skin. The specks are put out.
@@ -485,6 +528,8 @@ void Solid::Data::build() {
                 }
     }
 
+    if (stopped())
+        return;
     // The air outside is what is reached from the room around the grid
     // without squeezing through a narrow opening; dark cells it doesn't
     // reach are enclosed by the patient.
@@ -588,6 +633,8 @@ void Solid::Data::build() {
         lo[a] = (from - shift[a]) / scale[a];
         hi[a] = (to - shift[a]) / scale[a];
     }
+    if (stopped())
+        return;
     // The ball: the middles of the quarter-cells with any of the patient in
     // them, and a middle for the ball that is moved toward whichever is
     // farthest from it, by less each time, which settles close to the
@@ -691,6 +738,90 @@ Vec Solid::Data::normal(Vec g) const {
     return unit(slope * -1);
 }
 
+namespace {
+
+// Smooths a grid of bytes along one axis with the weights 1 2 1, in place,
+// a line at a time: a marked box is small beside the scan, or where it
+// isn't, a float for each of its voxels would be most of what the scan
+// itself takes.
+void smoothBytes(QVector<quint8> &cells, const int n[3], int axis) {
+    const int length = n[axis];
+    if (length < 3)
+        return;
+    const qsizetype step = axis == 0 ? 1 : axis == 1 ? n[0] : qsizetype(n[0]) * n[1];
+    const int across = axis == 0 ? n[1] : n[0], stacked = axis == 2 ? n[1] : n[2];
+    const qsizetype acrossStep = axis == 0 ? n[0] : 1, stackedStep = axis == 2 ? n[0] : qsizetype(n[0]) * n[1];
+    each(stacked, [&](int j) {
+        QVector<quint8> line(length);
+        for (int i = 0; i < across; ++i) {
+            quint8 *start = cells.data() + j * stackedStep + i * acrossStep;
+            bool any = false;
+            for (int k = 0; k < length; ++k) {
+                line[k] = start[k * step];
+                any = any || line[k];
+            }
+            if (!any)
+                continue;
+            for (int k = 0; k < length; ++k)
+                start[k * step] = quint8((line[std::max(k - 1, 0)] + 2 * line[k] + line[std::min(k + 1, length - 1)] + 2) / 4);
+        }
+    });
+}
+
+}
+
+std::shared_ptr<const Marked> Solid::mark(const QList<MarkBox> &boxes) const {
+    const int *n = d->n;
+    if (!d->problem.isEmpty())
+        return nullptr;
+    auto marked = std::make_shared<Marked>();
+    for (const MarkBox &given : boxes) {
+        bool fits = given.mask.size() == qsizetype(given.size[0]) * given.size[1] * given.size[2];
+        for (int a = 0; a < 3; ++a)
+            fits = fits && given.size[a] > 0 && given.from[a] >= 0 && given.from[a] + given.size[a] <= n[a];
+        if (!fits || std::all_of(given.mask.cbegin(), given.mask.cend(), [](quint8 inside) { return !inside; }))
+            continue;
+        Marked::Part part;
+        part.box = given;
+        // Room around for the field to fall to nothing in.
+        const int room = 5;
+        for (int a = 0; a < 3; ++a) {
+            part.first[a] = given.from[a] - room;
+            part.n[a] = given.size[a] + 2 * room;
+        }
+        const int *m = part.n;
+        part.field.fill(0, qsizetype(m[0]) * m[1] * m[2]);
+        const quint8 *in = given.mask.constData();
+        for (int z = 0; z < given.size[2]; ++z)
+            for (int y = 0; y < given.size[1]; ++y) {
+                quint8 *to = part.field.data() + (qsizetype(z + room) * m[1] + y + room) * m[0] + room;
+                for (int x = 0; x < given.size[0]; ++x, ++in)
+                    to[x] = *in ? 255 : 0;
+            }
+        // Four times: a region grown voxel by voxel has a rough edge, which
+        // less leaves lumpy.
+        for (int pass = 0; pass < 4; ++pass)
+            for (int axis = 0; axis < 3; ++axis)
+                smoothBytes(part.field, m, axis);
+        // Smoothing wears away what is thin: a voxel by itself, a sheet one
+        // slice thick, the tip of a spur. A marked voxel that it has taken
+        // below the surface is put back above it, as large as a voxel is,
+        // so that what was measured shows however small it is.
+        in = given.mask.constData();
+        for (int z = 0; z < given.size[2]; ++z)
+            for (int y = 0; y < given.size[1]; ++y) {
+                quint8 *to = part.field.data() + (qsizetype(z + room) * m[1] + y + room) * m[0] + room;
+                for (int x = 0; x < given.size[0]; ++x, ++in)
+                    if (*in && to[x] < markEdge)
+                        to[x] = markKept;
+            }
+        marked->parts.push_back(std::move(part));
+    }
+    if (marked->parts.empty())
+        return nullptr;
+    return marked;
+}
+
 std::shared_ptr<const Marked> Solid::mark(const std::shared_ptr<const QVector<quint8>> &mask) const {
     const int *n = d->n;
     if (!mask || !d->problem.isEmpty() || mask->size() != qsizetype(n[0]) * n[1] * n[2])
@@ -709,32 +840,17 @@ std::shared_ptr<const Marked> Solid::mark(const std::shared_ptr<const QVector<qu
         }
     if (last[0] < 0)
         return nullptr;
-    auto marked = std::make_shared<Marked>();
-    marked->mask = mask;
-    // Room around for the field to fall to nothing in.
-    const int room = 5;
+    MarkBox box;
     for (int a = 0; a < 3; ++a) {
-        marked->first[a] = first[a] - room;
-        marked->n[a] = last[a] - first[a] + 1 + 2 * room;
+        box.from[a] = first[a];
+        box.size[a] = last[a] - first[a] + 1;
     }
-    const int *m = marked->n;
-    QVector<float> values(qsizetype(m[0]) * m[1] * m[2], 0);
+    box.mask.resize(qsizetype(box.size[0]) * box.size[1] * box.size[2]);
+    quint8 *to = box.mask.data();
     for (int z = first[2]; z <= last[2]; ++z)
-        for (int y = first[1]; y <= last[1]; ++y) {
-            const quint8 *row = in + (qsizetype(z) * n[1] + y) * n[0];
-            float *to = values.data() + (qsizetype(z - marked->first[2]) * m[1] + y - marked->first[1]) * m[0] - marked->first[0];
-            for (int x = first[0]; x <= last[0]; ++x)
-                to[x] = row[x] ? 255 : 0;
-        }
-    // Twice: a region grown voxel by voxel has a rough edge, which once
-    // leaves lumpy.
-    for (int pass = 0; pass < 2; ++pass)
-        for (int axis = 0; axis < 3; ++axis)
-            smooth(values, m, axis);
-    marked->field.resize(values.size());
-    for (qsizetype i = 0; i < values.size(); ++i)
-        marked->field[i] = quint8(values[i]);
-    return marked;
+        for (int y = first[1]; y <= last[1]; ++y, to += box.size[0])
+            std::copy_n(in + (qsizetype(z) * n[1] + y) * n[0] + first[0], box.size[0], to);
+    return mark(QList<MarkBox>{box});
 }
 
 namespace {
@@ -747,10 +863,6 @@ struct Seen {
     Kind kind = Nothing;
     float depth = 0;
 };
-
-// The marked surface is where its field crosses this: below half, so that
-// what is one voxel thin still shows.
-const float markEdge = 96;
 
 }
 
@@ -785,7 +897,6 @@ QImage Solid::render(const View3D &view, const Marked *marked, const std::atomic
     const Vec fill = unit(eyes.right * 0.8f + eyes.up * -0.1f + eyes.toEye * 0.5f);
 
     const float low = float(view.level - view.width / 2), perGray = float(1 / view.width);
-    const quint8 *mask = marked ? marked->mask->constData() : nullptr;
 
     // The gray a slice shows at a place between voxels: each voxel's own
     // gray, as renderSlice has it, mixed as a slice's pixels are when it is
@@ -814,7 +925,7 @@ QImage Solid::render(const View3D &view, const Marked *marked, const std::atomic
     };
     // How much of a place between voxels is marked, from 0 to 1.
     const auto markedAt = [&](float x, float y, float z) {
-        if (!mask)
+        if (!marked)
             return 0.0f;
         const int *n = data.n;
         x = std::clamp(x, 0.0f, float(n[0] - 1));
@@ -826,7 +937,7 @@ QImage Solid::render(const View3D &view, const Marked *marked, const std::atomic
         for (int k = 0; k < 2; ++k)
             for (int j = 0; j < 2; ++j)
                 for (int i = 0; i < 2; ++i)
-                    if (mask[(qsizetype(iz + k) * n[1] + iy + j) * n[0] + ix + i])
+                    if (marked->holds(ix + i, iy + j, iz + k))
                         sum += (i ? fx : 1 - fx) * (j ? fy : 1 - fy) * (k ? fz : 1 - fz);
         return sum;
     };
@@ -856,40 +967,63 @@ QImage Solid::render(const View3D &view, const Marked *marked, const std::atomic
         return 1 - std::clamp((full - 0.16f) * 1.5f, 0.0f, 0.62f);
     };
 
-    // The first place along a ray where the marked field is crossed.
+    // The first place along a ray where the field of a marked part is
+    // crossed: the nearest of them all.
     const auto marchMark = [&](Vec origin, Vec ray, float from, float to, float *hit) {
         if (!marked)
             return false;
-        const float o[3] = {origin.x / data.s[0] - marked->first[0], origin.y / data.s[1] - marked->first[1], origin.z / data.s[2] - marked->first[2]};
         const float dir[3] = {ray.x / data.s[0], ray.y / data.s[1], ray.z / data.s[2]};
-        const float none[3] = {0, 0, 0}, most[3] = {float(marked->n[0] - 1), float(marked->n[1] - 1), float(marked->n[2] - 1)};
-        if (!clip(o, dir, none, most, &from, &to))
-            return false;
         const float step = 0.5f / std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-        const quint8 *field = marked->field.constData();
-        float outside = from;
-        for (float t = from; t <= to; t += step) {
-            if (between(field, marked->n, o[0] + t * dir[0], o[1] + t * dir[1], o[2] + t * dir[2]) < markEdge) {
-                outside = t;
+        bool met = false;
+        for (const Marked::Part &part : marked->parts) {
+            const float o[3] = {origin.x / data.s[0] - part.first[0], origin.y / data.s[1] - part.first[1], origin.z / data.s[2] - part.first[2]};
+            const float none[3] = {0, 0, 0}, most[3] = {float(part.n[0] - 1), float(part.n[1] - 1), float(part.n[2] - 1)};
+            // No further than the nearest found so far.
+            float start = from, end = met ? std::min(to, *hit) : to;
+            if (!clip(o, dir, none, most, &start, &end))
                 continue;
+            const quint8 *field = part.field.constData();
+            float outside = start;
+            for (float t = start; t <= end; t += step) {
+                if (between(field, part.n, o[0] + t * dir[0], o[1] + t * dir[1], o[2] + t * dir[2]) < markEdge) {
+                    outside = t;
+                    continue;
+                }
+                float in = t;
+                for (int i = 0; i < 4 && in > outside; ++i) {
+                    const float middle = (outside + in) / 2;
+                    if (between(field, part.n, o[0] + middle * dir[0], o[1] + middle * dir[1], o[2] + middle * dir[2]) >= markEdge)
+                        in = middle;
+                    else
+                        outside = middle;
+                }
+                if (!met || in < *hit)
+                    *hit = in;
+                met = true;
+                break;
             }
-            float in = t;
-            for (int i = 0; i < 4 && in > outside; ++i) {
-                const float middle = (outside + in) / 2;
-                if (between(field, marked->n, o[0] + middle * dir[0], o[1] + middle * dir[1], o[2] + middle * dir[2]) >= markEdge)
-                    in = middle;
-                else
-                    outside = middle;
-            }
-            *hit = in;
-            return true;
         }
-        return false;
+        return met;
     };
+    // Which way the marked surface faces at a place on it: that of the part
+    // whose field is strongest there.
     const auto markNormal = [&](Vec place) {
-        const float x = place.x / data.s[0] - marked->first[0], y = place.y / data.s[1] - marked->first[1], z = place.z / data.s[2] - marked->first[2];
-        const quint8 *field = marked->field.constData();
-        const int *n = marked->n;
+        const float at[3] = {place.x / data.s[0], place.y / data.s[1], place.z / data.s[2]};
+        const Marked::Part *nearest = &marked->parts.front();
+        float most = -1;
+        for (const Marked::Part &part : marked->parts) {
+            const float x = at[0] - part.first[0], y = at[1] - part.first[1], z = at[2] - part.first[2];
+            if (x < 0 || y < 0 || z < 0 || x > part.n[0] - 1 || y > part.n[1] - 1 || z > part.n[2] - 1)
+                continue;
+            const float here = between(part.field.constData(), part.n, x, y, z);
+            if (here > most) {
+                most = here;
+                nearest = &part;
+            }
+        }
+        const float x = at[0] - nearest->first[0], y = at[1] - nearest->first[1], z = at[2] - nearest->first[2];
+        const quint8 *field = nearest->field.constData();
+        const int *n = nearest->n;
         return unit(Vec{(between(field, n, x - 1, y, z) - between(field, n, x + 1, y, z)) / data.s[0],
                         (between(field, n, x, y - 1, z) - between(field, n, x, y + 1, z)) / data.s[1],
                         (between(field, n, x, y, z - 1) - between(field, n, x, y, z + 1)) / data.s[2]});

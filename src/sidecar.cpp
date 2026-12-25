@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 
 #include <cmath>
 
@@ -95,8 +96,18 @@ bool entry(const QJsonValue &value, const Grid &grid, Entry *out) {
         if (e.seed[2 - plane] != e.slice || !tolerance.isDouble() || !std::isfinite(tolerance.toDouble())
             || tolerance.toDouble() < 0 || tolerance.toDouble() > maxTolerance)
             return false;
+        // What the region was when it was saved, which it is held against
+        // when it is grown again: without it nothing says that it is still
+        // the same, so a volume without it isn't read.
+        qint64 voxels = 0;
+        const QString shape = object.value("shape").toString();
+        static const QRegularExpression hex("^[0-9a-f]{16}$");
+        if (!integer(object.value("voxels"), &voxels) || voxels < 1 || !hex.match(shape).hasMatch())
+            return false;
         e.time = int(volume - 1);
         e.tolerance = tolerance.toDouble();
+        e.voxels = voxels;
+        e.shape = shape;
         *out = e;
         return true;
     }
@@ -131,6 +142,10 @@ Grid gridOf(const Volume &v) {
     return {v.nx, v.ny, v.nz, v.sx, v.sy, v.sz, v.nt};
 }
 
+bool fits(const Entry &entry, qint64 voxels, const QString &shape) {
+    return entry.kind == 3 && voxels > 0 && voxels == entry.voxels && shape == entry.shape;
+}
+
 QString kindName(int kind) {
     return kinds.value(kind);
 }
@@ -162,7 +177,9 @@ QByteArray format(const QList<Entry> &entries, const Grid &grid) {
                                 {"slice", e.slice + 1},
                                 {"seed", QJsonArray{e.seed[0] + 1, e.seed[1] + 1, e.seed[2] + 1}},
                                 {"volume", e.time + 1},
-                                {"tolerance", e.tolerance}};
+                                {"tolerance", e.tolerance},
+                                {"voxels", e.voxels},
+                                {"shape", e.shape}};
             continue;
         }
         QJsonArray points;

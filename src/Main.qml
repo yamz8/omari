@@ -257,11 +257,14 @@ ApplicationWindow {
         return mm2 >= 100 ? qsTr("%1 cm²").arg(win.number(mm2 / 100, 1)) : qsTr("%1 mm²").arg(win.number(mm2, mm2 < 10 ? 1 : 0))
     }
     // A volume, in cubic centimeters once it is one; in voxels where the
-    // file doesn't give the voxel's size along every axis.
+    // file doesn't give the voxel's size along every axis. In millimeters
+    // it is marked as about so much, which it is: a voxel on the edge of a
+    // thing holds part of it and counts whole or not at all (see grow.h).
+    // The number of voxels is exact, and isn't marked.
     function volumeSize(mm3, millimeters) {
         if (!millimeters)
             return qsTr("%Ln voxels", "", mm3)
-        return mm3 >= 1000 ? qsTr("%1 cm³").arg(win.number(mm3 / 1000, 1)) : qsTr("%1 mm³").arg(win.number(mm3, mm3 < 10 ? 1 : 0))
+        return "≈ " + (mm3 >= 1000 ? qsTr("%1 cm³").arg(win.number(mm3 / 1000, 1)) : qsTr("%1 mm³").arg(win.number(mm3, mm3 < 10 ? 1 : 0)))
     }
     // What a measurement's label on the slice says: its lines, and a brief
     // one for when there isn't room for them. A region's numbers are those of
@@ -565,9 +568,19 @@ ApplicationWindow {
             else if (count > 0)
                 win.tell(qsTr("Showing %Ln saved measurements", "", count))
         }
+        // A saved volume that came out as another region when it was grown
+        // again doesn't fit the scan, and is said as the others that don't.
+        function onUnfitted(skipped) {
+            win.tell(win.fileProblemText("partial", skipped, translator.language))
+        }
+        // A drag that has taken in as much as one volume holds says so,
+        // since dragging further does no more.
+        function onGrowCapped() {
+            win.tell(qsTr("That is as much as one volume takes in"))
+        }
         // A click that found nothing to measure says so, and what to do.
         function onGrowFailed(reason) {
-            win.tell(reason === "second" ? qsTr("A volume is measured in the first scan: click there, and the second scan's numbers come with it") : qsTr("Nothing stands out to measure there: drag away from the click to take in more by hand"))
+            win.tell(reason === "second" ? qsTr("A volume is measured in the first scan: click there, and the second scan's numbers come with it") : reason === "flat" ? qsTr("Nothing to measure there: it is one value on and on through the scan") : qsTr("Nothing stands out to measure there: drag away from the click to take in more by hand"))
         }
     }
 

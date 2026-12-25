@@ -39,7 +39,14 @@ struct Flood {
     QVector<float> cost;
     // The largest tolerance the flood knows the whole region of: it stopped
     // there, at the most voxels it would take or the cost it was told to.
+    // Below 0 where it was stopped among voxels that cost nothing, as in a
+    // scan whose background is one value throughout: it then knows the
+    // whole region of no tolerance at all, and the voxels it took are only
+    // the ones it happened to come to first.
     double limit = 0;
+    // Whether it stopped at the most voxels it would take, with more left
+    // that it would have taken.
+    bool capped = false;
     // The tolerance at which the region is itself rather than a part of it
     // or it and what lies around; below 0 when none is. `failure` then says
     // why, as a code:
@@ -63,10 +70,15 @@ std::shared_ptr<const Flood> flood(const Volume &volume, int x, int y, int z, in
                                    qsizetype mostVoxels = 0, const std::atomic_bool *cancel = nullptr);
 
 // The region of a flood at one tolerance: the voxels that cost no more, the
-// voxels just beside them that hold what they hold (the flood stops a voxel
-// short of an edge, see grow.cpp), and what all those wholly enclose, since
-// a vessel or a speck inside a thing is part of its volume. Kept as a box of
-// the grid and a byte per voxel of the box.
+// voxels within two of them that are more like them than like what lies
+// beyond (the flood stops short of an edge, see grow.cpp), and what all
+// those wholly enclose, since a vessel or a speck inside a thing is part of
+// its volume. Kept as a box of the grid and a byte per voxel of the box.
+//
+// Its volume is an estimate. A voxel on the edge of a thing holds part of it
+// and counts whole or not at all, by which it holds more of; over an edge
+// these even out, to within a tenth or so for something a few voxels across
+// and closer for something larger, in a clean scan and a noisy one alike.
 struct Grown {
     int nx = 0, ny = 0, nz = 0;
     int seed[3] = {0, 0, 0};
@@ -82,6 +94,17 @@ struct Grown {
     // voxel's size along every axis.
     double volume = 0;
     bool millimeters = true;
+    // Sixteen hex digits made of the region's voxels: the same for the same
+    // voxels, and as good as never for others. Kept with a saved volume, so
+    // that one grown again from a scan that has changed, or by an Omari that
+    // grows otherwise, is known for another region than the one saved.
+    // Empty for no voxels.
+    QString shape;
+    // Whether more was asked for than a flood takes. The region is then the
+    // one of `tolerance`, which is less than was asked; or, where the flood
+    // knows the whole region of no tolerance (see Flood::limit), no voxels
+    // at all, rather than a part of something passed off as it.
+    bool capped = false;
 
     bool holds(int x, int y, int z) const {
         x -= from[0];
@@ -91,7 +114,8 @@ struct Grown {
                && mask[(qsizetype(z) * size[1] + y) * size[0] + x];
     }
 };
-// A tolerance beyond the flood's limit gives the region at the limit.
+// A tolerance beyond the flood's limit gives the region at the limit, and
+// says so in `capped` where the flood stopped for being full.
 std::shared_ptr<const Grown> grownAt(const Volume &volume, const Flood &flood, double tolerance);
 // The same without a flood to ask: from the seed, in volume `time`. Told to
 // stop through `cancel`, it gives up early, and what it returns is no region.

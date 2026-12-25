@@ -28,9 +28,11 @@ SolidItem::SolidItem(QQuickItem *parent) : QQuickPaintedItem(parent) {
 }
 
 SolidItem::~SolidItem() {
-    // The worker only reads; told to stop, it is done within milliseconds.
+    // The workers only read; told to stop, a picture is done within
+    // milliseconds, and a scan being made ready at its next step.
     if (m_cancel)
         m_cancel->store(true);
+    m_prepareCancel->store(true);
     m_preparer.waitForFinished();
     m_drawer.waitForFinished();
 }
@@ -50,15 +52,15 @@ void SolidItem::setSource(QObject *source) {
     m_backend = backend;
     if (m_backend) {
         connect(m_backend, &Backend::scanChanged, this, [this] {
-            // A mask is of the scan it was made on. The measurements hear of
+            // What is marked is of the scan it was made on. The measurements hear of
             // the scan too, and may have read the volumes saved beside it
             // already and said so before this is reached: theirs is asked
             // for, and not only waited for.
-            m_mask.reset();
+            m_marks.clear();
             m_image = QImage();
             emit imageChanged();
             prepare();
-            takeMask();
+            takeMarks();
             update();
         });
         // The volume of a time series, and brightness and contrast.
@@ -69,25 +71,53 @@ void SolidItem::setSource(QObject *source) {
         connect(m_backend, &Backend::pointChanged, this, &SolidItem::refresh);
 
         // The volumes measured on the scan show in it, in the highlight.
-        connect(m_backend->measurements(), &Measurements::grownChanged, this, &SolidItem::takeMask);
+        connect(m_backend->measurements(), &Measurements::grownChanged, this, &SolidItem::takeMarks);
     }
     emit sourceChanged();
     prepare();
-    takeMask();
+    takeMarks();
 }
 
-void SolidItem::takeMask() {
-    // The mask is put together when it is asked for, which takes a moment
-    // of a large scan: not for a pane that doesn't show. It is asked for
-    // when the pane does.
-    if (m_backend && isVisible())
-        setMask(m_backend->measurements()->grownMask());
+namespace {
+
+// Whether two lists mark the same voxels: the same boxes, each with the very
+// bytes of the other, which a region that is kept shares with its box.
+bool sameMarks(const QList<scan::MarkBox> &a, const QList<scan::MarkBox> &b) {
+    if (a.size() != b.size())
+        return false;
+    for (qsizetype i = 0; i < a.size(); ++i) {
+        if (a[i].mask.constData() != b[i].mask.constData() || a[i].mask.size() != b[i].mask.size())
+            return false;
+        for (int axis = 0; axis < 3; ++axis)
+            if (a[i].from[axis] != b[i].from[axis] || a[i].size[axis] != b[i].size[axis])
+                return false;
+    }
+    return true;
 }
 
-void SolidItem::setMask(std::shared_ptr<const QVector<quint8>> mask) {
-    if (mask == m_mask)
+}
+
+void SolidItem::takeMarks() {
+    // Not for a pane that doesn't show: they are asked for when it does.
+    if (!m_backend || !isVisible())
         return;
-    m_mask = std::move(mask);
+    // Each region as the box it is kept in, whose bytes are shared and not
+    // copied: nothing the size of the scan is made for them.
+    QList<scan::MarkBox> marks;
+    for (const auto &grown : m_backend->measurements()->grownRegions()) {
+        scan::MarkBox box;
+        std::copy_n(grown->from, 3, box.from);
+        std::copy_n(grown->size, 3, box.size);
+        box.mask = grown->mask;
+        marks << box;
+    }
+    setMarks(marks);
+}
+
+void SolidItem::setMarks(const QList<scan::MarkBox> &marks) {
+    if (sameMarks(marks, m_marks))
+        return;
+    m_marks = marks;
     refresh();
 }
 
@@ -188,7 +218,7 @@ void SolidItem::itemChange(ItemChange change, const ItemChangeData &value) {
     // Nothing is made ready or drawn for a pane that doesn't show.
     if (change == ItemVisibleHasChanged && value.boolValue) {
         prepare();
-        takeMask();
+        takeMarks();
         refresh();
     }
 }
@@ -207,7 +237,7 @@ void SolidItem::prepare() {
         // What was ready is of another scan, or another volume of it.
         m_solid.reset();
         m_marked.reset();
-        m_markedMask.reset();
+        m_markedMarks.clear();
         if (m_cancel)
             m_cancel->store(true);
     }
@@ -226,7 +256,9 @@ void SolidItem::prepare() {
     m_prepareAgain = false;
     m_solidTime = time;
     emit busyChanged();
-    m_preparer.setFuture(QtConcurrent::run(&m_work, [volume, time] { return scan::Solid::prepare(volume, time); }));
+    m_preparer.setFuture(QtConcurrent::run(&m_work, [volume, time, cancel = m_prepareCancel] {
+        return scan::Solid::prepare(volume, time, 24000000, cancel.get());
+    }));
 }
 
 void SolidItem::finishPreparing() {
@@ -274,10 +306,16 @@ void SolidItem::refresh() {
     if (!m_solid || !m_solid->problem().isEmpty() || !isVisible() || width() <= 0 || height() <= 0)
         return;
     if (m_drawing) {
-        // The picture being drawn is of a view that has gone: it is told
-        // to stop, and the newest view is drawn when it has.
+        // The picture being drawn is of a view that has gone, and the
+        // newest view is drawn when it is done. A fine one is told to stop,
+        // since it takes long and would show a view that is no more. A
+        // coarse one is let finish and shows: it is nearly the view asked
+        // for, and stopping each for the next would leave a scan that is
+        // turned steadily, faster than one can be drawn, with no picture
+        // at all until it rests.
         m_wanted = true;
-        m_cancel->store(true);
+        if (m_drawingFine)
+            m_cancel->store(true);
         return;
     }
     draw(false);
@@ -285,17 +323,18 @@ void SolidItem::refresh() {
 
 void SolidItem::draw(bool fine) {
     m_drawing = true;
+    m_drawingFine = fine;
     m_wanted = false;
     m_cancel = std::make_shared<std::atomic_bool>(false);
     const scan::View3D asked = view(fine);
-    const bool remark = m_mask != m_markedMask;
-    m_drawer.setFuture(QtConcurrent::run(&m_work, [asked, fine, remark, solid = m_solid, mask = m_mask, marked = m_marked, cancel = m_cancel] {
+    const bool remark = !sameMarks(m_marks, m_markedMarks);
+    m_drawer.setFuture(QtConcurrent::run(&m_work, [asked, fine, remark, solid = m_solid, marks = m_marks, marked = m_marked, cancel = m_cancel] {
         QElapsedTimer timer;
         timer.start();
         Drawn drawn;
         drawn.solid = solid;
-        drawn.mask = mask;
-        drawn.marked = remark ? solid->mark(mask) : marked;
+        drawn.marks = marks;
+        drawn.marked = remark ? solid->mark(marks) : marked;
         drawn.fine = fine;
         drawn.image = solid->render(asked, drawn.marked.get(), cancel.get());
         drawn.seconds = timer.nsecsElapsed() / 1e9;
@@ -313,7 +352,7 @@ void SolidItem::finishDrawing() {
         return;
     }
     m_marked = drawn.marked;
-    m_markedMask = drawn.mask;
+    m_markedMarks = drawn.marks;
     // A picture that was told to stop is none, and a fine one of a view
     // that has since changed would only hold the next one up on screen:
     // both are dropped.

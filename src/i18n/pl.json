@@ -182,6 +182,8 @@
   "No measurements to save": "Brak pomiarów do zapisania",
   "Not in the file": "Brak w pliku",
   "Nothing stands out to measure there: drag away from the click to take in more by hand": "Nic się tam nie wyróżnia do pomiaru: przeciągnij od kliknięcia, aby ręcznie objąć więcej",
+  "That is as much as one volume takes in": "Więcej jedna objętość nie obejmie",
+  "Nothing to measure there: it is one value on and on through the scan": "Nie ma tam czego mierzyć: jedna wartość ciągnie się przez całe badanie",
   "Omari can't read %1 files yet.": "Omari nie odczytuje jeszcze plików %1.",
   "One plane": "Jedna płaszczyzna",
   "One plane, or all three": "Jedna płaszczyzna lub trzy",

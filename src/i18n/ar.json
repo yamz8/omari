@@ -200,6 +200,8 @@
   "No measurements to save": "لا توجد قياسات لحفظها",
   "Not in the file": "غير مذكور في الملف",
   "Nothing stands out to measure there: drag away from the click to take in more by hand": "لا شيء بارز للقياس هناك: اسحب بعيدًا عن موضع النقر لضمّ المزيد يدويًا",
+  "That is as much as one volume takes in": "هذا أقصى ما يضمّه حجم واحد",
+  "Nothing to measure there: it is one value on and on through the scan": "لا شيء يُقاس هناك: قيمة واحدة تمتد عبر الفحص",
   "Omari can't read %1 files yet.": "لا يستطيع Omari قراءة ملفات %1 بعد.",
   "One plane": "مستوى واحد",
   "One plane, or all three": "مستوى واحد أو الثلاثة",

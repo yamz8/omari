@@ -256,7 +256,18 @@ Item {
         // sets how far the volume reaches from then on.
         property bool reaching: false
         // The measurement a drag draws or adjusts, and which of its handles.
+        // It is a place in the list, and follows when a saved volume before
+        // it turns out not to fit the scan and is taken out mid-drag.
         property int editing: -1
+        readonly property Connections places: Connections {
+            target: backend.measurements
+            function onDiscarded(index) {
+                if (pointer.editing === index)
+                    pointer.editing = -1
+                else if (pointer.editing > index)
+                    --pointer.editing
+            }
+        }
         property int handle: -1
         property bool overHandle: false
         // How far the wheel has turned towards the next slice, in the

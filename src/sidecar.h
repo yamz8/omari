@@ -39,7 +39,13 @@ constexpr double maxTolerance = 1e9;
 // was grown from, the volume of a time series it was grown in, and the
 // tolerance, which give the same region again (see grow.h). Voxels and
 // volumes count from 0 here and from 1 in the file. Its plane and slice are
-// where it was clicked, the slice through the seed.
+// where it was clicked, the slice through the seed. With them are how many
+// voxels the region held when it was saved and its shape (scan::Grown's):
+// not to be shown, but to be held against the region grown again, which
+// from a scan that was replaced by another on the same grid, or in an Omari
+// that grows differently, is another region with another volume. One that
+// doesn't match doesn't fit the scan, and is skipped as any other that
+// doesn't (see fits).
 struct Entry {
     int kind = 0;
     int plane = 0;
@@ -48,10 +54,12 @@ struct Entry {
     int seed[3] = {0, 0, 0};
     int time = 0;
     double tolerance = 0;
+    qint64 voxels = 0;
+    QString shape = QString();
     bool operator==(const Entry &other) const {
         return kind == other.kind && plane == other.plane && slice == other.slice && points == other.points
                && seed[0] == other.seed[0] && seed[1] == other.seed[1] && seed[2] == other.seed[2]
-               && time == other.time && tolerance == other.tolerance;
+               && time == other.time && tolerance == other.tolerance && voxels == other.voxels && shape == other.shape;
     }
     bool operator!=(const Entry &other) const { return !(*this == other); }
 };
@@ -73,6 +81,8 @@ Grid gridOf(const Volume &volume);
 //   version     written by a later Omari
 //   grid        of a scan with another grid
 //   partial     read, but `skipped` measurements in it didn't fit the scan
+//               (whoever grows the volumes again adds those that come out
+//               as other regions than were saved)
 // With any but partial, entries is empty. exists says whether there was a
 // file at all; none is not an error.
 struct Read {
@@ -95,6 +105,10 @@ QByteArray format(const QList<Entry> &entries, const Grid &grid);
 Read parse(const QByteArray &bytes, const Grid &grid);
 // Reads the file at `path`, if there is one.
 Read read(const QString &path, const Grid &grid);
+
+// Whether a volume grown again is the one the file has: as many voxels, in
+// the same places.
+bool fits(const Entry &entry, qint64 voxels, const QString &shape);
 
 // The names the file and the window give kinds and planes.
 QString kindName(int kind);

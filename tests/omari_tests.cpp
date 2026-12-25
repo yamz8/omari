@@ -916,6 +916,26 @@ Volume ballsIn(int nx, int ny, int nz, std::array<double, 3> spacing, double aro
     return v;
 }
 
+// One ball in tissue with noise of a normal spread, the same each time: its
+// edge soft over a voxel, as a scan has a thing that ends within one.
+Volume noisyBall(int n, double radius, double inside, double around, double noise, quint32 seed = 7) {
+    Volume v;
+    v.nx = v.ny = v.nz = n, v.nt = 1;
+    v.oriented = true;
+    std::mt19937 random(seed);
+    std::normal_distribution<double> spread(0.0, 1.0);
+    const double middle = n / 2 + 0.3;
+    for (int z = 0; z < n; ++z)
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) {
+                const double far = std::hypot(x - middle, y - middle - 0.2, z - middle + 0.4);
+                const double share = std::clamp(radius - far + 0.5, 0.0, 1.0);
+                v.voxels << float(around + (inside - around) * share + noise * spread(random));
+            }
+    scan::measureRange(v);
+    return v;
+}
+
 QRgb hotColor(double t) {
     auto channel = [&](double from) { return qRound(std::clamp(3 * t - from, 0.0, 1.0) * 255); };
     return qRgb(channel(0), channel(1), channel(2));
@@ -940,6 +960,34 @@ std::shared_ptr<Volume> balls(int n, int depth, const QList<std::array<double, 4
 }
 
 // The same balls as a mask on that grid.
+// Every voxel inside any volume that is measured, a byte for each voxel of
+// the scan, x fastest; null when there is none.
+std::shared_ptr<const QVector<quint8>> grownMask(const Measurements &m) {
+    const auto regions = m.grownRegions();
+    if (regions.isEmpty())
+        return nullptr;
+    const scan::Grown &any = *regions.first();
+    auto mask = std::make_shared<QVector<quint8>>(qsizetype(any.nx) * any.ny * any.nz, quint8(0));
+    for (const auto &g : regions)
+        for (int z = 0; z < g->size[2]; ++z)
+            for (int y = 0; y < g->size[1]; ++y)
+                for (int x = 0; x < g->size[0]; ++x)
+                    if (g->mask[(qsizetype(z) * g->size[1] + y) * g->size[0] + x])
+                        (*mask)[(qsizetype(z + g->from[2]) * g->ny + y + g->from[1]) * g->nx + x + g->from[0]] = 1;
+    return mask;
+}
+
+// A box of voxels to mark in 3D, all of it marked.
+QList<scan::MarkBox> markedBox(int from, int size) {
+    scan::MarkBox box;
+    for (int a = 0; a < 3; ++a) {
+        box.from[a] = from;
+        box.size[a] = size;
+    }
+    box.mask.fill(1, qsizetype(size) * size * size);
+    return {box};
+}
+
 std::shared_ptr<const QVector<quint8>> maskOf(const Volume &v) {
     auto mask = std::make_shared<QVector<quint8>>(v.voxels.size(), 0);
     for (qsizetype i = 0; i < v.voxels.size(); ++i)
@@ -7863,6 +7911,22 @@ private slots:
                 QVERIFY2(!at.intersects(other->mapRectToItem(stage, QRectF(0, 0, other->width(), other->height()))), name);
         }
 
+        // It is of the first scan. While the second shows alone in the
+        // pane it would be over a picture of something else, and is put
+        // away; it is back with the first scan.
+        QVERIFY(curve->isVisible());
+        QVERIFY(write(shown.dir.path() + "/second.nii", niftiOf(timeSeries(1))));
+        shown.backend.openSecondPath(shown.dir.path() + "/second.nii");
+        QTRY_VERIFY(shown.backend.secondLoaded());
+        QVERIFY(curve->isVisible());
+        shown.backend.setCompareMode(Backend::SecondAlone);
+        QTRY_VERIFY(!curve->isVisible());
+        shown.backend.setCompareMode(Backend::Overlay);
+        QTRY_VERIFY(curve->isVisible());
+        shown.backend.setCompareMode(Backend::SecondAlone);
+        shown.backend.closeSecond();
+        QTRY_VERIFY(curve->isVisible());
+
         // A scan of one volume opened next has none, and the key is back with
         // the next time series.
         QVERIFY(write(shown.dir.path() + "/one.nii", nifti(true)));
@@ -8041,10 +8105,9 @@ private slots:
         QVERIFY2(found->failure.isEmpty(), qPrintable(found->failure));
         QVERIFY(found->automatic > 0);
         const auto grown = scan::grownAt(v, *found, found->automatic);
-        // Its volume, to within a shell one voxel thick.
+        // Its volume, to within a twentieth.
         const double pi = std::acos(-1.0);
-        QVERIFY2(grown->volume > 4.0 / 3 * pi * 9 * 9 * 9 && grown->volume < 4.0 / 3 * pi * 11 * 11 * 11,
-                 qPrintable(QString::number(grown->volume)));
+        QVERIFY2(std::abs(grown->volume / (4.0 / 3 * pi * 1000) - 1) < 0.05, qPrintable(QString::number(grown->volume)));
         QVERIFY(grown->millimeters);
         QCOMPARE(grown->volume, double(grown->count));
         QVERIFY(grown->holds(24, 24, 24) && grown->holds(24, 24, 32) && grown->holds(17, 24, 24));
@@ -8072,10 +8135,49 @@ private slots:
         // asked for.
         QVERIFY(scan::grownAt(v, *found, 0)->count < grown->count);
         QVERIFY(scan::grownAt(v, *found, found->automatic / 2)->count <= grown->count);
-        const qsizetype most = scan::grow(v, 24, 24, 24, 0, 1000)->count;
+        const auto full = scan::grow(v, 24, 24, 24, 0, 1000);
+        const qsizetype most = full->count;
         QVERIFY2(most >= grown->count && most < qsizetype(48) * 48 * 48 / 2, qPrintable(QString::number(most)));
+        // And it says that it stopped short of what was asked, at the
+        // tolerance it is the whole region of; which the region of a
+        // tolerance that was reached never says.
+        QVERIFY(full->capped && full->tolerance < 1000 && full->tolerance > found->automatic);
+        QVERIFY(!grown->capped && !scan::grow(v, 24, 24, 24, 0, found->automatic)->capped);
+        QVERIFY(!found->capped || found->limit < 1000);
+        const auto again = scan::grow(v, 24, 24, 24, 0, full->tolerance);
+        QVERIFY(!again->capped);
+        QCOMPARE(again->count, full->count);
         QCOMPARE(scan::floodLimit(v), qsizetype(48) * 48 * 48 / 3);
         QVERIFY(scan::grow(v, 24, 24, 24, 0, found->automatic)->count == grown->count);
+    }
+
+    void aGrownVolumeIsTheSameInAQuietScanAndANoisyOne() {
+        // The same ball, a hundred above its surroundings, in scans from one
+        // without noise to one whose noise is a third of that: its volume
+        // is what it is in each, and not smaller where the scan is clean or
+        // larger where it is rough.
+        const double pi = std::acos(-1.0);
+        QStringList table;
+        double worst = 0;
+        for (const double radius : {4.0, 6.0, 10.0}) {
+            const double real = 4.0 / 3 * pi * radius * radius * radius;
+            QStringList row;
+            for (const double noise : {0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0}) {
+                const Volume v = noisyBall(int(2 * radius) + 24, radius, 300, 200, noise);
+                const int at = v.nx / 2;
+                const auto found = scan::flood(v, at, at, at, 0);
+                if (!found->failure.isEmpty()) {
+                    row << found->failure;
+                    worst = 1;
+                    continue;
+                }
+                const double share = scan::grownAt(v, *found, found->automatic)->volume / real;
+                row << QString::number(qRound(100 * share));
+                worst = std::max(worst, std::abs(share - 1));
+            }
+            table << QString("radius %1: %2").arg(radius).arg(row.join(' '));
+        }
+        QVERIFY2(worst <= 0.08, qPrintable(table.join("; ")));
     }
 
     void aGrownVolumeStopsAtWhatTouchesIt() {
@@ -8105,7 +8207,18 @@ private slots:
         QVERIFY(tissue->automatic < 0);
         QVERIFY(!tissue->order.isEmpty());
         Volume air = airAround(40, 40, 40, {20, 31}, {20, 31}, {20, 31});
-        QCOMPARE(scan::flood(air, 5, 5, 5, 0)->failure, QString("unbounded"));
+        const auto airy = scan::flood(air, 5, 5, 5, 0);
+        QCOMPARE(airy->failure, QString("unbounded"));
+        // The air is one value throughout, and the flood was stopped in the
+        // middle of it: the voxels it took are the ones it came to first,
+        // and no region is made of them, at no tolerance.
+        QVERIFY(airy->capped && airy->limit < 0);
+        for (const double tolerance : {0.0, 3.0, 1000.0}) {
+            const auto part = scan::grownAt(air, *airy, tolerance);
+            QVERIFY(part->capped && part->count == 0 && part->mask.isEmpty() && part->volume == 0);
+            const auto asked = scan::grow(air, 5, 5, 5, 0, tolerance);
+            QVERIFY(asked->capped && asked->count == 0);
+        }
         for (const auto &off : QList<std::array<int, 3>>{{-1, 4, 4}, {4, 48, 4}, {4, 4, 99}})
             QCOMPARE(scan::flood(v, off[0], off[1], off[2], 0)->failure, QString("outside"));
         QCOMPARE(scan::flood(v, 4, 4, 4, 3)->failure, QString("outside"));
@@ -8199,7 +8312,7 @@ private slots:
         Measurements &m = *backend.measurements();
         QSignalSpy grownChanged(&m, &Measurements::grownChanged);
         QSignalSpy failed(&m, &Measurements::growFailed);
-        QVERIFY(!m.grownMask());
+        QVERIFY(!grownMask(m));
         // A volume isn't drawn: there are no points to give one by.
         QCOMPARE(m.add("volume", 0, 20, {QPointF(14, 30)}), -1);
         QCOMPARE(m.count(), 0);
@@ -8280,18 +8393,19 @@ private slots:
         // The mask of everything grown: the first scan's grid, a byte a
         // voxel, x fastest.
         QCOMPARE(grownChanged.size(), 1);
-        const auto mask = m.grownMask();
+        const auto mask = grownMask(m);
         QVERIFY(mask);
         QCOMPARE(mask->size(), qsizetype(40) * 48 * 32);
         QCOMPARE(qsizetype(std::count_if(mask->begin(), mask->end(), [](quint8 byte) { return byte != 0; })), qsizetype(size));
         QVERIFY(mask->at((qsizetype(20) * 48 + 30) * 40 + 14) && mask->at((qsizetype(25) * 48 + 30) * 40 + 14));
         QVERIFY(!mask->at((qsizetype(20) * 48 + 30) * 40 + 30) && !mask->at(0));
-        // It is made once, and kept until the volumes change.
-        QCOMPARE(m.grownMask().get(), mask.get());
+        // The regions are the same ones until the volumes change.
+        const auto regions = m.grownRegions();
+        QCOMPARE(regions.size(), 1);
         m.add("ruler", 0, 20, {QPointF(1, 1), QPointF(5, 5)});
         m.select(0);
         QCOMPARE(grownChanged.size(), 1);
-        QCOMPARE(m.grownMask().get(), mask.get());
+        QCOMPARE(m.grownRegions(), regions);
 
         // The table has its row, and a column for its size.
         QStringList rows = m.table().split('\n');
@@ -8312,17 +8426,17 @@ private slots:
         m.remove(0);
         QCOMPARE(m.count(), 1);
         QCOMPARE(grownChanged.size(), 2);
-        QVERIFY(!m.grownMask());
+        QVERIFY(!grownMask(m));
         QVERIFY(!m.table().contains("Grown volume"));
         m.undo();
         QCOMPARE(m.count(), 2);
         QCOMPARE(m.items()[0].toMap()["kind"].toString(), QString("volume"));
         QCOMPARE(m.items()[0].toMap()["size"].toDouble(), size);
         QCOMPARE(grownChanged.size(), 3);
-        QVERIFY(m.grownMask() && m.grownMask()->at((qsizetype(20) * 48 + 30) * 40 + 14));
+        QVERIFY(grownMask(m) && grownMask(m)->at((qsizetype(20) * 48 + 30) * 40 + 14));
         m.redo();
         QCOMPARE(m.count(), 1);
-        QVERIFY(!m.grownMask());
+        QVERIFY(!grownMask(m));
         m.undo();
         // Undoing past its making takes it away, and redoing brings it back
         // as it was.
@@ -8330,7 +8444,7 @@ private slots:
         m.undo();
         QCOMPARE(m.count(), 0);
         QVERIFY(!m.unsaved());
-        QVERIFY(!m.grownMask());
+        QVERIFY(!grownMask(m));
         m.redo();
         QCOMPARE(m.count(), 1);
         QCOMPARE(m.current()["size"].toDouble(), size);
@@ -8355,11 +8469,12 @@ private slots:
         QCOMPARE(m.current()["plane"].toInt(), 1);
         QCOMPARE(m.current()["seed"].toList(), QVariantList({14, 30, 20}));
         QCOMPARE(m.current()["size"].toDouble(), size);
-        QCOMPARE(qsizetype(std::count_if(m.grownMask()->begin(), m.grownMask()->end(), [](quint8 byte) { return byte != 0; })),
+        const auto both = grownMask(m);
+        QCOMPARE(qsizetype(std::count_if(both->begin(), both->end(), [](quint8 byte) { return byte != 0; })),
                  qsizetype(size));
         m.clear();
         QCOMPARE(m.count(), 0);
-        QVERIFY(!m.grownMask());
+        QVERIFY(!grownMask(m));
 
         // Another scan opened while one is worked out is not answered with
         // the first's.
@@ -8386,11 +8501,13 @@ private slots:
         QSignalSpy failed(&m, &Measurements::growFailed);
         auto size = [&] { return m.current()["size"].toDouble(); };
 
+        QSignalSpy capped(&m, &Measurements::growCapped);
         m.grow(0, 24, QPointF(20.5, 24.5));
         // Held, the worked-out volume shows as soon as it is known, and the
         // press is not over.
         QTRY_COMPARE(m.count(), 1);
         QVERIFY(m.growing());
+        QCOMPARE(capped.size(), 0);
         const double worked = size();
         const double tolerance = m.current()["tolerance"].toDouble();
         QVERIFY(worked > 2000 && worked < 4200);
@@ -8399,15 +8516,33 @@ private slots:
         m.growTo(Measurements::growReach);
         QCOMPARE(size(), worked);
         QCOMPARE(m.current()["tolerance"].toDouble(), tolerance);
-        m.growTo(Measurements::growReach / 8);
+        m.growTo(Measurements::growReach / 64);
         const double less = size();
         QVERIFY2(less < worked, qPrintable(QString::number(less)));
-        QCOMPARE(m.current()["tolerance"].toDouble(), tolerance / 8);
+        QCOMPARE(m.current()["tolerance"].toDouble(), tolerance / 64);
+        // A little nearer is the ball still, to within a few hundredths: its
+        // edge is where it is, whatever let the region reach it.
+        m.growTo(Measurements::growReach / 2);
+        QVERIFY2(std::abs(size() / worked - 1) < 0.03, qPrintable(QString("%1 %2").arg(size()).arg(worked)));
         m.growTo(Measurements::growReach * 4);
         const double more = size();
         QVERIFY2(more > worked, qPrintable(QString::number(more)));
         m.growTo(Measurements::growReach);
         QCOMPARE(size(), worked);
+        // Dragged as far as it will go, it takes in as much as one volume
+        // holds and no more, and says so, once: it is then the whole region
+        // of a tolerance, the one it is kept with, and not of the larger
+        // one the drag asked for.
+        m.growTo(Measurements::growReach * 100000);
+        QCOMPARE(capped.size(), 1);
+        const double most = size();
+        const double kept = m.current()["tolerance"].toDouble();
+        QVERIFY2(most >= more && most < 64 * 48 * 48 / 2.0, qPrintable(QString::number(most)));
+        QVERIFY2(kept > tolerance && kept < tolerance * 1000, qPrintable(QString::number(kept)));
+        m.growTo(Measurements::growReach * 300000);
+        QCOMPARE(capped.size(), 1);
+        QCOMPARE(size(), most);
+        QCOMPARE(m.current()["tolerance"].toDouble(), kept);
         m.growTo(Measurements::growReach * 4);
         QCOMPARE(m.count(), 1);
         m.growEnd();
@@ -8520,7 +8655,7 @@ private slots:
         QCOMPARE(back["seed"].toList(), QVariantList({14, 30, 20}));
         QCOMPARE(back["tolerance"].toDouble(), m.current()["tolerance"].toDouble());
         QCOMPARE(back["mean"].toDouble(), first);
-        QVERIFY(read.grownMask() && read.grownMask()->at((qsizetype(20) * 48 + 30) * 40 + 14));
+        QVERIFY(grownMask(read) && grownMask(read)->at((qsizetype(20) * 48 + 30) * 40 + 14));
         // Removed and saved, the file is one an older Omari reads again.
         read.remove(0);
         read.add("ruler", 0, 20, {QPointF(1, 1), QPointF(5, 5)});
@@ -8540,6 +8675,8 @@ private slots:
         volume.seed[0] = 5, volume.seed[1] = 2, volume.seed[2] = 3;
         volume.time = 1;
         volume.tolerance = 2.5;
+        volume.voxels = 31;
+        volume.shape = "00c0ffee00c0ffee";
         const sidecar::Entry ruler{0, 0, 2, {{1, 1}, {3, 2}}};
         // Only a file with a volume in it is of the second version, so that
         // an Omari from before volumes reads every file it can and says of
@@ -8555,6 +8692,10 @@ private slots:
         QCOMPARE(kept["seed"].toVariant().toList(), QVariantList({6, 3, 4}));
         QCOMPARE(kept["volume"].toInt(), 2);
         QCOMPARE(kept["tolerance"].toDouble(), 2.5);
+        // With what the region was when it was saved, to hold the one
+        // grown again against.
+        QCOMPARE(kept["voxels"].toInt(), 31);
+        QCOMPARE(kept["shape"].toString(), QString("00c0ffee00c0ffee"));
         const sidecar::Read read = sidecar::parse(written, g);
         QCOMPARE(read.error, QString());
         QCOMPARE(read.entries, QList<sidecar::Entry>({ruler, volume}));
@@ -8580,6 +8721,11 @@ private slots:
             {"seed", QJsonArray{6, 4, 4}},  {"seed", QJsonValue::Undefined}, {"seed", "6,3,4"},              {"volume", 3},
             {"volume", 0},                  {"volume", QJsonValue::Undefined}, {"tolerance", -1},            {"tolerance", "wide"},
             {"tolerance", QJsonValue::Undefined}, {"slice", 4},
+            // Nor one that doesn't say what it was, which nothing could
+            // then be held against.
+            {"voxels", QJsonValue::Undefined}, {"voxels", 0}, {"voxels", 2.5}, {"voxels", "31"},
+            {"shape", QJsonValue::Undefined}, {"shape", ""}, {"shape", "00c0ffee"}, {"shape", "00C0FFEE00C0FFEE"},
+            {"shape", "00c0ffee00c0ffeg"}, {"shape", 12},
         };
         for (const auto &[key, value] : bad) {
             const sidecar::Read left = with(key, value);
@@ -8587,6 +8733,10 @@ private slots:
                      qPrintable(key + " " + QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact)));
         }
         QCOMPARE(with("tolerance", 0).entries.size(), 2);
+        // Only the region it was saved as fits it.
+        QVERIFY(sidecar::fits(volume, 31, "00c0ffee00c0ffee"));
+        QVERIFY(!sidecar::fits(volume, 30, "00c0ffee00c0ffee") && !sidecar::fits(volume, 31, "00c0ffee00c0ffef")
+                && !sidecar::fits(volume, 0, QString()) && !sidecar::fits(ruler, 31, "00c0ffee00c0ffee"));
         // A scan of one volume has no second for it to have been grown in.
         QCOMPARE(sidecar::parse(written, sidecar::gridOf(grid(8, 6, 4, 1, 2, 3))).skipped, 1);
     }
@@ -8692,7 +8842,7 @@ private slots:
         };
         auto drawn = [&](QQuickItem *view) { return view->property("annotations").toList(); };
         auto sized = [&](double size) {
-            return size >= 1000 ? QString("%1 cm³").arg(QString::number(size / 1000, 'f', 1)) : QString("%1 mm³").arg(QString::number(size, 'f', 0));
+            return size >= 1000 ? QString("≈ %1 cm³").arg(QString::number(size / 1000, 'f', 1)) : QString("≈ %1 mm³").arg(QString::number(size, 'f', 0));
         };
         // Whether the volume's outline and wash show in a pane: its color
         // along the side of its box, halfway down, and over its voxels.
@@ -8741,7 +8891,8 @@ private slots:
         QVERIFY(shape["selected"].toBool());
         QCOMPARE(shape["label"].toStringList(), QStringList{sized(size)});
         QTRY_VERIFY(outlined(view));
-        QVERIFY2(shown.text("selection0").startsWith("Mean 20") && shown.text("selection0").contains(" · SD "),
+        // The voxels on its edge are part of it, and hold a little less.
+        QVERIFY2(QRegularExpression("^Mean (19[5-9]|20[0-2]) · SD ").match(shown.text("selection0")).hasMatch(),
                  qPrintable(shown.text("selection0")));
         QVERIFY2(shown.text("selection1").startsWith("Range ") && shown.text("selection1").endsWith(QString(" · %L1 voxels").arg(int(size))),
                  qPrintable(shown.text("selection1")));
@@ -8821,13 +8972,13 @@ private slots:
             QTest::mouseMove(window, press + QPoint(far, 0));
         const double more = m.current()["size"].toDouble();
         QVERIFY2(more > size, qPrintable(QString::number(more)));
-        QTest::mouseMove(window, press + QPoint(0, 6));
+        QTest::mouseMove(window, press + QPoint(0, 1));
         const double less = m.current()["size"].toDouble();
         QVERIFY2(less < size, qPrintable(QString::number(less)));
         QTest::mouseMove(window, press + QPoint(0, int(Measurements::growReach)));
         QCOMPARE(m.current()["size"].toDouble(), size);
-        QTest::mouseMove(window, press + QPoint(0, 6));
-        QTest::mouseRelease(window, Qt::LeftButton, {}, press + QPoint(0, 6));
+        QTest::mouseMove(window, press + QPoint(0, 1));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, press + QPoint(0, 1));
         QVERIFY(!m.growing());
         QCOMPARE(m.count(), 1);
         QCOMPARE(m.current()["size"].toDouble(), less);
@@ -8840,6 +8991,10 @@ private slots:
         QTRY_COMPARE(window->property("notice").toString(),
                      QString("Nothing stands out to measure there: drag away from the click to take in more by hand"));
         QCOMPARE(m.count(), 1);
+
+        // A drag that has taken in all that one volume holds is told so.
+        emit m.growCapped();
+        QCOMPARE(window->property("notice").toString(), QString("That is as much as one volume takes in"));
 
         // Esc puts the tool down, and a click is a click again.
         QTest::keyClick(window, Qt::Key_Escape);
@@ -8923,7 +9078,11 @@ private slots:
         QCOMPARE(json["tolerance"].toDouble(), 0.5);
         QVERIFY(!json["automatic"].toBool());
         QCOMPARE(json["volume"].toInt(), 2);
-        QVERIFY(json["count"].toInt() > 0 && json["count"].toInt() < grown->count);
+        // The ball is the same ball at a tolerance that takes most of it:
+        // its edge is where it is, whatever let the region reach it.
+        QVERIFY2(json["count"].toInt() > grown->count / 2 && json["count"].toInt() < grown->count * 1.05,
+                 qPrintable(QString("%1 %2").arg(json["count"].toInt()).arg(grown->count)));
+        QVERIFY(!json["capped"].toBool());
         QVERIFY2(json["mean"].toDouble() > 1150, out.constData());
 
         // Where nothing stands out it says so and how to go on, and fails.
@@ -8933,7 +9092,13 @@ private slots:
         for (const QStringList &wrong : QList<QStringList>{{"--grow", "15,31"}, {"--grow", "0,31,21"}, {"--grow", "41,31,21"},
                                                            {"--grow", "a,b,c"}, {"--tolerance", "2"},
                                                            {"--grow", "15,31,21", "--tolerance", "-1"},
-                                                           {"--grow", "15,31,21", "--tolerance", "wide"}}) {
+                                                           {"--grow", "15,31,21", "--tolerance", "wide"},
+                                                           {"--grow", "15,31,21", "--voxel", "15,31,21"},
+                                                           {"--grow", "15,31,21", "--center", "15,31", "--radius", "3"},
+                                                           {"--grow", "15,31,21", "--slice", "21"},
+                                                           {"--grow", "15,31,21", "--plane", "coronal"},
+                                                           {"--voxel", "15,31,21", "--volume", "2"},
+                                                           {"--voxel", "15,31,21", "--center", "15,31"}}) {
             QVERIFY2(runOmari(QStringList{"stats", path} + wrong, &out, &errors) != 0, qPrintable(wrong.join(' ')));
             QVERIFY2(!errors.isEmpty() && out.isEmpty(), qPrintable(wrong.join(' ')));
         }
@@ -8941,6 +9106,29 @@ private slots:
         QVERIFY2(out.contains("--grow") && out.contains("--tolerance"), out.constData());
         QCOMPARE(runOmari({"--help"}, &out, &errors), 0);
         QVERIFY2(out.contains("--grow x,y,z"), out.constData());
+
+        // More asked for than one thing takes: it stops there, and says
+        // that what it gives is of a smaller tolerance than was asked for,
+        // on the line with the number and beside the JSON.
+        QCOMPARE(runOmari({"stats", path, "--grow", "15,31,21", "--tolerance", "1000", "--json"}, &out, &errors), 0);
+        json = QJsonDocument::fromJson(out).object();
+        QVERIFY2(json["capped"].toBool() && json["tolerance_asked"].toDouble() == 1000 && json["tolerance"].toDouble() < 1000, out.constData());
+        QVERIFY2(json["count"].toInt() > grown->count && json["count"].toInt() < 40 * 48 * 32 / 2, out.constData());
+        QVERIFY2(errors.contains("stopped at the most voxels one thing takes") && errors.contains("not the 1000 asked for"), errors.constData());
+        QCOMPARE(runOmari({"stats", path, "--grow", "15,31,21", "--tolerance", "1000"}, &out, &errors), 0);
+        QVERIFY2(out.contains("not the 1000 asked for") && errors.contains("not the 1000 asked for"), out.constData());
+        QCOMPARE(runOmari({"stats", path, "--grow", "15,31,21", "--json"}, &out, &errors), 0);
+        QVERIFY2(!QJsonDocument::fromJson(out).object()["capped"].toBool() && errors.isEmpty(), errors.constData());
+        // Where the voxel lies in one value that runs on through the scan,
+        // as around a brain cut out of its head, there is no thing to
+        // measure, at any tolerance: nothing is passed off as one.
+        QVERIFY(write(dir.path() + "/air.nii", niftiOf(airAround(40, 40, 40, {20, 31}, {20, 31}, {20, 31}))));
+        for (const QStringList &given : QList<QStringList>{{}, {"--tolerance", "0"}, {"--tolerance", "3"}}) {
+            QCOMPARE(runOmari(QStringList{"stats", dir.path() + "/air.nii", "--grow", "6,6,6"} + given, &out, &errors), 1);
+            QVERIFY2(out.isEmpty() && (errors.contains("one value") || errors.contains("Nothing stands out")), errors.constData());
+        }
+        QCOMPARE(runOmari({"stats", dir.path() + "/air.nii", "--grow", "26,26,26", "--json"}, &out, &errors), 0);
+        QCOMPARE(QJsonDocument::fromJson(out).object()["count"].toInt(), 12 * 12 * 12);
 
         // A file that doesn't size its voxels gives so many voxels and no
         // cubic millimeters.
@@ -8981,7 +9169,10 @@ private slots:
         QCOMPARE(listed["mean"].toDouble(), stats.mean);
         QVERIFY(!listed.contains("points"));
         QCOMPARE(runOmari({"measurements", path}, &out, &errors), 0);
-        QVERIFY2(out.contains(QString("volume from voxel 15,31,21: %1 voxels").arg(grown->count).toUtf8()), out.constData());
+        // The scan is a time series: the volume it was grown in and the
+        // one its numbers are of are each named.
+        QVERIFY2(out.contains(QString("volume from voxel 15,31,21 grown in volume 1: %1 voxels").arg(grown->count).toUtf8())
+                     && out.contains(" cm3, in volume 1: mean "), out.constData());
         // Slice 21 has the ruler too; coronal and sagittal ones only the
         // volume, which no slice past it has.
         const QString picture = dir.path() + "/slice.png";
@@ -9172,6 +9363,121 @@ private slots:
         QVERIFY(!solid->mark(std::make_shared<QVector<quint8>>(10, 1)));
         QVERIFY(!solid->mark(std::make_shared<QVector<quint8>>(48 * 48 * 48, 0)));
         QVERIFY(!solid->mark(nullptr));
+        // Nor does a box that isn't in the scan, or whose bytes aren't its
+        // size; the boxes beside it still do.
+        scan::MarkBox off = markedBox(20, 4).first(), odd = markedBox(20, 4).first();
+        off.from[2] = 46;
+        odd.mask.resize(10);
+        QVERIFY(!solid->mark(QList<scan::MarkBox>{off, odd}));
+        QVERIFY(!solid->mark(QList<scan::MarkBox>{}));
+        QVERIFY(solid->mark(QList<scan::MarkBox>{off, odd} + markedBox(20, 4)));
+    }
+
+    void aLargeScanIsDrawnToItsFarEndIn3D() {
+        // A bar from one end of the scan to the other, along an axis of an
+        // odd number of voxels, drawn from a grid of two voxels to a cell
+        // as a very large scan is: the voxel left over at the far end is
+        // drawn too, and the bar is as long in the picture as it is.
+        auto v = std::make_shared<Volume>();
+        v->nx = v->ny = v->nz = 65, v->nt = 1;
+        v->oriented = true;
+        v->voxels.fill(0, 65 * 65 * 65);
+        for (int z = 20; z < 45; ++z)
+            for (int y = 20; y < 45; ++y)
+                for (int x = 0; x < 65; ++x)
+                    v->voxels[(z * 65 + y) * 65 + x] = 100;
+        scan::measureRange(*v);
+        scan::View3D view;
+        view.size = QSize(520, 520);
+        view.azimuth = 0;
+        view.elevation = 0;
+        view.cut = false;
+        view.background = QColor(0, 0, 255);
+        // How far the bar's ends in the picture are from where the ends of
+        // the scan fall in it, in voxels: each picture is fitted to what it
+        // shows, so each is held against its own.
+        auto off = [&](const scan::Solid &solid) {
+            const QImage image = solid.render(view);
+            const int row = int(solid.project(view, 32, 32, 32).y());
+            int first = -1, last = -1;
+            for (int x = 0; x < image.width(); ++x)
+                if (image.pixel(x, row) != view.background.rgb()) {
+                    first = first < 0 ? x : first;
+                    last = x;
+                }
+            double low = 1e9, high = -1e9;
+            for (const double x : {-0.5, 64.5})
+                for (const double y : {19.5, 44.5}) {
+                    low = std::min(low, solid.project(view, x, y, 32).x());
+                    high = std::max(high, solid.project(view, x, y, 32).x());
+                }
+            const double voxel = std::abs(solid.project(view, 64.5, 32, 32).x() - solid.project(view, -0.5, 32, 32).x()) / 65;
+            return first < 0 ? 99.0 : std::max(std::abs(first - low), std::abs(last - high)) / voxel;
+        };
+        const auto whole = scan::Solid::prepare(v);
+        const auto coarse = scan::Solid::prepare(v, 0, 100000);
+        QVERIFY(whole->problem().isEmpty() && coarse->problem().isEmpty());
+        // Within a voxel at either end; a voxel missing at the far end, with
+        // the cell it was in, is more than that.
+        QVERIFY2(off(*whole) < 1, qPrintable(QString::number(off(*whole))));
+        QVERIFY2(off(*coarse) < 1, qPrintable(QString::number(off(*coarse))));
+    }
+
+    void whatIsSmallShowsIn3DToo() {
+        const auto solid = scan::Solid::prepare(balls(48, 48, {{24, 24, 24, 15}}));
+        scan::View3D view;
+        view.size = QSize(480, 480);
+        view.highlight = QColor(255, 40, 40);
+        view.cut = false;
+        view.glass = true;
+        const QImage plain = solid->render(view);
+        auto red = [](QRgb pixel) { return qRed(pixel) > 150 && qRed(pixel) > qGreen(pixel) + 60; };
+        // How many pixels of a picture are in the highlight, and whether
+        // the one over a voxel is.
+        auto reds = [&](const QImage &image) {
+            int count = 0;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    count += red(image.pixel(x, y));
+            return count;
+        };
+        QCOMPARE(reds(plain), 0);
+        // One voxel, a few, a sheet one slice thick and a line one voxel
+        // wide, which smoothing would wear away to nothing: each shows,
+        // where it is, about as large as it is, and the larger the more.
+        struct Thing {
+            int from[3], size[3];
+        };
+        QList<int> shown;
+        for (const Thing &thing : {Thing{{24, 24, 24}, {1, 1, 1}}, Thing{{24, 24, 24}, {2, 2, 2}}, Thing{{23, 23, 23}, {3, 3, 3}},
+                                   Thing{{18, 18, 24}, {12, 12, 1}}, Thing{{18, 24, 24}, {12, 1, 1}}}) {
+            scan::MarkBox box;
+            std::copy_n(thing.from, 3, box.from);
+            std::copy_n(thing.size, 3, box.size);
+            box.mask.fill(1, qsizetype(thing.size[0]) * thing.size[1] * thing.size[2]);
+            const auto marked = solid->mark(QList<scan::MarkBox>{box});
+            QVERIFY(marked);
+            const QImage with = solid->render(view, marked.get());
+            const int count = reds(with);
+            // A voxel is about seven pixels across in this picture.
+            const int voxels = thing.size[0] * thing.size[1] * thing.size[2];
+            QVERIFY2(count >= 12 && count <= 49 * 3 * voxels, qPrintable(QString("%1 voxels: %2 pixels").arg(voxels).arg(count)));
+            QVERIFY2(red(pixelAt(*solid, view, with, thing.from[0] + (thing.size[0] - 1) / 2.0, thing.from[1] + (thing.size[1] - 1) / 2.0,
+                                 thing.from[2] + (thing.size[2] - 1) / 2.0)),
+                     qPrintable(QString::number(voxels)));
+            shown << count;
+        }
+        QVERIFY2(shown[0] < shown[1] && shown[1] < shown[2] && shown[4] < shown[3], qPrintable(QString("%1 %2 %3 %4 %5").arg(shown[0]).arg(shown[1]).arg(shown[2]).arg(shown[3]).arg(shown[4])));
+
+        // Two things far apart are each made ready by themselves: a voxel in
+        // one corner and one in the other show as the two they are.
+        scan::MarkBox one = markedBox(14, 1).first(), other = markedBox(34, 1).first();
+        const auto both = solid->mark(QList<scan::MarkBox>{one, other});
+        const QImage with = solid->render(view, both.get());
+        QVERIFY(red(pixelAt(*solid, view, with, 14, 14, 14)) && red(pixelAt(*solid, view, with, 34, 34, 34)));
+        QVERIFY(!red(pixelAt(*solid, view, with, 24, 24, 24)));
+        const int each = reds(solid->render(view, solid->mark(QList<scan::MarkBox>{one}).get()));
+        QVERIFY2(std::abs(reds(with) - 2 * each) <= each, qPrintable(QString("%1 %2").arg(reds(with)).arg(each)));
     }
 
     void aScanWithNothingToDrawIn3DSaysSo() {
@@ -9227,6 +9533,14 @@ private slots:
         QVERIFY(solid->render(view, nullptr, &stop).isNull());
         stop = false;
         QVERIFY(!solid->render(view, nullptr, &stop).isNull());
+        // So can making a scan ready, as when its window closes: what comes
+        // of it says that it was, and draws nothing.
+        stop = true;
+        const auto given = scan::Solid::prepare(balls(48, 48, {{24, 24, 24, 15}}), 0, 24000000, &stop);
+        QCOMPARE(given->problem(), QString("stopped"));
+        QVERIFY(!given->mark(markedBox(20, 4)));
+        stop = false;
+        QVERIFY(scan::Solid::prepare(balls(48, 48, {{24, 24, 24, 15}}), 0, 24000000, &stop)->problem().isEmpty());
     }
 
     void the3DPaneDrawsTheNewestViewAndEndsFine() {
@@ -9246,8 +9560,8 @@ private slots:
         QCOMPARE(view->image(), fine());
 
         // Turned sixty times at once, as by a quick drag, it draws a few
-        // pictures and not sixty, never one of a view that has gone by the
-        // time it would show, and ends on the fine one of the last view.
+        // pictures and not sixty: the quick one it had started, a quick one
+        // of the last view, and the fine one of that, which it ends on.
         const int before = view->pictures();
         for (int i = 0; i < 60; ++i) {
             view->turnBy(3, 1);
@@ -9288,20 +9602,15 @@ private slots:
         QCOMPARE(view->image(), fine());
 
         // What is marked is drawn too, once it is set.
-        auto mask = std::make_shared<QVector<quint8>>(64 * 64 * 64, 0);
-        for (int z = 28; z < 36; ++z)
-            for (int y = 28; y < 36; ++y)
-                for (int x = 28; x < 36; ++x)
-                    (*mask)[(z * 64 + y) * 64 + x] = 1;
         view->setCut(false);
         view->setGlass(true);
         QTRY_VERIFY(view->settled());
         const QImage glass = view->image();
-        view->setMask(mask);
+        view->setMarks(markedBox(28, 8));
         QVERIFY(!view->settled());
         QTRY_VERIFY(view->settled());
         QVERIFY(view->image() != glass);
-        view->setMask(nullptr);
+        view->setMarks({});
         QTRY_VERIFY(view->settled());
         QCOMPARE(view->image(), glass);
         view->setGlass(false);
@@ -9317,6 +9626,60 @@ private slots:
         // A new scan opens on the view every scan opens on.
         QCOMPARE(view->azimuth(), 35.0);
         QCOMPARE(view->image(), fine());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void the3DPaneKeepsDrawingWhileTheScanTurns() {
+        Shown shown(headNifti(64, 64, {0, 0, 0}, "head"));
+        QVERIFY(shown.ready());
+        auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
+        QVERIFY(view);
+        shown.backend.setLayout(2);
+        QTRY_VERIFY(view->settled());
+
+        // Turned a little every millisecond, far more often than a picture
+        // can be drawn, as a slow drag turns it: pictures keep coming while
+        // it turns, each of a view it has just been at, and none of them
+        // the fine one, which waits until it rests.
+        const int before = view->pictures();
+        int whileTurning = 0, fineOnes = 0;
+        QList<double> shownAt;
+        QTimer turner;
+        turner.setInterval(1);
+        connect(&turner, &QTimer::timeout, view, [&] { view->turnBy(1, 0); });
+        const auto counting = connect(view, &SolidItem::imageChanged, this, [&] {
+            ++whileTurning;
+            fineOnes += view->settled();
+            shownAt << view->azimuth();
+        });
+        turner.start();
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 600)
+            QTest::qWait(5);
+        turner.stop();
+        disconnect(counting);
+        QVERIFY2(whileTurning >= 5, qPrintable(QString::number(whileTurning)));
+        QCOMPARE(view->pictures() - before, whileTurning);
+        QCOMPARE(fineOnes, 0);
+        // They came all the while, not only at its end.
+        QVERIFY(shownAt.first() != shownAt.last());
+        QTRY_VERIFY(view->settled());
+        QCOMPARE(view->image(), finePicture(view, shown.backend));
+
+        // So does it when it turns by itself, in a window far larger than
+        // a quick picture of it is drawn at.
+        shown.window->resize(1600, 1000);
+        QTRY_VERIFY(view->settled());
+        const int resized = view->pictures();
+        view->setSpinning(true);
+        clock.restart();
+        while (clock.elapsed() < 600)
+            QTest::qWait(5);
+        const int spun = view->pictures() - resized;
+        view->setSpinning(false);
+        QVERIFY2(spun >= 3, qPrintable(QString::number(spun)));
+        QTRY_VERIFY(view->settled());
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
@@ -9810,6 +10173,53 @@ private slots:
         const QImage marked(dir.path() + "/marked.png");
         QVERIFY(qRed(marked.pixel(100, 80)) > qGreen(marked.pixel(100, 80)) + 60);
 
+        // What is marked is what is above zero, whatever it is there: a map
+        // of likelihoods below a half, or a label of 4, marks the voxels a
+        // one would, also where the two grids lie half a voxel apart.
+        auto cube = [&](const QString &name, float value, float shift) {
+            Volume v;
+            v.nx = v.ny = v.nz = 48, v.nt = 1;
+            v.voxels.fill(0, 48 * 48 * 48);
+            for (int z = 20; z < 26; ++z)
+                for (int y = 20; y < 26; ++y)
+                    for (int x = 20; x < 26; ++x)
+                        v.voxels[(z * 48 + y) * 48 + x] = value;
+            QByteArray bytes = niftiOf(v);
+            const float rows[3][4] = {{-1, 0, 0, shift}, {0, -1, 0, 0}, {0, 0, 1, 0}};
+            putSform(bytes, rows);
+            return write(dir.path() + "/" + name, bytes);
+        };
+        for (const float shift : {0.0f, 0.45f})
+            for (const float value : {1.0f, 0.4f, 4.0f, 1000.0f}) {
+                QVERIFY(cube("cube.nii", value, shift));
+                QVERIFY2(run({"render", head, dir.path() + "/cube.png", "--size", "120x120", "--mark", dir.path() + "/cube.nii", "--json"}, &out, &errors) == 0,
+                         errors.constData());
+                QVERIFY2(QJsonDocument::fromJson(out).object()["marked_voxels"].toInt() == 216,
+                         qPrintable(QString("%1 at %2: %3").arg(value).arg(shift).arg(QString::fromUtf8(out))));
+            }
+        // A sheet one voxel thick, lying exactly between two layers of the
+        // scan's voxels, covers half of each and most of none: nothing is
+        // marked, and what is said is that, not that the mask is empty.
+        {
+            Volume v;
+            v.nx = v.ny = v.nz = 48, v.nt = 1;
+            v.voxels.fill(0, 48 * 48 * 48);
+            for (int z = 20; z < 26; ++z)
+                for (int y = 20; y < 26; ++y)
+                    v.voxels[(z * 48 + y) * 48 + 22] = 1;
+            QByteArray bytes = niftiOf(v);
+            const float rows[3][4] = {{-1, 0, 0, 0.5f}, {0, -1, 0, 0}, {0, 0, 1, 0}};
+            putSform(bytes, rows);
+            QVERIFY(write(dir.path() + "/sheet.nii", bytes));
+            QCOMPARE(run({"render", head, dir.path() + "/sheet.png", "--mark", dir.path() + "/sheet.nii"}, &out, &errors), 1);
+            QVERIFY2(errors.contains("less than half of any voxel") && !errors.contains("Nothing in"), errors.constData());
+            QVERIFY(!QFile::exists(dir.path() + "/sheet.png"));
+        }
+        // Below zero is not above it.
+        QVERIFY(cube("cube.nii", -1, 0));
+        QCOMPARE(run({"render", head, dir.path() + "/cube.png", "--mark", dir.path() + "/cube.nii"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("above zero"), errors.constData());
+
         // What can't be drawn exits 1 and says why, and writes nothing.
         QCOMPARE(run({"render", dir.path() + "/thin.nii", dir.path() + "/no.png"}, &out, &errors), 1);
         QVERIFY2(errors.contains("too thin"), errors.constData());
@@ -10157,7 +10567,7 @@ private slots:
             if (!QTest::qWaitFor([&] { return view->settled(); }, 10000))
                 return false;
             const QImage with = view->image();
-            view->setMask(nullptr);
+            view->setMarks({});
             if (!QTest::qWaitFor([&] { return view->settled(); }, 10000))
                 return false;
             return view->image() != with;
@@ -10349,6 +10759,8 @@ private slots:
         volume.slice = 20;
         volume.seed[0] = 14, volume.seed[1] = 30, volume.seed[2] = 20;
         volume.tolerance = found->automatic;
+        volume.voxels = grown->count;
+        volume.shape = grown->shape;
         const sidecar::Entry ruler{0, 0, 20, {{1, 1}, {5, 5}}};
         QVERIFY(write(path + ".omari.json", sidecar::format({volume, ruler}, sidecar::gridOf(ball))));
 
@@ -10364,7 +10776,7 @@ private slots:
             atOpening = m.items();
             tableAtOpening = m.table();
             unsavedAtOpening = m.unsaved();
-            maskAtOpening = bool(m.grownMask());
+            maskAtOpening = bool(grownMask(m));
             if (removeAtOpening)
                 m.remove(0);
         });
@@ -10397,7 +10809,7 @@ private slots:
         QVERIFY(!m.unsaved());
         QVERIFY(!m.canUndo());
         QCOMPARE(grownChanged.size(), 1);
-        QVERIFY(m.grownMask() && m.grownMask()->at((qsizetype(20) * 48 + 30) * 40 + 14));
+        QVERIFY(grownMask(m) && grownMask(m)->at((qsizetype(20) * 48 + 30) * 40 + 14));
         QVERIFY(m.table().split('\n')[1].endsWith(QString::number(double(grown->count), 'f', 2)));
 
         // One removed before it arrived, and brought back, still gets its
@@ -10443,7 +10855,7 @@ private slots:
         QTRY_COMPARE(backend.fileName(), QString("other.nii"));
         QTest::qWait(300);
         QCOMPARE(m.count(), 0);
-        QVERIFY(!m.grownMask());
+        QVERIFY(!grownMask(m));
         disconnect(leave);
 
         // A file holds no more volumes than it is worth growing, and no
@@ -10463,6 +10875,230 @@ private slots:
         QCOMPARE(sidecar::parse(sidecar::format({wide, ruler}, g), g).skipped, 1);
         wide.tolerance = sidecar::maxTolerance;
         QCOMPARE(sidecar::parse(sidecar::format({wide, ruler}, g), g).skipped, 0);
+    }
+
+    void aSavedVolumeOfAnotherScanIsNotShown() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/ball.nii";
+        // A volume and a ruler saved beside a scan, which is then replaced
+        // by another on the same grid: the same patient at a later visit,
+        // where the ball has shrunk.
+        const Volume first = ballsIn(40, 48, 32, {1, 1, 1}, 100, {{14, 30, 20, 8, 200}});
+        const Volume later = ballsIn(40, 48, 32, {1, 1, 1}, 100, {{14, 30, 20, 5, 200}});
+        QVERIFY(write(path, niftiOf(first)));
+        QByteArray saved;
+        qint64 voxels = 0;
+        {
+            Backend backend;
+            backend.openPath(path);
+            QTRY_VERIFY(backend.loaded());
+            Measurements &m = *backend.measurements();
+            m.grow(0, 20, QPointF(14.5, 30.5));
+            m.growEnd();
+            QTRY_VERIFY(!m.growing());
+            QCOMPARE(m.count(), 1);
+            voxels = m.current()["count"].toLongLong();
+            m.add("ruler", 0, 20, {QPointF(1, 1), QPointF(5, 5)});
+            QCOMPARE(m.save(), QString("saved"));
+            QFile file(m.file());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            saved = file.readAll();
+            const QJsonObject kept = QJsonDocument::fromJson(saved).object()["measurements"].toArray()[0].toObject();
+            QCOMPARE(kept["voxels"].toInteger(), voxels);
+            QCOMPARE(kept["shape"].toString().size(), 16);
+        }
+        // Opened again as it is, the volume is the one that was saved.
+        {
+            Backend backend;
+            Measurements &m = *backend.measurements();
+            QSignalSpy unfitted(&m, &Measurements::unfitted);
+            backend.openPath(path);
+            QTRY_VERIFY(backend.loaded());
+            QTRY_VERIFY(m.count() == 2 && !m.items()[0].toMap().contains("pending"));
+            QCOMPARE(m.items()[0].toMap()["count"].toLongLong(), voxels);
+            QVERIFY(unfitted.isEmpty() && m.problem().isEmpty() && !m.unsaved() && !m.guarded());
+        }
+
+        QVERIFY(write(path, niftiOf(later)));
+        // The region grown from the same voxel in this scan is another, and
+        // a third of the size. It is not shown as what was measured: it is
+        // taken out as one that doesn't fit the scan, the window is told,
+        // the ruler stays, and the file is kept as it is until it is
+        // replaced on purpose.
+        const qint64 now = scan::grow(later, 14, 30, 20, 0, scan::flood(first, 14, 30, 20, 0)->automatic)->count;
+        QVERIFY2(now > 0 && now < voxels / 2, qPrintable(QString("%1 %2").arg(now).arg(voxels)));
+        {
+            Backend backend;
+            Measurements &m = *backend.measurements();
+            QSignalSpy unfitted(&m, &Measurements::unfitted);
+            QSignalSpy discarded(&m, &Measurements::discarded);
+            QList<qint64> sizesSeen;
+            connect(&m, &Measurements::changed, this, [&] {
+                for (const QVariant &item : m.items())
+                    if (item.toMap()["kind"].toString() == "volume" && !item.toMap().contains("pending"))
+                        sizesSeen << item.toMap()["count"].toLongLong();
+            });
+            backend.openPath(path);
+            QTRY_VERIFY(backend.loaded());
+            QTRY_COMPARE(unfitted.size(), 1);
+            QCOMPARE(unfitted[0][0].toInt(), 1);
+            // Whoever holds a place in the list is told which one went.
+            QCOMPARE(discarded.size(), 1);
+            QCOMPARE(discarded[0][0].toInt(), 0);
+            // Never, for a moment, was it in the list with the new number.
+            QVERIFY2(sizesSeen.isEmpty(), qPrintable(QString::number(sizesSeen.value(0))));
+            QCOMPARE(m.count(), 1);
+            QCOMPARE(m.items()[0].toMap()["kind"].toString(), QString("ruler"));
+            QCOMPARE(m.problem(), QString("partial"));
+            QCOMPARE(m.skipped(), 1);
+            QVERIFY(m.guarded() && !m.unsaved() && !m.canUndo() && !grownMask(m));
+            QCOMPARE(m.save(), QString("guarded"));
+            QFile file(m.file());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), saved);
+        }
+        // The terminal says the same, lists only the ruler, and draws no
+        // outline of it on the slice.
+        QByteArray out, errors;
+        QCOMPARE(runOmari({"measurements", path, "--json"}, &out, &errors), 0);
+        const QJsonObject listed = QJsonDocument::fromJson(out).object();
+        QCOMPARE(listed["skipped"].toInt(), 1);
+        QCOMPARE(listed["measurements"].toArray().size(), 1);
+        QCOMPARE(listed["measurements"].toArray()[0].toObject()["kind"].toString(), QString("ruler"));
+        QVERIFY2(errors.contains("1 of the measurements") && errors.contains("don't fit the scan"), errors.constData());
+        QCOMPARE(runOmari({"measurements", path}, &out, &errors), 0);
+        QVERIFY2(!out.contains("volume from voxel") && out.contains("ruler on axial slice 21"), out.constData());
+        QCOMPARE(runOmari({"export", path, dir.path() + "/slice.png", "--slice", "21", "--annotate", "--json"}, &out, &errors), 0);
+        QVERIFY2(errors.contains("don't fit the scan"), errors.constData());
+        QCOMPARE(QJsonDocument::fromJson(out).object()["measurements"].toInt(), 1);
+        // And what describes the scan counts the same.
+        QCOMPARE(runOmari({"info", path, "--json"}, &out, &errors), 0);
+        const QJsonObject described = QJsonDocument::fromJson(out).object()["measurements"].toObject();
+        QCOMPARE(described["count"].toInt(), 1);
+        QCOMPARE(described["error"].toString(), QString("partial"));
+
+        // In the window it is said as any measurement that doesn't fit.
+        Shown shown(niftiOf(later), "ball.nii");
+        QVERIFY(write(shown.dir.path() + "/ball.nii.omari.json", saved));
+        shown.backend.openPath(shown.dir.path() + "/other.nii");
+        shown.backend.openPath(shown.dir.path() + "/ball.nii");
+        QVERIFY(shown.ready());
+        QTRY_COMPARE(shown.window->property("notice").toString(),
+                     QString("1 saved measurement doesn't fit this scan and isn't shown."));
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void aThinThingAtTheEndOfTheScanIsNotGivenWhatLiesBesideIt() {
+        // A sheet three voxels thick, of 100 in 500, right through the
+        // scan: in the middle of it, and a voxel or two from its end, where
+        // nothing lies beyond the voxels beside the sheet for them to be
+        // held against. It is the sheet either way, and none of the 500.
+        for (const int from : {10, 2, 1, 0, 25, 26, 27}) {
+            Volume v = ballsIn(30, 30, 30, {1, 1, 1}, 500, {});
+            for (int z = 0; z < 30; ++z)
+                for (int y = 0; y < 30; ++y)
+                    for (int x = from; x < from + 3; ++x)
+                        v.voxels[(qsizetype(z) * 30 + y) * 30 + x] = 100;
+            const auto flood = scan::flood(v, from + 1, 15, 15, 0);
+            QVERIFY2(flood->automatic >= 0, qPrintable(QString::number(from)));
+            const auto region = scan::grownAt(v, *flood, flood->automatic);
+            const scan::RegionStats stats = scan::grownStats(v, *region, 0);
+            QVERIFY2(region->count == 2700 && stats.max == 100,
+                     qPrintable(QString("from %1: %2 voxels, max %3").arg(from).arg(region->count).arg(stats.max)));
+        }
+    }
+
+    void aToleranceGrowsTheSameRegionHoweverItIsGiven() {
+        // A box of 1 in -1, with a slab of 2 through it: steps of exactly
+        // 1 and 2 between values, as a label map has. The steps a region
+        // may cross are held as floats, and a tolerance a hair under one of
+        // them as a double is that step as a float.
+        Volume v = ballsIn(40, 40, 40, {1, 1, 1}, -1, {});
+        for (int z = 7; z <= 32; ++z)
+            for (int y = 7; y <= 32; ++y)
+                for (int x = 7; x <= 32; ++x)
+                    v.voxels[(qsizetype(z) * 40 + y) * 40 + x] = z >= 15 && z <= 24 ? 2 : 1;
+        // The tolerance worked out, given back by hand, grows the region it
+        // was worked out for: that is how a saved volume is grown again.
+        for (const int z : {10, 20}) {
+            const auto flood = scan::flood(v, 20, 20, z, 0);
+            if (flood->automatic < 0)
+                continue;
+            const auto worked = scan::grownAt(v, *flood, flood->automatic);
+            const auto again = scan::grow(v, 20, 20, z, 0, worked->tolerance);
+            QCOMPARE(again->count, worked->count);
+            QCOMPARE(again->shape, worked->shape);
+            QCOMPARE(again->tolerance, worked->tolerance);
+        }
+        // And two numbers that are one float are one tolerance, whichever
+        // way the region is come by.
+        const auto whole = scan::flood(v, 20, 20, 10, 0);
+        for (const double step : {0.125, 0.25, 0.5, 1.0}) {
+            const double under = std::nextafter(step, 0.0);
+            QCOMPARE(double(float(under)), step);
+            const auto a = scan::grow(v, 20, 20, 10, 0, under), b = scan::grow(v, 20, 20, 10, 0, step);
+            const auto c = scan::grownAt(v, *whole, under), d = scan::grownAt(v, *whole, step);
+            QCOMPARE(a->count, b->count);
+            QCOMPARE(c->count, b->count);
+            QCOMPARE(d->count, b->count);
+            QCOMPARE(a->shape, b->shape);
+            QCOMPARE(c->shape, d->shape);
+        }
+    }
+
+    void aMeasurementStartedWhileAVolumeIsSoughtIsLeftAlone() {
+        QTemporaryDir dir;
+        // A scan large enough that looking for a volume in it takes a while.
+        QVERIFY(write(dir.path() + "/large.nii", niftiOf(ballsIn(96, 96, 96, {1, 1, 1}, 100, {{48, 48, 48, 34, 200}}))));
+        Backend backend;
+        backend.openPath(dir.path() + "/large.nii");
+        QTRY_VERIFY(backend.loaded());
+        Measurements &m = *backend.measurements();
+        QSignalSpy failed(&m, &Measurements::growFailed);
+
+        // A click for a volume, and before it is found, another tool: an
+        // angle's first arm. The volume is given up. It doesn't arrive in
+        // the middle of the angle, take the selection from it, and leave
+        // one step of undo to take back both.
+        m.grow(0, 48, QPointF(48.5, 48.5));
+        QVERIFY(m.growing());
+        const int angle = m.add("angle", 0, 48, {QPointF(10, 10), QPointF(20, 10)});
+        m.setUnfinished(angle);
+        QVERIFY(!m.growing());
+        QTest::qWait(1500);
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.unfinished(), angle);
+        QCOMPARE(m.selected(), angle);
+        QCOMPARE(failed.size(), 0);
+        m.movePoint(angle, 2, QPointF(20, 20));
+        m.setUnfinished(-1);
+        QCOMPARE(m.current()["kind"].toString(), QString("angle"));
+        QVERIFY(std::abs(m.current()["degrees"].toDouble() - 90) < 0.01);
+        m.undo();
+        QCOMPARE(m.count(), 0);
+        m.redo();
+        QCOMPARE(m.count(), 1);
+        QVERIFY(std::abs(m.current()["degrees"].toDouble() - 90) < 0.01);
+
+        // One that was found already, and is still held, stays as it is
+        // when a ruler is started: each is a step of its own.
+        m.clear();
+        m.grow(0, 48, QPointF(48.5, 48.5));
+        QTRY_COMPARE(m.count(), 1);
+        QVERIFY(m.growing());
+        const double size = m.current()["size"].toDouble();
+        m.add("ruler", 0, 48, {QPointF(1, 1), QPointF(5, 5)});
+        QVERIFY(!m.growing());
+        QCOMPARE(m.count(), 2);
+        QCOMPARE(m.current()["kind"].toString(), QString("ruler"));
+        QTest::qWait(300);
+        QCOMPARE(m.count(), 2);
+        QCOMPARE(m.items()[0].toMap()["size"].toDouble(), size);
+        m.undo();
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.current()["kind"].toString(), QString("volume"));
+        m.undo();
+        QCOMPARE(m.count(), 0);
     }
 
     void aLargeVolumeIsDraggedWithoutHoldingTheWindow() {
@@ -10493,7 +11129,7 @@ private slots:
         m.growEnd();
         QVERIFY(m.growing());
         QTRY_VERIFY(!m.growing());
-        QVERIFY(std::abs(m.current()["tolerance"].toDouble() - worked * 0.7) < 1e-9 * worked);
+        QVERIFY(std::abs(m.current()["tolerance"].toDouble() - worked * 0.7) < 1e-6 * worked);
         QVERIFY2(changed.size() >= 1 && changed.size() <= 2, qPrintable(QString::number(changed.size())));
         QCOMPARE(m.count(), 1);
         // The whole press is one step to take back.
@@ -10514,13 +11150,13 @@ private slots:
             m.growTo(Measurements::growReach * part);
             QTest::qWait(60);
         }
-        QTRY_VERIFY(std::abs(m.current()["tolerance"].toDouble() - worked * 0.6) < 1e-9 * worked);
+        QTRY_VERIFY(std::abs(m.current()["tolerance"].toDouble() - worked * 0.6) < 1e-6 * worked);
         QCOMPARE(grownChanged.size(), 0);
-        QVERIFY(!m.grownMask());
+        QVERIFY(!grownMask(m));
         m.growEnd();
         QTRY_VERIFY(!m.growing());
         QCOMPARE(grownChanged.size(), 1);
-        QVERIFY(m.grownMask() && m.grownMask()->at((qsizetype(48) * 96 + 48) * 96 + 48));
+        QVERIFY(grownMask(m) && grownMask(m)->at((qsizetype(48) * 96 + 48) * 96 + 48));
 
         // A press dropped while its region is being put together leaves
         // nothing behind.
@@ -10548,7 +11184,11 @@ private slots:
             volume.kind = 3;
             volume.slice = s[2];
             std::copy_n(s.data(), 3, volume.seed);
-            volume.tolerance = scan::flood(v, s[0], s[1], s[2], 0)->automatic;
+            const auto found = scan::flood(v, s[0], s[1], s[2], 0);
+            const auto grown = scan::grownAt(v, *found, found->automatic);
+            volume.tolerance = found->automatic;
+            volume.voxels = grown->count;
+            volume.shape = grown->shape;
             QVERIFY(write(path + ".omari.json", sidecar::format({volume}, sidecar::gridOf(v))));
         }
         auto at = [](const std::array<int, 3> &s) { return (qsizetype(s[2]) * 48 + s[1]) * 40 + s[0]; };
@@ -10557,7 +11197,7 @@ private slots:
         // Whoever shows the mask takes it whenever it is said to have
         // changed, and has no other way to know.
         std::shared_ptr<const QVector<quint8>> taken;
-        connect(&m, &Measurements::grownChanged, this, [&] { taken = m.grownMask(); });
+        connect(&m, &Measurements::grownChanged, this, [&] { taken = grownMask(m); });
         for (int round = 0; round < 6; ++round) {
             const int i = round % 2;
             backend.openPath(dir.path() + QString("/%1.nii").arg(i));

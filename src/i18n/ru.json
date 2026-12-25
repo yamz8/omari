@@ -182,6 +182,8 @@
   "No measurements to save": "Нет измерений для сохранения",
   "Not in the file": "Нет в файле",
   "Nothing stands out to measure there: drag away from the click to take in more by hand": "Там нечего выделить для измерения: тяните от места щелчка, чтобы захватить больше вручную",
+  "That is as much as one volume takes in": "Больше один объём не охватывает",
+  "Nothing to measure there: it is one value on and on through the scan": "Там нечего измерять: одно значение тянется через весь снимок",
   "Omari can't read %1 files yet.": "Omari пока не читает файлы %1.",
   "One plane": "Одна плоскость",
   "One plane, or all three": "Одна плоскость или все три",

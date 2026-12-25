@@ -164,6 +164,8 @@
   "No measurements to save": "Ingen målinger å lagre",
   "Not in the file": "Ikke i filen",
   "Nothing stands out to measure there: drag away from the click to take in more by hand": "Ingenting skiller seg ut til måling der: dra bort fra klikket for å ta med mer selv",
+  "That is as much as one volume takes in": "Mer rommer ikke ett volum",
+  "Nothing to measure there: it is one value on and on through the scan": "Ingenting å måle der: det er én verdi som fortsetter gjennom hele skanningen",
   "Omari can't read %1 files yet.": "Omari kan ikke lese %1-filer ennå.",
   "One plane": "Ett plan",
   "One plane, or all three": "Ett plan eller alle tre",

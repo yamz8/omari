@@ -134,19 +134,19 @@ With a tool on, a click on a measurement's label or handle selects it, and its h
 
 ## 12. Measure a volume
 
-`Shift+G` measures the volume of a whole thing from one click inside it. A region grows from the voxel you click, through its neighbors and on through the slices above and below, for as long as each voxel is like the one before; it stops at the edge of the thing, and what it took is the volume. Here one click inside the tumor, on the slice under the regions, gives 84.3 cm³: 84,279 voxels, with a mean of 203 (SD 24.9) and values from 95 to 296.
+`Shift+G` measures the volume of a whole thing from one click inside it. A region grows from the voxel you click, through its neighbors and on through the slices above and below, for as long as each voxel is like the one before; it stops at the edge of the thing, and what it took is the volume. Here one click inside the tumor, on the slice under the regions, gives ≈ 87.2 cm³: 87,194 voxels, with a mean of 203 (SD 26.7) and values from 62 to 314. The ≈ is there because it is an estimate: a voxel on the tumor's edge holds part of it, and counts whole when its value is nearer the tumor's than what lies beyond.
 
-![The three planes through the tumor, its volume outlined and filled in each, labelled 84.3 cm³](demo/15-volume.png)
+![The three planes through the tumor, its volume outlined and filled in each, labelled ≈ 87.2 cm³](demo/15-volume.png)
 
-The volume is outlined on every slice it crosses, in all three planes, and labelled on the slices through the voxel it grew from, where the crosshair is. It takes in more than the ellipse of step 11 did, the bright rim of the tumor as well as its even middle, so its values spread wider (SD 24.9 against 12.3).
+The volume is outlined on every slice it crosses, in all three planes, and labelled on the slices through the voxel it grew from, where the crosshair is. It takes in more than the ellipse of step 11 did, the bright rim of the tumor as well as its even middle, so its values spread wider (SD 26.7 against 12.3).
 
-To set by hand how much it takes in, hold the press and drag: the further from the click, the more, and back toward the click, less. Where nothing stands out, as in white matter that runs on without an edge, a click adds nothing and Omari says so; a drag still grows a region there. A click inside a volume that is already measured selects it.
+To set by hand how much it takes in, hold the press and drag: the further from the click, the more, and back toward the click, less. It stops growing at a third of the scan or 1.5 million voxels, and says so when a drag reaches that. Where nothing stands out, as in white matter that runs on without an edge, a click adds nothing and Omari says so; a drag still grows a region there. A click inside a volume that is already measured selects it.
 
 A volume is kept with the other measurements, saved with `Ctrl+S` as the voxel it grew from, and copied with `Ctrl+C` as a row of its own, the table gaining a column for its size:
 
 | Kind | Plane | Slice | Volume | Length (mm) | Angle (°) | Mean | SD | Min | Max | Area (mm²) | Voxels | Grown volume (mm³) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| volume | axial | 197 | 1 | | | 203.2974644 | 24.89636332 | 95 | 296 | | 84279 | 84279.11 |
+| volume | axial | 197 | 1 | | | 202.6655045 | 26.69214128 | 62 | 314 | | 87194 | 87194.11 |
 
 This is an estimate from the edges in one scan, not an outline a radiologist drew. Look at where it lies in all three planes before using the number: where a thing shades into the tissue beside it, the region can stop short or run out into it.
 
@@ -252,19 +252,28 @@ With `--grow`, `stats` measures a volume instead, grown from one voxel as `Shift
 
 ```console
 $ omari stats tumor.nii.gz --grow 63,166,197
-84279 voxels, 84.28 cm3 (84279.1 mm3) grown from voxel 63,166,197 at tolerance 2.59368 (worked out from the scan)
-Mean 203.297, sd 24.8964, min 95, max 296
+87194 voxels, 87.19 cm3 (87194.1 mm3) grown from voxel 63,166,197 at tolerance 2.59368 (worked out from the scan)
+Mean 202.666, sd 26.6921, min 62, max 314
 ```
 
 The tolerance is how large a step from one voxel's value to the next the region may cross, in the scan lightly smoothed. Omari works it out from the scan, as the largest before the region breaks out into what lies around it, and `--tolerance` sets it by hand. How much rests on it shows here: a little less changes little, and a little more takes in a good part of the brain.
 
 ```console
 $ omari stats tumor.nii.gz --grow 63,166,197 --tolerance 2
-81535 voxels, 81.54 cm3 (81535.1 mm3) grown from voxel 63,166,197 at tolerance 2
-Mean 203.113, sd 24.4621, min 95, max 296
+85483 voxels, 85.48 cm3 (85483.1 mm3) grown from voxel 63,166,197 at tolerance 2
+Mean 202.567, sd 26.3448, min 62, max 311
 $ omari stats tumor.nii.gz --grow 63,166,197 --tolerance 3
-577765 voxels, 577.77 cm3 (577765.8 mm3) grown from voxel 63,166,197 at tolerance 3
-Mean 287.885, sd 50.3049, min 95, max 436
+630317 voxels, 630.32 cm3 (630317.8 mm3) grown from voxel 63,166,197 at tolerance 3
+Mean 285.785, sd 50.4501, min 23, max 469
+```
+
+A region stops growing at a third of the scan or 1.5 million voxels, before its edge voxels and what it encloses are counted in. Asked for a tolerance that would take it further, it stops there and says that what it gives is the region of a smaller one, on stderr and on the line with the number; with `--json`, `capped` is true and `tolerance_asked` has what was given:
+
+```console
+$ omari stats tumor.nii.gz --grow 63,166,197 --tolerance 50
+omari: The region was stopped at the most voxels one thing takes, at tolerance 4.35937 and not the 50 asked for.
+834572 voxels, 834.57 cm3 (834573.1 mm3) grown from voxel 63,166,197 at tolerance 4.35937 (stopped at the most voxels one thing takes, at tolerance 4.35937 and not the 50 asked for)
+Mean 276.692, sd 53.6018, min 1, max 469
 ```
 
 Where nothing stands out, as in the white matter of step 11, it exits 1 and says so:
@@ -290,7 +299,7 @@ Wrote head.png: 640 x 640, cut, from 235 degrees around and 32 above
 
 ![The head in 3D from behind, cut open down to the tumor, written by that command](demo/cli-render.png)
 
-`--style` is `cut`, `whole`, `see-through` or `cut-see-through`, `--zoom` enlarges, and `--window` and `--level` set the range of values the cut faces show. `--mark` takes a second scan, such as a segmentation, and draws its voxels above zero in a highlight color; the volumes measured in the window aren't drawn.
+`--style` is `cut`, `whole`, `see-through` or `cut-see-through`, `--zoom` enlarges, and `--window` and `--level` set the range of values the cut faces show. `--mark` takes a second scan, such as a segmentation, and draws its voxels above zero, whatever their value, in a highlight color; the volumes measured in the window aren't drawn.
 
 `--annotate` makes `export` draw the measurements saved beside the scan, as `Shift+E` does. `omari measurements` lists them with their numbers, and `omari register` fits one scan to another, as `F` does.
 

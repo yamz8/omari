@@ -164,6 +164,8 @@
   "No measurements to save": "Nincs mentendő mérés",
   "Not in the file": "Nincs a fájlban",
   "Nothing stands out to measure there: drag away from the click to take in more by hand": "Ott semmi sem különül el mérhetően: húzzon a kattintástól kifelé, hogy kézzel többet fogjon be",
+  "That is as much as one volume takes in": "Egy térfogat ennél többet nem foglal magába",
+  "Nothing to measure there: it is one value on and on through the scan": "Ott nincs mit mérni: egyetlen érték húzódik végig a felvételen",
   "Omari can't read %1 files yet.": "Az Omari még nem tud %1 fájlokat olvasni.",
   "One plane": "Egy sík",
   "One plane, or all three": "Egy sík vagy mindhárom",

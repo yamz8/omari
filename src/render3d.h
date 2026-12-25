@@ -2,6 +2,7 @@
 
 #include <QColor>
 #include <QImage>
+#include <QList>
 #include <QPointF>
 #include <QSize>
 #include <QString>
@@ -52,7 +53,15 @@ struct Compass {
 };
 Compass compass(double azimuth, double elevation);
 
-// Voxels to draw in the highlight color, made ready for drawing.
+// Voxels to draw in the highlight color: a box of the scan's grid, by its
+// first voxel and its size, and a byte for each voxel of the box, x fastest,
+// nonzero where marked. As scan::Grown keeps a region.
+struct MarkBox {
+    int from[3] = {0, 0, 0};
+    int size[3] = {0, 0, 0};
+    QVector<quint8> mask;
+};
+// They made ready for drawing.
 class Marked;
 
 // One volume of a scan made ready for drawing in 3D, once: its surface, the
@@ -63,17 +72,29 @@ class Solid {
 public:
     // Safe off the GUI thread; it hands parts of its work to the global
     // thread pool and waits for them, so it must not run on that pool.
-    static std::shared_ptr<const Solid> prepare(std::shared_ptr<const Volume> volume, int time = 0);
+    // A scan of more voxels than `mostCells` is drawn from a coarser grid
+    // (see render3d.cpp); the default is what a ray gets through in time.
+    // Told to stop through `cancel`, it gives up soon, and what it returns
+    // has the problem "stopped" and is of no use.
+    static std::shared_ptr<const Solid> prepare(std::shared_ptr<const Volume> volume, int time = 0, qint64 mostCells = 24000000,
+                                                const std::atomic_bool *cancel = nullptr);
     ~Solid();
 
     // Why there is nothing to draw: "thin" for a scan of fewer than 8 voxels
-    // along an axis, "empty" for one with no patient to tell from the air.
-    // Empty when there is a picture.
+    // along an axis, "empty" for one with no patient to tell from the air,
+    // "stopped" for one whose making ready was told to stop. Empty when
+    // there is a picture.
     QString problem() const;
     const Volume &volume() const;
 
-    // The voxels of `mask` (the scan's grid, x fastest, nonzero inside) made
-    // ready for drawing. Null for a mask of another size or with nothing in it.
+    // The voxels of the boxes made ready for drawing, each box by itself:
+    // what it takes is by the size of each, not of the scan, however far
+    // apart they lie. Null where no box of them lies in the scan with a
+    // voxel marked.
+    std::shared_ptr<const Marked> mark(const QList<MarkBox> &boxes) const;
+    // The same for the voxels of `mask` (the scan's grid, x fastest, nonzero
+    // inside), as one box around them all. Null for a mask of another size
+    // or with nothing in it.
     std::shared_ptr<const Marked> mark(const std::shared_ptr<const QVector<quint8>> &mask) const;
 
     // The picture. Rows are drawn across the global thread pool, as prepare

@@ -164,6 +164,8 @@
   "No measurements to save": "Ei tallennettavia mittauksia",
   "Not in the file": "Ei tiedostossa",
   "Nothing stands out to measure there: drag away from the click to take in more by hand": "Siinä ei erotu mitään mitattavaa: vedä napsautuskohdasta poispäin ja rajaa enemmän käsin",
+  "That is as much as one volume takes in": "Tämän enempää yksi tilavuus ei kata",
+  "Nothing to measure there: it is one value on and on through the scan": "Siellä ei ole mitattavaa: sama arvo jatkuu läpi koko kuvauksen",
   "Omari can't read %1 files yet.": "Omari ei vielä osaa lukea %1-tiedostoja.",
   "One plane": "Yksi taso",
   "One plane, or all three": "Yksi taso tai kaikki kolme",

@@ -155,6 +155,8 @@
   "No measurements to save": "沒有可儲存的測量結果",
   "Not in the file": "檔案中未提供",
   "Nothing stands out to measure there: drag away from the click to take in more by hand": "該處沒有可單獨測量的對象：從點選處向外拖曳，手動涵蓋更多",
+  "That is as much as one volume takes in": "一個體積最多只能包含這麼多",
+  "Nothing to measure there: it is one value on and on through the scan": "那裡沒有可測量的東西：同一個值貫穿整個掃描",
   "Omari can't read %1 files yet.": "Omari 尚無法讀取 %1 檔案。",
   "One plane": "單一平面",
   "One plane, or all three": "單一或全部三個切面方向",

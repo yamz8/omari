@@ -164,6 +164,8 @@
   "No measurements to save": "Pole mõõtmisi, mida salvestada",
   "Not in the file": "Failis puudub",
   "Nothing stands out to measure there: drag away from the click to take in more by hand": "Seal ei eristu midagi mõõdetavat: lohista klõpsust eemale, et haarata käsitsi rohkem",
+  "That is as much as one volume takes in": "Rohkem üks ruumala ei haara",
+  "Nothing to measure there: it is one value on and on through the scan": "Seal pole midagi mõõta: üks ja sama väärtus jätkub läbi kogu uuringu",
   "Omari can't read %1 files yet.": "Omari ei oska veel %1-faile lugeda.",
   "One plane": "Üks tasand",
   "One plane, or all three": "Üks tasand või kõik kolm",

@@ -155,6 +155,8 @@
   "No measurements to save": "保存する計測がありません",
   "Not in the file": "ファイルに情報なし",
   "Nothing stands out to measure there: drag away from the click to take in more by hand": "そこには計測できるまとまりがありません: クリック位置から外側へドラッグして手動で範囲を広げてください",
+  "That is as much as one volume takes in": "1 つの体積で取り込めるのはここまでです",
+  "Nothing to measure there: it is one value on and on through the scan": "そこには測るものがありません: 同じ値がスキャン全体に続いています",
   "Omari can't read %1 files yet.": "Omari はまだ %1 ファイルを読み込めません。",
   "One plane": "1 断面",
   "One plane, or all three": "1 断面、または全 3 断面",

@@ -22,6 +22,9 @@ QList<sidecar::Entry> Measurements::entries() const {
             std::copy_n(m.seed, 3, e.seed);
             e.time = m.grownIn;
             e.tolerance = m.tolerance;
+            // One still awaited is as the file has it.
+            e.voxels = m.awaited ? m.savedVoxels : qint64(m.grown->count);
+            e.shape = m.awaited ? m.savedShape : m.grown->shape;
         }
         out << e;
     }
@@ -35,10 +38,9 @@ bool Measurements::unsaved() const {
 void Measurements::reload() {
     dropGrowing();
     dropSaved();
-    // The regions the mask was made of are the last scan's.
+    // The regions that were said are the last scan's.
     const bool masked = !m_masked.isEmpty();
     m_masked.clear();
-    m_mask.reset();
     m_list.clear();
     m_undo.clear();
     m_redo.clear();
@@ -48,6 +50,7 @@ void Measurements::reload() {
     m_saved.clear();
     m_problem.clear();
     m_skipped = 0;
+    m_unfitted = false;
     m_file.clear();
     if (m_backend->m_volume) {
         m_file = sidecar::pathFor(m_backend->m_path, m_backend->m_seriesFolder, m_backend->m_seriesId);
@@ -70,6 +73,8 @@ void Measurements::reload() {
             if (m.kind == Kind::Volume) {
                 m.awaited = ++m_lastAwaited;
                 m.grown = nothingGrown();
+                m.savedVoxels = e.voxels;
+                m.savedShape = e.shape;
             }
             compute(m);
             m_list << m;
@@ -79,7 +84,7 @@ void Measurements::reload() {
         m_saved = read.entries;
     }
     emit changed();
-    // The mask of the last scan's volumes is gone, whatever this one has.
+    // The last scan's volumes are gone, whatever this one has.
     if (masked)
         emit grownChanged();
     growSaved();
@@ -123,6 +128,7 @@ QString Measurements::save(bool replace) {
     m_saved = list;
     m_problem.clear();
     m_skipped = 0;
+    m_unfitted = false;
     if (m_backend->m_error == "save-measurements") {
         m_backend->m_error.clear();
         m_backend->m_errorDetail.clear();

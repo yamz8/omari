@@ -84,7 +84,9 @@ class Measurements : public QObject {
     Q_PROPERTY(QString file READ file NOTIFY changed)
     // Why the file couldn't be read when the scan opened, as a code of
     // sidecar::Read, with how many measurements it skipped; empty when it
-    // was read or there was none.
+    // was read or there was none. A saved volume that comes out as another
+    // region when it is grown again counts among the skipped, once it has
+    // been: `unfitted` then says so.
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
     Q_PROPERTY(int skipped READ skipped NOTIFY changed)
     // Whether saving would replace a file that couldn't be read whole, which
@@ -117,6 +119,11 @@ public:
         // grown again: what the region that arrives is known by, in this
         // list and in what undo keeps.
         int awaited = 0;
+        // For one still awaited: how many voxels its region held when it
+        // was saved, and its shape, which the region that arrives is held
+        // against (sidecar::fits).
+        qint64 savedVoxels = 0;
+        QString savedShape;
     };
 
     explicit Measurements(Backend *backend);
@@ -137,13 +144,13 @@ public:
     int skipped() const { return m_skipped; }
     bool guarded() const { return !m_problem.isEmpty(); }
     bool growing() const { return m_held || m_growWatcher || m_shapeWatcher; }
-    // Every voxel inside any volume, for whatever shows the scan in three
-    // dimensions: one byte per voxel of the scan's grid, x fastest as
-    // Volume::voxels has one volume, nonzero inside. Null when there are no
-    // volumes. Put together when first asked for after a change, and it
-    // doesn't change while a press is growing one: grownChanged comes when
-    // the press is over, so that a drag doesn't have it made at every step.
-    std::shared_ptr<const QVector<quint8>> grownMask() const;
+    // The regions of the volumes, for whatever shows the scan in three
+    // dimensions: each as it is kept, a box of the grid (grow.h), so that
+    // nothing the size of the scan is made of them. Without those still
+    // awaited, and they don't change while a press is growing one:
+    // grownChanged comes when the press is over, so that a drag doesn't
+    // have them taken at every step.
+    QList<std::shared_ptr<const scan::Grown>> grownRegions() const { return m_masked; }
 
     // Adds a ruler, an angle or a region on a plane's slice and selects it,
     // and returns its index, or -1 for any other kind. Points missing
@@ -231,8 +238,20 @@ signals:
     // Nothing was added for the last press: `reason` is the flood's failure,
     // or "second" for a press where the second scan shows.
     void growFailed(const QString &reason);
-    // What grownMask gives has changed.
+    // A saved volume that turned out not to fit the scan was taken out of
+    // the list at this place, and what came after it is one place earlier.
+    void discarded(int index);
+    // What grownRegions gives has changed.
     void grownChanged();
+    // The press was dragged further than a flood takes: the region is as
+    // large as one gets, and stays so however far the drag goes on. Said
+    // once for a press.
+    void growCapped();
+    // The volumes saved beside the scan have all been grown again, and
+    // some came out as other regions than were saved, as from a scan that
+    // was replaced by another on the same grid: they were taken out of the
+    // list, and `skipped` now counts them.
+    void unfitted(int skipped);
 
 private:
     // Works out a measurement's numbers from its points.
@@ -259,8 +278,10 @@ private:
     // Shows the flood's region at the tolerance the press asks for, as a new
     // measurement or as the one it already made.
     void showGrown();
-    // The tolerance the press asks for now, or below 0 for none.
-    double askedTolerance() const;
+    // The tolerance the press asks for now, or below 0 for none. `beyond`
+    // is set where it asks for more than the flood takes, and gets the
+    // most there is.
+    double askedTolerance(bool *beyond = nullptr) const;
     // Makes a region of the flood the measurement of the press.
     void place(const std::shared_ptr<const scan::Grown> &grown);
     // Grows the next volume read from beside the scan that still has no
@@ -269,13 +290,16 @@ private:
     void growSaved();
     // Stops that, as when another scan opens.
     void dropSaved();
+    // Takes a volume that was awaited out of every list, without a step
+    // to take back: it was never one of this scan's.
+    void discard(int awaited);
     // A region for a volume that has none yet: no voxels anywhere.
     static std::shared_ptr<const scan::Grown> nothingGrown();
     // The press is over and the flood answered: says so if nothing came of it.
     void finishGrowing();
     // Forgets the press and the flood, and stops one still running.
     void dropGrowing();
-    // Says so when the volumes are no longer the ones grownMask was made of.
+    // Says so when the volumes are no longer the ones grownRegions gave.
     void noteGrown();
 
     Backend *m_backend;
@@ -310,6 +334,10 @@ private:
     QFutureWatcher<std::shared_ptr<const scan::Grown>> *m_savedWatcher = nullptr;
     std::shared_ptr<std::atomic_bool> m_savedCancel;
     int m_lastAwaited = 0;
+    // Whether a saved volume was discarded since the last was said.
+    bool m_unfitted = false;
+    // Whether the press has been told that it reached the most.
+    bool m_cappedSaid = false;
     // The press that asked for it: where, whether it is still held, and how
     // far the pointer has been dragged, below 0 until it has.
     int m_growPlane = 0;
@@ -320,9 +348,8 @@ private:
     // measurement made of it, or -1.
     std::shared_ptr<const scan::Flood> m_flood;
     int m_grownIndex = -1;
-    // The volumes' regions as grownMask last gave them, and that mask. Held,
-    // not just pointed at: a region freed and another made in its place
-    // would otherwise pass for the same one.
+    // The volumes' regions as grownChanged last said them. Held, not just
+    // pointed at: a region freed and another made in its place would
+    // otherwise pass for the same one.
     QList<std::shared_ptr<const scan::Grown>> m_masked;
-    mutable std::shared_ptr<const QVector<quint8>> m_mask;
 };

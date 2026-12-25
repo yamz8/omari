@@ -18,9 +18,10 @@ class Backend;
 
 // Draws the open scan in 3D: its surface, cut open at the point the three
 // planes share, which can be turned and zoomed. The picture is drawn on a
-// worker thread and never holds up the window: a coarse one at once while
-// the view moves, and a fine one when it rests. The newest view wins, and a
-// picture of an older one is dropped.
+// worker thread and never holds up the window: coarse ones one after another
+// while the view moves, each of the view as it was when it was started, and
+// a fine one when it rests. A fine picture of a view that has gone is
+// dropped.
 class SolidItem : public QQuickPaintedItem {
     Q_OBJECT
     // The scan, its point and its brightness and contrast are the backend's.
@@ -81,13 +82,14 @@ public:
     bool settled() const { return m_settled; }
     // The picture that shows; null until the first is drawn.
     QImage image() const { return m_image; }
-    // How many pictures have been shown: far fewer than views asked for
-    // while the scan turns, since only the newest view is ever drawn.
+    // How many pictures have been shown: fewer than views asked for while
+    // the scan turns, since one is drawn at a time and the next is of the
+    // newest view.
     int pictures() const { return m_pictures; }
 
-    // The voxels to draw in the highlight color: on the scan's grid, x
-    // fastest, nonzero inside. Null for none.
-    void setMask(std::shared_ptr<const QVector<quint8>> mask);
+    // The voxels to draw in the highlight color, as boxes of the scan's
+    // grid (see scan::MarkBox); none for none.
+    void setMarks(const QList<scan::MarkBox> &marks);
 
     // Turns the scan as a drag by this many pixels does: across turns it
     // around the head-foot axis, and up or down tilts it, never past
@@ -127,7 +129,7 @@ private:
         QImage image;
         std::shared_ptr<const scan::Solid> solid;
         std::shared_ptr<const scan::Marked> marked;
-        std::shared_ptr<const QVector<quint8>> mask;
+        QList<scan::MarkBox> marks;
         bool fine = false;
         double seconds = 0;
     };
@@ -136,7 +138,7 @@ private:
     void refresh();
     // Makes the scan ready, if it isn't and the item shows.
     void prepare();
-    void takeMask();
+    void takeMarks();
     void finishPreparing();
     void draw(bool fine);
     void finishDrawing();
@@ -158,9 +160,10 @@ private:
     // The scan as it is ready for drawing, and which volume of it.
     std::shared_ptr<const scan::Solid> m_solid;
     int m_solidTime = -1;
-    std::shared_ptr<const QVector<quint8>> m_mask;
-    // The mask as it was last made ready, kept so that it is made once.
-    std::shared_ptr<const QVector<quint8>> m_markedMask;
+    QList<scan::MarkBox> m_marks;
+    // The marks as they were last made ready, kept so that they are made
+    // once.
+    QList<scan::MarkBox> m_markedMarks;
     std::shared_ptr<const scan::Marked> m_marked;
 
     // Where the pictures are drawn and the scan made ready. Both hand parts
@@ -169,10 +172,15 @@ private:
     QThreadPool m_work;
     QFutureWatcher<std::shared_ptr<const scan::Solid>> m_preparer;
     bool m_preparing = false;
+    // Set when the item goes, so that it doesn't wait for a scan to be made
+    // ready that nothing will draw.
+    std::shared_ptr<std::atomic_bool> m_prepareCancel = std::make_shared<std::atomic_bool>(false);
     // Whether what is being made ready is still what the backend shows.
     bool m_prepareAgain = false;
     QFutureWatcher<Drawn> m_drawer;
     bool m_drawing = false;
+    // Whether the one being drawn is a fine one.
+    bool m_drawingFine = false;
     // Whether the view changed while a picture was being drawn, so that
     // another is due, and how to tell the one being drawn to stop.
     bool m_wanted = false;

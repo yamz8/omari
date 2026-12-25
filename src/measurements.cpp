@@ -241,27 +241,9 @@ QVariantMap Measurements::cut(int index, int plane, int slice) const {
     return drawnSection(*m_list[index].grown, plane, slice);
 }
 
-std::shared_ptr<const QVector<quint8>> Measurements::grownMask() const {
-    if (m_mask || m_masked.isEmpty() || !m_backend->m_volume)
-        return m_mask;
-    const Volume &v = *m_backend->m_volume;
-    auto mask = std::make_shared<QVector<quint8>>(qsizetype(v.nx) * v.ny * v.nz, quint8(0));
-    for (const auto &g : m_masked) {
-        const quint8 *in = g->mask.constData();
-        for (int z = 0; z < g->size[2]; ++z)
-            for (int y = 0; y < g->size[1]; ++y) {
-                quint8 *line = mask->data() + (qsizetype(z + g->from[2]) * v.ny + y + g->from[1]) * v.nx + g->from[0];
-                for (int x = 0; x < g->size[0]; ++x, ++in)
-                    line[x] |= *in;
-            }
-    }
-    m_mask = mask;
-    return m_mask;
-}
-
 void Measurements::noteGrown() {
-    // A press changes its volume at every step of a drag: the mask waits
-    // for the press to be over.
+    // A press changes its volume at every step of a drag: whoever shows
+    // the regions waits for the press to be over.
     if (growing())
         return;
     QList<std::shared_ptr<const scan::Grown>> grown;
@@ -273,7 +255,6 @@ void Measurements::noteGrown() {
     if (grown == m_masked)
         return;
     m_masked = grown;
-    m_mask.reset();
     emit grownChanged();
 }
 
@@ -308,6 +289,7 @@ void Measurements::grow(int plane, int slice, QPointF at, bool onSecond) {
     m_growSlice = slice;
     m_held = true;
     m_reach = -1;
+    m_cappedSaid = false;
     m_growCancel = std::make_shared<std::atomic_bool>(false);
     auto *watcher = new QFutureWatcher<std::shared_ptr<const scan::Flood>>(this);
     m_growWatcher = watcher;
@@ -351,7 +333,9 @@ void Measurements::growEnd() {
         finishGrowing();
 }
 
-double Measurements::askedTolerance() const {
+double Measurements::askedTolerance(bool *beyond) const {
+    if (beyond)
+        *beyond = false;
     if (!m_flood || !m_backend->m_volume || m_flood->order.isEmpty())
         return -1;
     double tolerance = m_flood->automatic;
@@ -366,15 +350,28 @@ double Measurements::askedTolerance() const {
             reference = 1;
         tolerance = reference * m_reach / growReach;
     }
-    // Nothing stands out, and nothing was asked for by hand.
-    if (tolerance < 0)
+    // Nothing stands out, and nothing was asked for by hand; or the flood
+    // was stopped among voxels that are all one value, and has no region
+    // to give at any tolerance (see Flood::limit).
+    if (tolerance < 0 || m_flood->limit < 0)
         return -1;
     // As the region has it: no more than the flood answers for.
-    return std::clamp(tolerance, 0.0, std::max(0.0, m_flood->limit));
+    if (beyond)
+        *beyond = m_flood->capped && tolerance > m_flood->limit;
+    // And as the float it is held against the scan as, so that a region
+    // made for it is known for the one asked for.
+    return double(float(std::clamp(tolerance, 0.0, std::max(0.0, m_flood->limit))));
 }
 
 void Measurements::showGrown() {
-    const double tolerance = askedTolerance();
+    bool beyond = false;
+    const double tolerance = askedTolerance(&beyond);
+    // More is asked for than a flood takes: the region stays the largest
+    // there is, which is said once for a press.
+    if (beyond && !m_cappedSaid) {
+        m_cappedSaid = true;
+        emit growCapped();
+    }
     if (tolerance < 0 || (m_grownIndex >= 0 && m_list.at(m_grownIndex).tolerance == tolerance))
         return;
     const qsizetype taken = std::upper_bound(m_flood->cost.cbegin(), m_flood->cost.cend(), float(tolerance)) - m_flood->cost.cbegin();
@@ -437,12 +434,14 @@ void Measurements::place(const std::shared_ptr<const scan::Grown> &grown) {
 
 void Measurements::finishGrowing() {
     const bool nothing = m_flood && m_grownIndex < 0;
-    const QString reason = m_flood ? m_flood->failure : QString();
+    // One value through more of the scan than a flood takes: no drag
+    // makes a region of that, and the reason says so.
+    const QString reason = !m_flood ? QString() : m_flood->capped && m_flood->limit < 0 ? QString("flat") : m_flood->failure;
     m_flood.reset();
     m_grownIndex = -1;
     settle();
     emit growingChanged();
-    // The mask waited for this.
+    // The regions waited for this.
     noteGrown();
     if (nothing)
         emit growFailed(reason.isEmpty() ? "small" : reason);
@@ -488,8 +487,13 @@ void Measurements::growSaved() {
         look(step.list);
     for (const Step &step : std::as_const(m_redo))
         look(step.list);
-    if (!next)
+    if (!next) {
+        if (m_unfitted) {
+            m_unfitted = false;
+            emit unfitted(m_skipped);
+        }
         return;
+    }
     const int awaited = next->awaited;
     if (!m_savedCancel)
         m_savedCancel = std::make_shared<std::atomic_bool>(false);
@@ -502,6 +506,28 @@ void Measurements::growSaved() {
             return;
         m_savedWatcher = nullptr;
         const auto grown = watcher->result();
+        // Held against what was saved: grown from a scan that has been
+        // replaced by another on the same grid, or by an Omari that grows
+        // otherwise, it is another region, and its volume another number
+        // than the one that was measured. It is no measurement of this
+        // scan, and is left out as one that doesn't fit, with the file kept
+        // as it is until it is replaced on purpose.
+        const Measurement *saved = nullptr;
+        auto find = [&](const QList<Measurement> &list) {
+            for (const Measurement &m : list)
+                if (m.awaited == awaited && !saved)
+                    saved = &m;
+        };
+        find(m_list);
+        for (const Step &step : std::as_const(m_undo))
+            find(step.list);
+        for (const Step &step : std::as_const(m_redo))
+            find(step.list);
+        if (saved && (qint64(grown->count) != saved->savedVoxels || grown->shape != saved->savedShape)) {
+            discard(awaited);
+            growSaved();
+            return;
+        }
         bool shown = false;
         auto give = [&](QList<Measurement> &list, bool showing) {
             for (int i = 0; i < list.size(); ++i) {
@@ -534,6 +560,61 @@ void Measurements::growSaved() {
     }));
 }
 
+void Measurements::discard(int awaited) {
+    // As the file has it, it is no longer among what is saved here: saving
+    // is guarded instead, as for any file read in part. Once, wherever the
+    // volume is found: in the list, or deleted since and only in a step.
+    bool forgotten = false;
+    auto forget = [&](const Measurement &m) {
+        if (forgotten)
+            return;
+        forgotten = true;
+        for (int e = int(m_saved.size()) - 1; e >= 0; --e) {
+            const sidecar::Entry &entry = m_saved.at(e);
+            if (entry.kind == 3 && entry.seed[0] == m.seed[0] && entry.seed[1] == m.seed[1] && entry.seed[2] == m.seed[2]
+                && entry.time == m.grownIn && entry.tolerance == m.tolerance && entry.shape == m.savedShape) {
+                m_saved.removeAt(e);
+                break;
+            }
+        }
+    };
+    QList<int> gone;
+    for (int i = int(m_list.size()) - 1; i >= 0; --i) {
+        if (m_list.at(i).awaited != awaited)
+            continue;
+        forget(m_list.at(i));
+        m_list.removeAt(i);
+        gone << i;
+        // What is counted by its place in the list follows.
+        for (int *index : {&m_selected, &m_unfinished, &m_grownIndex}) {
+            if (*index == i)
+                *index = index == &m_selected && !m_list.isEmpty() ? std::max(0, i - 1) : -1;
+            else if (*index > i)
+                --*index;
+        }
+    }
+    auto take = [&](QList<Step> &steps) {
+        for (Step &step : steps)
+            for (int i = int(step.list.size()) - 1; i >= 0; --i)
+                if (step.list.at(i).awaited == awaited) {
+                    forget(step.list.at(i));
+                    step.list.removeAt(i);
+                    if (step.selected >= i)
+                        step.selected = step.list.isEmpty() ? -1 : std::max(0, step.selected - 1);
+                }
+    };
+    take(m_undo);
+    take(m_redo);
+    ++m_skipped;
+    m_problem = "partial";
+    m_unfitted = true;
+    // Before the list is seen again: whoever holds a place in it, as a
+    // pane does of the measurement it is dragging, moves with it.
+    for (const int index : gone)
+        emit discarded(index);
+    emit changed();
+}
+
 void Measurements::dropSaved() {
     if (m_savedCancel)
         m_savedCancel->store(true);
@@ -547,8 +628,12 @@ int Measurements::add(const QString &kind, int plane, int slice, const QVariantL
     const auto *name = std::find(std::begin(kindNames), std::end(kindNames) - 1, kind);
     if (name == std::end(kindNames) - 1 || points.isEmpty() || !m_backend->m_volume)
         return -1;
-    // A press that was growing a volume and never ended is over now.
-    growEnd();
+    // A press that was growing a volume is over now, whether it ended or
+    // not: what it has found stays as it is, and what it is still looking
+    // for is given up. A region arriving after this would be added on top
+    // of the measurement that is being drawn, and take the selection from
+    // an angle that is waiting for its second arm.
+    dropGrowing();
     Measurement m;
     m.kind = Kind(name - std::begin(kindNames));
     m.plane = std::clamp(plane, 0, 2);

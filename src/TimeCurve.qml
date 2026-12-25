@@ -7,7 +7,9 @@ import "stage.js" as Stage
 // readout leaves free. It is of the voxel under the pointer, or with the
 // pointer off the slices, of the point the planes are cut through. Its
 // height is that voxel's own range, so that a small change shows. A click
-// goes to the volume under it. Only ever of the first scan.
+// goes to the volume under it. Only ever of the first scan: where the pane
+// shows the second scan alone, the curve would be the first scan's values
+// over a picture of the second, and is put away until the first shows again.
 Rectangle {
     id: curve
 
@@ -23,6 +25,7 @@ Rectangle {
 
     readonly property real em: host.em
     readonly property bool shown: host.curveShown && backend.loaded && backend.volumeCount > 1
+                                  && !(backend.secondLoaded && backend.compareMode === 2)
     // The voxel last pointed at, kept while the pointer is on the curve
     // itself: reaching for the curve doesn't change what it is of.
     property var held

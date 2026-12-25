@@ -24,9 +24,14 @@ constexpr qsizetype fewest = 10;
 // happen to be alike, as in noise, gather and break out within fewer, and
 // so does a whole brain's gray matter, which is no one thing to measure.
 constexpr qsizetype steady = 5;
-// A voxel beside the region belongs to it when its own value is within this
-// many of the scan's noise of the region's value there.
-constexpr double rimNoise = 3;
+// Where nothing lies around the region to compare with, a voxel beside it
+// belongs to it when its own value is within this many of the scan's noise
+// of the region's value there.
+// How many voxels beyond those the flood took the region may reach, and how
+// far around a voxel is looked at to say what the region holds there and
+// what lies beyond it.
+constexpr int rimDepth = 2;
+constexpr int rimReach = 2;
 
 // The scan lightly smoothed, each voxel with its 26 neighbours weighted 1 2 1
 // along every axis, which takes most of the noise out of the step from one
@@ -176,9 +181,13 @@ void findAutomatic(scan::Flood *flood, bool stopped, qsizetype starts, double gr
     if (grain > 0)
         lowest = std::max(lowest, std::ceil(std::log(grain / 4) / std::log(rung)));
     for (double t = std::pow(rung, lowest); t <= last * rung; t *= rung) {
-        while (at < reached && cost[at] <= t)
+        // As the float the costs are, which is how a region of this
+        // tolerance is taken: the number given out is then the number
+        // counted with, and grows the same region when it is given back.
+        const float level = float(t);
+        while (at < reached && cost[at] <= level)
             ++at;
-        rungs.push_back(t);
+        rungs.push_back(double(level));
         counts.push_back(at);
     }
     const qsizetype levels = qsizetype(rungs.size());
@@ -217,6 +226,9 @@ qsizetype floodLimit(const Volume &v) {
 
 std::shared_ptr<const Flood> flood(const Volume &v, int x, int y, int z, int time, double mostCost,
                                    qsizetype mostVoxels, const std::atomic_bool *cancel) {
+    // Costs are floats, and a tolerance is held against them as one.
+    if (mostCost >= 0)
+        mostCost = double(float(mostCost));
     auto out = std::make_shared<Flood>();
     out->nx = v.nx;
     out->ny = v.ny;
@@ -273,6 +285,7 @@ std::shared_ptr<const Flood> flood(const Volume &v, int x, int y, int z, int tim
             // The region of any tolerance below the next voxel's cost is
             // whole; of that cost itself it may not be.
             stopped = true;
+            out->capped = !(mostCost >= 0 && next > mostCost);
             out->limit = std::nextafter(next, -1.0f);
             break;
         }
@@ -349,11 +362,14 @@ std::shared_ptr<const Grown> grownAt(const Volume &v, const Flood &flood, double
     out->nz = flood.nz;
     std::copy_n(flood.seed, 3, out->seed);
     out->time = flood.time;
-    out->tolerance = std::clamp(tolerance, 0.0, std::max(0.0, flood.limit));
+    out->tolerance = double(float(std::clamp(tolerance, 0.0, std::max(0.0, flood.limit))));
     out->millimeters = v.sized[0] && v.sized[1] && v.sized[2];
+    out->capped = flood.capped && double(float(tolerance)) > flood.limit;
     const qsizetype all = qsizetype(v.nx) * v.ny * v.nz;
-    if (flood.order.isEmpty() || v.nx != flood.nx || v.ny != flood.ny || v.nz != flood.nz || flood.time >= v.nt
-        || v.voxels.size() < all * v.nt)
+    // Stopped among voxels that all cost nothing, the flood holds a part of
+    // them picked by the order it went in: no region.
+    if (flood.order.isEmpty() || flood.limit < 0 || v.nx != flood.nx || v.ny != flood.ny || v.nz != flood.nz
+        || flood.time >= v.nt || v.voxels.size() < all * v.nt)
         return out;
     const qsizetype taken = std::upper_bound(flood.cost.cbegin(), flood.cost.cend(), float(out->tolerance)) - flood.cost.cbegin();
     const float *voxels = v.voxels.constData() + qsizetype(flood.time) * all;
@@ -369,26 +385,69 @@ std::shared_ptr<const Grown> grownAt(const Volume &v, const Flood &flood, double
             high[a] = std::max(high[a], p[a]);
         }
     }
-    // Worked out in a box two voxels wider all round: one for the rim the
-    // region gains below, and one that stays outside it, so that what is
-    // outside the region is in one piece around it.
-    const int margin = 2;
+    // Worked out in a box wider all round: by the voxels the region may
+    // gain below, by those beyond them that are looked at, and by one that
+    // stays outside it, so that what is outside the region is in one piece
+    // around it.
+    const int margin = rimDepth + rimReach + 1;
     const int wide = high[0] - low[0] + 1 + 2 * margin, tall = high[1] - low[1] + 1 + 2 * margin,
               deep = high[2] - low[2] + 1 + 2 * margin;
     const qsizetype line = wide, sheet = qsizetype(wide) * tall;
-    enum : quint8 { Unknown, Inside, Rim, Outside };
+    // Near and Nearer are a voxel or two from the region, until it is said
+    // of each whether it joins it.
+    enum : quint8 { Unknown, Inside, Nearer, Near, Rim, Outside };
     QVector<quint8> box(sheet * deep, Unknown);
     auto cell = [&](int x, int y, int z) { return (z - low[2] + margin) * sheet + (y - low[1] + margin) * line + x - low[0] + margin; };
+    auto inScan = [&](int x, int y, int z) { return x >= 0 && y >= 0 && z >= 0 && x < size[0] && y < size[1] && z < size[2]; };
+    auto valueAt = [&](int x, int y, int z) { return voxels[(qsizetype(z) * size[1] + y) * size[0] + x]; };
     for (qsizetype i = 0; i < taken; ++i) {
         const quint32 at = flood.order[i];
         box[cell(int(at % row), int(at / row % quint32(flood.ny)), int(at / slab))] = Inside;
     }
 
-    // The flood stops a voxel short of an edge: smoothing spreads the edge
-    // into the voxels on either side, so the last voxel of the thing is
-    // already a step away from the one before it. It is still the thing's
-    // own in the scan as it is, so a voxel beside the region joins it where
-    // its value is, within the scan's noise, what the region holds there.
+    // The flood stops short of an edge: it goes by the scan smoothed, which
+    // spreads an edge into the voxels on either side, so the last voxels of
+    // the thing are already a step away from those before them. They are
+    // still the thing's own in the scan as it is. So the voxels within two
+    // of the region are each looked at: one joins the region where its own
+    // value is nearer to what the region holds around it than to what lies
+    // beyond, further out. That is the halfway mark between the two, which
+    // is where a thing ends: a voxel on its edge holds part of it, and is
+    // counted when it holds more of it than not. It doesn't lean on how
+    // noisy the scan is: noise puts as many edge voxels on one side of the
+    // mark as on the other.
+    struct Beside {
+        int x, y, z;
+        qsizetype at;
+        bool joins;
+    };
+    std::vector<Beside> beside;
+    auto ring = [&](int x, int y, int z, quint8 as) {
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int bx = x + dx, by = y + dy, bz = z + dz;
+                    if (!inScan(bx, by, bz))
+                        continue;
+                    const qsizetype at = cell(bx, by, bz);
+                    // What holds no value is no part of anything.
+                    if (box[at] != Unknown || !std::isfinite(valueAt(bx, by, bz)))
+                        continue;
+                    box[at] = as;
+                    beside.push_back({bx, by, bz, at, false});
+                }
+    };
+    for (qsizetype i = 0; i < taken; ++i) {
+        const quint32 at = flood.order[i];
+        ring(int(at % row), int(at / row % quint32(flood.ny)), int(at / slab), Nearer);
+    }
+    const size_t nearer = beside.size();
+    for (int depth = 1; depth < rimDepth; ++depth)
+        for (size_t i = 0, end = beside.size(); i < end; ++i)
+            ring(beside[i].x, beside[i].y, beside[i].z, Near);
+
+    // The noise of one voxel, from what smoothing took off those of the
+    // region.
     Smoothed smoothed(v, voxels);
     std::vector<float> noise;
     for (qsizetype i = 0, stride = std::max<qsizetype>(1, taken / 4096); i < taken; i += stride)
@@ -397,44 +456,80 @@ std::shared_ptr<const Grown> grownAt(const Volume &v, const Flood &flood, double
     std::nth_element(noise.begin(), middle, noise.end());
     // A normal spread's median distance from its middle is this much below
     // its standard deviation, and smoothing took a tenth of it besides.
-    const double allowed = rimNoise * 1.4826 * 1.1 * double(*middle);
-    std::vector<qsizetype> rim;
-    for (qsizetype i = 0; i < taken; ++i) {
-        const quint32 at = flood.order[i];
-        const int p[3] = {int(at % row), int(at / row % quint32(flood.ny)), int(at / slab)};
-        for (int dz = -1; dz <= 1; ++dz)
-            for (int dy = -1; dy <= 1; ++dy)
-                for (int dx = -1; dx <= 1; ++dx) {
-                    const int x = p[0] + dx, y = p[1] + dy, z = p[2] + dz;
-                    const qsizetype beside = cell(x, y, z);
-                    if (box[beside] != Unknown || x < 0 || y < 0 || z < 0 || x >= size[0] || y >= size[1] || z >= size[2])
+    const double spread = 1.4826 * 1.1 * double(*middle);
+    // What the region holds and what lies beyond differ by an edge when
+    // they differ by more than the noise of one voxel: each is the mean of
+    // many, so chance alone puts them far closer.
+    const double edge = spread;
+    for (Beside &b : beside) {
+        double held = 0, beyond = 0, between = 0;
+        int holding = 0, lying = 0, standing = 0;
+        for (int dz = -rimReach; dz <= rimReach; ++dz)
+            for (int dy = -rimReach; dy <= rimReach; ++dy)
+                for (int dx = -rimReach; dx <= rimReach; ++dx) {
+                    const int x = b.x + dx, y = b.y + dy, z = b.z + dz;
+                    if (!inScan(x, y, z))
                         continue;
-                    // Looked at once, whatever comes of it.
-                    box[beside] = Outside;
-                    const float value = voxels[(qsizetype(z) * size[1] + y) * size[0] + x];
+                    const quint8 what = box[cell(x, y, z)];
+                    if (what == Outside || (dx == 0 && dy == 0 && dz == 0))
+                        continue;
+                    const float value = valueAt(x, y, z);
                     if (!std::isfinite(value))
                         continue;
-                    // What the region holds around it: the smoothed value of
-                    // its voxels that touch this one.
-                    double sum = 0;
-                    int touching = 0;
-                    for (int ez = -1; ez <= 1; ++ez)
-                        for (int ey = -1; ey <= 1; ++ey)
-                            for (int ex = -1; ex <= 1; ++ex)
-                                if (box[cell(x + ex, y + ey, z + ez)] == Inside) {
-                                    sum += smoothed.at(x + ex, y + ey, z + ez);
-                                    ++touching;
-                                }
-                    const double held = sum / touching;
-                    if (std::abs(value - held) <= allowed + 1e-4 * (std::abs(held) + 1))
-                        rim.push_back(beside);
+                    if (what == Inside) {
+                        held += value;
+                        ++holding;
+                    } else if (what == Unknown) {
+                        beyond += value;
+                        ++lying;
+                    } else {
+                        between += value;
+                        ++standing;
+                    }
                 }
+        if (holding == 0)
+            continue;
+        const double value = valueAt(b.x, b.y, b.z);
+        held /= holding;
+        // Against the end of the scan there may be nothing further out
+        // than the voxels in question themselves: a layer or two between
+        // the region and the end. They are then what lies beyond. A guess
+        // from the noise instead takes in such a layer whole beside a thin
+        // thing, whose noise can't be told from its edges.
+        if (lying == 0) {
+            beyond = between;
+            lying = standing;
+        }
+        if (lying == 0)
+            continue;
+        beyond /= lying;
+        // Only where there is an edge to be short of. Where the region ends
+        // in the middle of what it is made of, as one of a small tolerance
+        // given by hand does, what lies beyond is the same as what it
+        // holds, give or take the noise, and nothing says which of the
+        // voxels between belong: none is added.
+        b.joins = std::abs(held - beyond) > edge + 1e-4 * (std::abs(held) + 1)
+                  && std::abs(value - held) < std::abs(value - beyond);
     }
-    for (qsizetype i = 0; i < box.size(); ++i)
-        if (box[i] == Outside)
-            box[i] = Unknown;
-    for (const qsizetype at : rim)
-        box[at] = Rim;
+    // A voxel two away joins only beside one that did.
+    for (size_t i = 0; i < nearer; ++i)
+        if (beside[i].joins)
+            box[beside[i].at] = Rim;
+    for (size_t i = nearer; i < beside.size(); ++i) {
+        const Beside &b = beside[i];
+        bool reached = false;
+        for (int dz = -1; dz <= 1 && !reached; ++dz)
+            for (int dy = -1; dy <= 1 && !reached; ++dy)
+                for (int dx = -1; dx <= 1 && !reached; ++dx)
+                    reached = box[cell(b.x + dx, b.y + dy, b.z + dz)] == Rim;
+        beside[i].joins = b.joins && reached;
+    }
+    for (const Beside &b : beside)
+        if (box[b.at] != Rim)
+            box[b.at] = Unknown;
+    for (size_t i = nearer; i < beside.size(); ++i)
+        if (beside[i].joins)
+            box[beside[i].at] = Rim;
 
     // Whatever can't be reached from the corner without crossing the region
     // is enclosed by it.
@@ -463,7 +558,7 @@ std::shared_ptr<const Grown> grownAt(const Volume &v, const Flood &flood, double
         if (z + 1 < deep)
             reach(at + sheet);
     }
-    // The rim may have widened the region by a voxel on any side.
+    // The rim may have widened the region on any side.
     int first[3] = {wide, tall, deep}, last[3] = {-1, -1, -1};
     for (int z = 0; z < deep; ++z)
         for (int y = 0; y < tall; ++y)
@@ -490,6 +585,22 @@ std::shared_ptr<const Grown> grownAt(const Volume &v, const Flood &flood, double
             }
         }
     out->volume = out->millimeters ? out->count * v.sx * v.sy * v.sz : double(out->count);
+    // FNV-1a over where the box is and what is in it.
+    quint64 hash = 14695981039346656037ull;
+    auto mix = [&hash](quint64 value, int bytes) {
+        for (int i = 0; i < bytes; ++i) {
+            hash ^= (value >> (8 * i)) & 0xff;
+            hash *= 1099511628211ull;
+        }
+    };
+    for (int a = 0; a < 3; ++a) {
+        mix(quint64(out->from[a]), 4);
+        mix(quint64(out->size[a]), 4);
+    }
+    for (const quint8 inside : std::as_const(out->mask))
+        mix(inside ? 1 : 0, 1);
+    if (out->count > 0)
+        out->shape = QString("%1").arg(hash, 16, 16, QLatin1Char('0'));
     return out;
 }
 

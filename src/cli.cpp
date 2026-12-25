@@ -135,8 +135,34 @@ void insertMeasured(QJsonObject *json, const char *mm, const char *px, double va
         json->insert(px, value);
 }
 
+// The saved volumes grown again from the scan, one for each entry that is
+// read and nothing for the other kinds. A volume that comes out as another
+// region than was saved, as from a scan that was replaced by another on
+// the same grid, doesn't fit the scan: its entry is taken out and counted
+// among the skipped, as the window does.
+QList<std::shared_ptr<const scan::Grown>> grownAgain(const Volume &v, sidecar::Read *saved) {
+    QList<std::shared_ptr<const scan::Grown>> regions;
+    for (int i = 0; i < saved->entries.size();) {
+        const sidecar::Entry &e = saved->entries.at(i);
+        std::shared_ptr<const scan::Grown> region;
+        if (e.kind == 3) {
+            region = scan::grow(v, e.seed[0], e.seed[1], e.seed[2], e.time, e.tolerance);
+            if (!sidecar::fits(e, region->count, region->shape)) {
+                saved->entries.removeAt(i);
+                ++saved->skipped;
+                saved->error = "partial";
+                continue;
+            }
+        }
+        regions << region;
+        ++i;
+    }
+    return regions;
+}
+
 // The saved measurements on one slice, labeled as the window labels them.
-QVariantList annotationsOn(const Volume &v, int plane, int slice, int volume, const QList<sidecar::Entry> &entries) {
+QVariantList annotationsOn(const Volume &v, int plane, int slice, int volume, const QList<sidecar::Entry> &entries,
+                           const QList<std::shared_ptr<const scan::Grown>> &regions) {
     const char *unit = scan::inMillimeters(v, plane) ? "mm" : "px";
     const QLocale english(QLocale::English);
     auto value = [&](double number) {
@@ -144,17 +170,18 @@ QVariantList annotationsOn(const Volume &v, int plane, int slice, int volume, co
         return english.toString(number, 'f', number == std::round(number) || size >= 100 ? 0 : size >= 10 ? 1 : 2);
     };
     QVariantList out;
-    for (const sidecar::Entry &e : entries) {
+    for (int i = 0; i < entries.size(); ++i) {
+        const sidecar::Entry &e = entries.at(i);
         if (e.kind == 3) {
             // A volume shows on every slice it crosses, and says how large
             // it is on those through the voxel it was grown from.
-            const auto region = scan::grow(v, e.seed[0], e.seed[1], e.seed[2], e.time, e.tolerance);
+            const auto &region = regions.at(i);
             QVariantMap drawn = drawnSection(*region, plane, slice);
             if (drawn.isEmpty())
                 continue;
             const bool large = region->millimeters && region->volume >= 1000;
             const QString size = !region->millimeters ? english.toString(region->count) + " voxels"
-                                 : QString("%1 %2").arg(english.toString(large ? region->volume / 1000 : region->volume, 'f',
+                                 : QString("≈ %1 %2").arg(english.toString(large ? region->volume / 1000 : region->volume, 'f',
                                                                          large || region->volume < 10 ? 1 : 0),
                                                         large ? "cm³" : "mm³");
             drawn["kind"] = sidecar::kindName(e.kind);
@@ -211,7 +238,10 @@ int info(const QStringList &arguments) {
         return fail(reason(result, path));
     const Volume &v = *result.volume;
     const QString file = sidecarOf(result, path);
-    const sidecar::Read saved = sidecar::read(file, sidecar::gridOf(v));
+    // As `measurements` counts them: a saved volume that no longer grows
+    // as it was saved doesn't fit the scan.
+    sidecar::Read saved = sidecar::read(file, sidecar::gridOf(v));
+    grownAgain(v, &saved);
 
     if (parser.isSet("json")) {
         QJsonObject details;
@@ -302,11 +332,12 @@ int measurements(const QStringList &arguments) {
         return fail(reason(result, path));
     const Volume &v = *result.volume;
     const QString file = sidecarOf(result, path);
-    const sidecar::Read saved = sidecar::read(file, sidecar::gridOf(v));
+    sidecar::Read saved = sidecar::read(file, sidecar::gridOf(v));
     // A file that couldn't be read at all is an error; one read in part
     // gives what it could, and says what it couldn't.
     if (!saved.error.isEmpty() && saved.error != "partial")
         return fail(sidecarReason(saved, file));
+    const auto regions = grownAgain(v, &saved);
     if (saved.error == "partial")
         print(stderr, "omari: " + sidecarReason(saved, file));
 
@@ -314,7 +345,8 @@ int measurements(const QStringList &arguments) {
     // first volume.
     QJsonArray list;
     QStringList lines;
-    for (const sidecar::Entry &e : saved.entries) {
+    for (int i = 0; i < saved.entries.size(); ++i) {
+        const sidecar::Entry &e = saved.entries.at(i);
         const QList<QPointF> &p = e.points;
         QJsonArray points;
         for (const QPointF &point : p)
@@ -327,7 +359,7 @@ int measurements(const QStringList &arguments) {
         if (e.kind == 3) {
             // Grown again from its voxel, in the volume it was grown in,
             // and its numbers those of the first volume, as a region's.
-            const auto region = scan::grow(v, e.seed[0], e.seed[1], e.seed[2], e.time, e.tolerance);
+            const auto &region = regions.at(i);
             const scan::RegionStats s = scan::grownStats(v, *region, 0);
             item.remove("points");
             item.insert("seed", QJsonArray{e.seed[0] + 1, e.seed[1] + 1, e.seed[2] + 1});
@@ -340,9 +372,13 @@ int measurements(const QStringList &arguments) {
             item.insert("max", s.max);
             insertMeasured(&item, "volume_mm3", "volume_voxels", region->volume, region->millimeters);
             const QString size = region->millimeters ? QString("%1 cm3").arg(region->volume / 1000, 0, 'f', 2) : QString("of a size the file doesn't give");
-            lines << QString("volume from voxel %1,%2,%3: %4 voxels, %5, mean %6, sd %7, min %8, max %9")
+            // In a time series the two volumes are named apart: the one it
+            // was grown in, and the first, which the numbers are of.
+            const QString where = v.nt > 1 ? QString(" grown in volume %1").arg(e.time + 1) : QString();
+            const QString of = v.nt > 1 ? "in volume 1: " : "";
+            lines << QString("volume from voxel %1,%2,%3%10: %4 voxels, %5, %11mean %6, sd %7, min %8, max %9")
                          .arg(e.seed[0] + 1).arg(e.seed[1] + 1).arg(e.seed[2] + 1).arg(region->count).arg(size)
-                         .arg(s.mean).arg(s.sd).arg(s.min).arg(s.max);
+                         .arg(s.mean).arg(s.sd).arg(s.min).arg(s.max).arg(where, of);
             list << item;
             continue;
         }
@@ -421,6 +457,13 @@ int grown(const QCommandLineParser &parser, const QString &path) {
 
     const bool automatic = tolerance < 0;
     const auto flood = scan::flood(v, seed[0] - 1, seed[1] - 1, seed[2] - 1, volume - 1, tolerance);
+    // A flood stops at the most voxels it takes. Stopped among voxels that
+    // are all one value, it has no region to give at any tolerance, only
+    // the part of them it came to first.
+    const char *flat = "Nothing to measure there: that voxel and what is around it are one value, through more of the "
+                       "scan than one thing takes. No --tolerance makes a region of it.";
+    if (flood->capped && flood->limit < 0)
+        return fail(flat);
     if (automatic && flood->automatic < 0) {
         return fail(flood->failure == "outside"
                         ? "That voxel holds no value."
@@ -431,18 +474,28 @@ int grown(const QCommandLineParser &parser, const QString &path) {
                                 "surroundings. Give a --tolerance to say how much to take in.");
     }
     const auto region = scan::grownAt(v, *flood, automatic ? flood->automatic : tolerance);
+    if (region->capped && region->count == 0)
+        return fail(flat);
     const scan::RegionStats s = scan::grownStats(v, *region, volume - 1);
+    // Stopped short of the tolerance asked for, the region is the one of a
+    // smaller tolerance, and that is said wherever the number is.
+    const QString short_ = QString("stopped at the most voxels one thing takes, at tolerance %1 and not the %2 asked for")
+                               .arg(region->tolerance).arg(tolerance);
+    if (region->capped)
+        print(stderr, "omari: The region was " + short_ + ".");
     if (parser.isSet("json")) {
         QJsonObject json{{"seed", QJsonArray{seed[0], seed[1], seed[2]}}, {"volume", volume},
-                         {"tolerance", region->tolerance}, {"automatic", automatic},
+                         {"tolerance", region->tolerance}, {"automatic", automatic}, {"capped", region->capped},
                          {"count", double(region->count)}, {"mean", s.mean}, {"sd", s.sd}, {"min", s.min}, {"max", s.max}};
+        if (region->capped)
+            json.insert("tolerance_asked", tolerance);
         insertMeasured(&json, "volume_mm3", "volume_voxels", region->volume, region->millimeters);
         print(json);
     } else {
         const QString size = !region->millimeters ? QString("%1 voxels, of a size the file doesn't give").arg(region->count)
                              : QString("%1 voxels, %2 cm3 (%3 mm3)").arg(region->count).arg(region->volume / 1000, 0, 'f', 2).arg(region->volume, 0, 'f', 1);
         print(stdout, QString("%1 grown from voxel %2,%3,%4 at tolerance %5%6").arg(size).arg(seed[0]).arg(seed[1]).arg(seed[2])
-                          .arg(region->tolerance).arg(automatic ? " (worked out from the scan)" : ""));
+                          .arg(region->tolerance).arg(automatic ? " (worked out from the scan)" : region->capped ? " (" + short_ + ")" : ""));
         print(stdout, QString("Mean %1, sd %2, min %3, max %4").arg(s.mean).arg(s.sd).arg(s.min).arg(s.max));
     }
     return 0;
@@ -461,7 +514,8 @@ int stats(const QStringList &arguments) {
     parser.addOption({"center", "The ellipse's centre in the slice's pixels, as column,row", "column,row"});
     parser.addOption({"radius", "The ellipse's radii in pixels, across and down; one for a circle of pixels", "a[,b]"});
     parser.addOption({"grow", "Measure a volume instead: grow a region from this voxel, as x,y,z counted from 1, through "
-                              "the neighbours that are like it", "x,y,z"});
+                              "the neighbours that are like it. The volume is an estimate: a voxel on the edge of the "
+                              "thing counts whole or not at all", "x,y,z"});
     parser.addOption({"tolerance", "With --grow, how large a step from one voxel's value to the next the region may "
                                    "cross; worked out from the scan by default", "value"});
     parser.addOption({"voxel", "Instead of an ellipse: one voxel's value in every volume, as x,y,z counted from 1", "x,y,z"});
@@ -470,10 +524,22 @@ int stats(const QStringList &arguments) {
     if (parser.positionalArguments().size() != 1)
         return fail("stats takes one scan. See omari stats --help.");
     const QString path = parser.positionalArguments().constFirst();
-    if (parser.isSet("grow"))
+    // One thing is measured at a time: an option of another's is a mistake,
+    // not something to pass over.
+    if (parser.isSet("grow")) {
+        for (const char *other : {"voxel", "center", "radius", "slice"})
+            if (parser.isSet(other))
+                return fail(QString("--%1 doesn't go with --grow, which measures a volume from one voxel.").arg(other));
+        if (parser.isSet("plane"))
+            return fail("--plane doesn't go with --grow, which measures a volume from one voxel.");
         return grown(parser, path);
+    }
     if (parser.isSet("tolerance"))
         return fail("--tolerance goes with --grow.");
+    if (parser.isSet("voxel"))
+        for (const char *other : {"center", "radius", "slice", "volume", "plane"})
+            if (parser.isSet(other))
+                return fail(QString("--%1 doesn't go with --voxel, which gives one voxel's value in every volume.").arg(other));
     const int plane = planes.indexOf(parser.value("plane"));
     if (plane < 0)
         return fail("--plane is axial, coronal or sagittal.");
@@ -636,14 +702,15 @@ int exportSlice(const QStringList &arguments) {
     int drawn = 0;
     if (parser.isSet("annotate")) {
         const QString file = sidecarOf(result, path);
-        const sidecar::Read saved = sidecar::read(file, sidecar::gridOf(v));
+        sidecar::Read saved = sidecar::read(file, sidecar::gridOf(v));
         // A picture without measurements that are there would pass for one
         // of a slice that has none.
         if (!saved.error.isEmpty() && saved.error != "partial")
             return fail(sidecarReason(saved, file));
+        const auto regions = grownAgain(v, &saved);
         if (saved.error == "partial")
             print(stderr, "omari: " + sidecarReason(saved, file));
-        const QVariantList annotations = annotationsOn(v, plane, slice - 1, volume - 1, saved.entries);
+        const QVariantList annotations = annotationsOn(v, plane, slice - 1, volume - 1, saved.entries, regions);
         drawn = int(annotations.size());
         const QSizeF mm = scan::pixelSize(v, plane);
         static const QStringList edges[3] = {{"R", "L", "A", "P"}, {"R", "L", "S", "I"}, {"A", "P", "S", "I"}};
@@ -782,13 +849,22 @@ int render(const QStringList &arguments) {
     qsizetype markedVoxels = 0;
     if (parser.isSet("mark")) {
         // Put on this scan's grid through where each lies in the patient, as
-        // an overlay is, and marked where more than half a voxel is above zero.
+        // an overlay is, and marked where more than half a voxel is above
+        // zero. So it is made a scan of ones and zeros first: put on the grid
+        // as it is, a label of 4 would mark what is an eighth inside it, and
+        // a map of likelihoods below a half nothing at all.
         const QString second = parser.value("mark");
         const LoadResult read = loadScan(second);
         if (!read.volume)
             return fail(reason(read, second));
+        Volume above = *read.volume;
+        bool any = false;
+        for (float &value : above.voxels) {
+            value = value > 0 ? 1.0f : 0.0f;
+            any = any || value > 0;
+        }
         qsizetype covered = 0;
-        const auto placed = scan::resample(*read.volume, v, 0, &covered);
+        const auto placed = scan::resample(above, v, 0, &covered);
         if (covered == 0)
             return fail(reason(scan::failure("apart"), second));
         auto mask = std::make_shared<QVector<quint8>>(qsizetype(v.nx) * v.ny * v.nz, 0);
@@ -799,7 +875,9 @@ int render(const QStringList &arguments) {
             }
         marked = solid->mark(mask);
         if (!marked)
-            return fail("Nothing in " + second + " is above zero, so nothing is marked.");
+            return fail(any ? "What is above zero in " + second + " covers less than half of any voxel of the scan, so "
+                              "nothing is marked."
+                            : "Nothing in " + second + " is above zero, so nothing is marked.");
     }
     const double prepared = timer.restart() / 1000.0;
     const QImage image = solid->render(view, marked.get());

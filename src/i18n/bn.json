@@ -164,6 +164,8 @@
   "No measurements to save": "সংরক্ষণ করার মতো কোনো পরিমাপ নেই",
   "Not in the file": "ফাইলে নেই",
   "Nothing stands out to measure there: drag away from the click to take in more by hand": "ওখানে মাপার মতো আলাদা কিছু নেই: হাতে আরও নিতে ক্লিকের জায়গা থেকে বাইরে টানুন",
+  "That is as much as one volume takes in": "একটি আয়তন এর বেশি নিতে পারে না",
+  "Nothing to measure there: it is one value on and on through the scan": "সেখানে মাপার কিছু নেই: একই মান স্ক্যান জুড়ে চলতে থাকে",
   "Omari can't read %1 files yet.": "Omari এখনও %1 ফাইল পড়তে পারে না।",
   "One plane": "একটি তল",
   "One plane, or all three": "একটি তল, বা তিনটিই",
