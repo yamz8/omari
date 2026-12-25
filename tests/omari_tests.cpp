@@ -9340,6 +9340,48 @@ private slots:
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
+    // The bar shows the three layouts and a click goes to each, so the
+    // scan in 3D can be found without knowing its key.
+    void theBarSwitchesBetweenTheLayouts() {
+        Shown shown(headNifti(48, 48, {0, 0, 0}, "head"));
+        QVERIFY(shown.ready());
+        QQuickItem *choices[3];
+        for (int layout = 0; layout < 3; ++layout) {
+            choices[layout] = shown.find(QString("layout%1").arg(layout));
+            QVERIFY(choices[layout]);
+            QVERIFY(choices[layout]->isVisible());
+        }
+        auto click = [&](int layout) {
+            QQuickItem *it = choices[layout];
+            QTest::mouseClick(shown.window, Qt::LeftButton, {},
+                              it->mapToScene(QPointF(it->width() / 2, it->height() / 2)).toPoint());
+        };
+        QCOMPARE(shown.backend.layout(), 0);
+        click(1);
+        QCOMPARE(shown.backend.layout(), 1);
+        click(2);
+        QCOMPARE(shown.backend.layout(), 2);
+        // A second click there stays, where 4 would go back.
+        click(2);
+        QCOMPARE(shown.backend.layout(), 2);
+        // 4 goes back to where the scan in 3D was reached from.
+        QTest::keyClick(shown.window, Qt::Key_4);
+        QCOMPARE(shown.backend.layout(), 1);
+        click(2);
+        click(0);
+        QCOMPARE(shown.backend.layout(), 0);
+        // They fit the bar of the smallest window, clear of their neighbors.
+        shown.window->resize(shown.window->minimumSize());
+        QVERIFY(rested(shown.window));
+        QQuickItem *position = shown.find("position");
+        QQuickItem *hint = shown.find("shortcutsHint");
+        QVERIFY(position && hint);
+        auto scene = [](QQuickItem *it) { return it->mapRectToScene(QRectF(0, 0, it->width(), it->height())); };
+        QTRY_VERIFY(scene(choices[0]).left() >= scene(position).right());
+        QVERIFY(scene(choices[2]).right() <= scene(hint).left());
+        QVERIFY(scene(hint).right() <= shown.window->width());
+    }
+
     void theScanIn3DHasThePlanesBesideIt() {
         Shown shown(headNifti(48, 48, {0, 0, 0}, "head"));
         QVERIFY(shown.ready());

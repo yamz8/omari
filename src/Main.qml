@@ -31,6 +31,9 @@ ApplicationWindow {
     // Whether the slices are being played through, like a film.
     property bool playing: false
     readonly property var planes: [qsTr("Axial"), qsTr("Coronal"), qsTr("Sagittal")]
+    // The layouts, as backend.layout numbers them, and the key to each.
+    readonly property var layouts: [qsTr("One plane"), qsTr("Three planes"), qsTr("The scan in 3D")]
+    readonly property var layoutKeys: ["V", "V", "4"]
     // What a left drag draws, rather than changing brightness and contrast
     // or pointing: "ruler", "angle", "region", "volume" (which a click
     // grows), or "" for nothing. What it draws is kept in
@@ -396,6 +399,13 @@ ApplicationWindow {
             win.spinning = !win.spinning
         else
             win.playing = !win.playing
+    }
+    // What a click in the bar's layout switch does.
+    function showLayout(layout) {
+        if (layout !== 2)
+            backend.layout = layout
+        else if (backend.layout !== 2)
+            win.toggleSolid()
     }
     // Goes to the scan in 3D, or back to the layout it was reached from.
     function toggleSolid() {
@@ -1373,6 +1383,8 @@ ApplicationWindow {
                         }
                     }
 
+                    LayoutSwitch {}
+
                     ShortcutsHint {
                         objectName: "shortcutsHint"
                         // The key alone where the slider needs the room.
@@ -1515,6 +1527,79 @@ ApplicationWindow {
               .arg(backend.measurements.file.substring(backend.measurements.file.lastIndexOf("/") + 1))
         acceptText: qsTr("Replace")
         onAnswered: (which, then) => win.afterSave(backend.measurements.save(true), then)
+    }
+
+    // One plane, the three, or the scan in 3D: what V and 4 do, for whoever
+    // reaches for the mouse, and so the layouts there are can be seen. Each
+    // is a small picture of its layout, the same in every language.
+    component LayoutSwitch: Row {
+        spacing: 0
+        // The pictures show where the panes are, which doesn't turn round
+        // in a language read from the right.
+        LayoutMirroring.enabled: false
+        Repeater {
+            model: 3
+            delegate: Item {
+                id: choice
+                required property int index
+                readonly property bool current: backend.layout === index
+                objectName: "layout" + index
+                width: Math.round(30 * win.em)
+                height: Math.round(32 * win.em)
+                opacity: current || choiceArea.containsMouse ? 1 : 0.6
+                Accessible.role: Accessible.Button
+                Accessible.name: win.layouts[index]
+                Accessible.onPressAction: win.showLayout(index)
+                ToolTip.visible: choiceArea.containsMouse
+                ToolTip.delay: 600
+                ToolTip.text: win.layouts[index] + "  ·  " + win.layoutKeys[index]
+
+                Canvas {
+                    id: picture
+                    anchors.centerIn: parent
+                    width: Math.round(18 * win.em)
+                    height: Math.round(16 * win.em)
+                    readonly property color ink: choice.current ? theme.accent : theme.foreground
+                    onInkChanged: requestPaint()
+                    onWidthChanged: requestPaint()
+                    onPaint: {
+                        const c = getContext("2d")
+                        c.reset()
+                        c.strokeStyle = ink
+                        c.lineWidth = 1.5
+                        c.lineJoin = "round"
+                        const w = width - 2, h = height - 2
+                        c.translate(1, 1)
+                        c.beginPath()
+                        if (choice.index === 0) {
+                            c.rect(0, 0, w, h)
+                        } else if (choice.index === 1) {
+                            // The large plane, and the other two beside it.
+                            const split = Math.round(w * 0.6)
+                            c.rect(0, 0, w, h)
+                            c.moveTo(split, 0); c.lineTo(split, h)
+                            c.moveTo(split, h / 2); c.lineTo(w, h / 2)
+                        } else {
+                            // A box seen from a corner.
+                            const cx = w / 2, rise = h / 4
+                            c.moveTo(cx, 0); c.lineTo(w, rise); c.lineTo(w, h - rise)
+                            c.lineTo(cx, h); c.lineTo(0, h - rise); c.lineTo(0, rise)
+                            c.closePath()
+                            c.moveTo(0, rise); c.lineTo(cx, 2 * rise); c.lineTo(w, rise)
+                            c.moveTo(cx, 2 * rise); c.lineTo(cx, h)
+                        }
+                        c.stroke()
+                    }
+                }
+                MouseArea {
+                    id: choiceArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: win.showLayout(choice.index)
+                }
+            }
+        }
     }
 
     // The one key that leads to all the others, always in sight, and a

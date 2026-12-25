@@ -109,7 +109,7 @@ A functional run or a diffusion set is many volumes of the same place. Omari kee
 
 ![The three planes of a head scan, the crosshair through a tumor in each](demo/12-planes.png)
 
-The large plane is the one the keys act on. `1`, `2`, `3` and `Tab`, the plane buttons in the bar, or a click on a small plane's name make another one large; pointing in a small plane only moves the point. `X` hides the crosshair and shows it again, `Shift` and a drag change brightness and contrast here, and `V` goes back to one plane.
+The large plane is the one the keys act on. `1`, `2`, `3` and `Tab`, the plane buttons in the bar, or a click on a small plane's name make another one large; pointing in a small plane only moves the point. `X` hides the crosshair and shows it again, `Shift` and a drag change brightness and contrast here, and `V` goes back to one plane. The three small pictures in the bar switch between one plane, the three, and the scan in 3D with a click.
 
 ## 11. Measure regions and angles
 
