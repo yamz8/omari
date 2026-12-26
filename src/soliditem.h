@@ -86,6 +86,8 @@ public:
     // the scan turns, since one is drawn at a time and the next is of the
     // newest view.
     int pictures() const { return m_pictures; }
+    // The picture that shows, as it was drawn; none before the first.
+    Q_INVOKABLE QImage picture() const { return m_image; }
 
     // The voxels to draw in the highlight color, as boxes of the scan's
     // grid (see scan::MarkBox); none for none.

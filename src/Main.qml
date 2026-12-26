@@ -317,6 +317,14 @@ ApplicationWindow {
 
     // Saves the slice with its measurements and the patient's sides on it, in
     // the numbers of the scan the pane under the keys shows.
+    // The picture that shows: the slice, or in 3D the scan as it is turned.
+    function exportShown() {
+        if (backend.layout === 2)
+            backend.exportPicture(solid.picture(), "3d")
+        else
+            backend.exportSlice()
+    }
+
     function exportAnnotated() {
         const scan = win.shownScan === 1 || (backend.secondLoaded && backend.compareMode === 0 && backend.layout === 0 && backend.hoveredScan === 1) ? 1 : 0
         backend.exportAnnotated(win.annotationsOn(backend.plane, backend.slice, scan), Stage.lifted(theme.accent), Math.min(4, theme.radius))
@@ -710,7 +718,7 @@ ApplicationWindow {
         enabled: win.viewing && backend.measurements.count > 0
         onActivated: win.copyMeasurements()
     }
-    Shortcut { sequence: "E"; enabled: win.viewing; onActivated: backend.exportSlice() }
+    Shortcut { sequence: "E"; enabled: win.viewing; onActivated: win.exportShown() }
     Shortcut { sequence: "Shift+E"; enabled: win.viewing; onActivated: win.exportAnnotated() }
     Shortcut { sequence: "S"; enabled: win.viewing && backend.series.length > 1; onActivated: win.chooseSeries(false) }
     Shortcut { sequence: "I"; enabled: win.viewing; onActivated: details.open() }

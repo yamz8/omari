@@ -9776,6 +9776,36 @@ private slots:
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
+    void theScanIn3DIsSavedAsItShows() {
+        Shown shown(headNifti(64, 64, {0, 0, 0}, "head"), "head.nii");
+        QVERIFY(shown.ready());
+        auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
+        QVERIFY(view);
+        // A slice, while a slice shows.
+        QTest::keyClick(shown.window, Qt::Key_E);
+        QVERIFY2(shown.picker.offered.fileName().startsWith("head-axial-"), qPrintable(shown.picker.offered.fileName()));
+        // In 3D it is the scan as it is turned, named for what it is.
+        shown.backend.setLayout(2);
+        QTRY_VERIFY(view->settled());
+        QTest::keyClick(shown.window, Qt::Key_E);
+        QCOMPARE(shown.picker.offered.fileName(), QString("head-3d.png"));
+        QSignalSpy saved(&shown.backend, &Backend::saved);
+        const QString path = shown.dir.path() + "/solid.png";
+        emit shown.picker.saveSelected(QUrl::fromLocalFile(path));
+        QCOMPARE(saved.size(), 1);
+        const QImage written(path);
+        QVERIFY(!written.isNull());
+        QCOMPARE(written.size(), view->image().size());
+        QCOMPARE(written.convertToFormat(QImage::Format_RGB32), view->image().convertToFormat(QImage::Format_RGB32));
+        // And a slice again once a slice shows.
+        shown.backend.setLayout(0);
+        QTest::keyClick(shown.window, Qt::Key_E);
+        QVERIFY(shown.picker.offered.fileName().startsWith("head-axial-"));
+        emit shown.picker.saveSelected(QUrl::fromLocalFile(shown.dir.path() + "/slice.png"));
+        QVERIFY(QImage(shown.dir.path() + "/slice.png").size() != written.size());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
     void the3DPaneKeepsDrawingWhileTheScanTurns() {
         Shown shown(headNifti(64, 64, {0, 0, 0}, "head"));
         QVERIFY(shown.ready());

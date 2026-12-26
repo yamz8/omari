@@ -21,7 +21,7 @@ Omari is for looking at scans, not for diagnosis.
 - **A voxel over time.** In a time series, `T` plots the value of the voxel under the pointer across the volumes, as a small curve in the corner of the picture, with its lowest and highest values beside it and a dot at the volume that is showing. A click on the curve goes to the volume there.
 - **Two scans compared.** `Shift+O` opens a second scan (a T2 or FLAIR beside a T1, after contrast beside before), and `Shift+S` takes another series of the same study. `D` shows them side by side, the second over the first, or either alone. The overlay is in color or gray, stronger or fainter, and each scan has its own brightness and contrast. The pointer reads both scans' values at once, and a region gives both scans' numbers. `F` fits the second to the first when the patient moved between them.
 - **Scan details.** `I` shows what the file says about the patient, the study, the acquisition (sequence, TR, TE, flip angle, field strength and so on), the grid and the scanner.
-- **A slice as a picture.** `E` saves the slice as you see it, overlay included, as a PNG with square pixels. `Shift+E` saves it to show someone: larger, with its measurements and the letters of the patient's sides drawn on it.
+- **A slice as a picture.** `E` saves the slice as you see it, overlay included, as a PNG with square pixels, and in the 3D view the scan as you have turned it. `Shift+E` saves it to show someone: larger, with its measurements and the letters of the patient's sides drawn on it.
 - **In your language.** Omari follows the Omarchy language and theme.
 
 ## What it opens
@@ -50,7 +50,7 @@ Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't r
 | `O` | Open a scan |
 | `S` | Choose another series |
 | `I` | Scan details |
-| `E` `Shift+E` | Save the slice as a picture, plain or with its measurements |
+| `E` `Shift+E` | Save the slice as a picture, plain or with its measurements; in 3D, `E` saves the 3D picture |
 
 **Planes and slices**
 

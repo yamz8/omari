@@ -120,7 +120,7 @@ Popup {
             { keys: "O", action: qsTr("Open a scan"), run: () => host.whenSaved(() => backend.chooseScan()) },
             { keys: "S", action: qsTr("Choose another series"), on: () => host.viewing && backend.series.length > 1, run: () => host.chooseSeries(false) },
             { keys: "I", action: qsTr("Scan details"), on: () => host.viewing, run: () => host.showDetails() },
-            { keys: "E  Shift+E", action: qsTr("Save the slice as a picture, plain or with its measurements"), on: () => host.viewing, run: () => backend.exportSlice() }
+            { keys: "E  Shift+E", action: qsTr("Save the slice as a picture, plain or with its measurements"), on: () => host.viewing, run: () => host.exportShown() }
         ] },
         { title: qsTr("Planes and slices"), rows: [
             { keys: "1  2  3", action: qsTr("Axial, coronal, sagittal"), on: () => host.viewing },

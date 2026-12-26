@@ -285,6 +285,9 @@ public:
 
     // Asks where to save a picture of the slice as it shows, then saves it.
     Q_INVOKABLE void exportSlice();
+    // The same for a picture made elsewhere, as the scan in 3D is: `named`
+    // goes into the file name where a slice has its plane and number.
+    Q_INVOKABLE void exportPicture(const QImage &picture, const QString &named);
     // The same with these measurements on it, each a map as SliceItem takes
     // it, and the letters of the patient's sides, large enough to read. The
     // picture is of the moment it is asked for, whatever changes until the

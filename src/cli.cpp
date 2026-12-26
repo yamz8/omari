@@ -52,6 +52,24 @@ QString reason(const LoadResult &result, const QString &path) {
                                  : path + " isn't a NIfTI or DICOM scan";
 }
 
+// Reads a command's arguments, and answers --help itself, with the command
+// in the line that says how it is used: Qt's own names the program alone.
+bool helped(QCommandLineParser &parser, const QStringList &arguments, const QString &command) {
+    const QStringList given = QStringList{arguments[0]} + arguments.mid(2);
+    if (given.contains("--help") || given.contains("-h") || given.contains("--help-all")) {
+        parser.parse(given);
+        QString text = parser.helpText();
+        const qsizetype end = text.indexOf('\n');
+        const qsizetype options = text.indexOf(" [options]");
+        if (options >= 0 && options < end)
+            text.replace(0, options, "Usage: omari " + command);
+        fputs(qPrintable(text), stdout);
+        return true;
+    }
+    parser.process(given);
+    return false;
+}
+
 // The scan a command is given, of the series it names with `option`: by its
 // id, or by its number where one series has that number. A series that isn't
 // there is no scan at all, rather than another one read in its place.
@@ -273,7 +291,8 @@ int info(const QStringList &arguments) {
     parser.addPositionalArgument("scan", "A NIfTI file, a DICOM file, or a folder of DICOM files");
     parser.addOption({"series", "The DICOM series to describe, by its id or its number", "id"});
     parser.addOption({"json", "Print JSON"});
-    parser.process(QStringList{arguments[0] + " info"} + arguments.mid(2));
+    if (helped(parser, arguments, "info"))
+        return 0;
     if (parser.positionalArguments().size() != 1)
         return fail("info takes one scan. See omari info --help.");
     const QString path = parser.positionalArguments().constFirst();
@@ -367,7 +386,8 @@ int measurements(const QStringList &arguments) {
     parser.addPositionalArgument("scan", "A NIfTI file, a DICOM file, or a folder of DICOM files");
     parser.addOption({"series", "The DICOM series, by its id or its number", "id"});
     parser.addOption({"json", "Print JSON"});
-    parser.process(QStringList{arguments[0] + " measurements"} + arguments.mid(2));
+    if (helped(parser, arguments, "measurements"))
+        return 0;
     if (parser.positionalArguments().size() != 1)
         return fail("measurements takes one scan. See omari measurements --help.");
     const QString path = parser.positionalArguments().constFirst();
@@ -566,7 +586,8 @@ int stats(const QStringList &arguments) {
                                    "cross; worked out from the scan by default", "value"});
     parser.addOption({"voxel", "Instead of an ellipse: one voxel's value in every volume, as x,y,z counted from 1", "x,y,z"});
     parser.addOption({"json", "Print JSON"});
-    parser.process(QStringList{arguments[0] + " stats"} + arguments.mid(2));
+    if (helped(parser, arguments, "stats"))
+        return 0;
     if (parser.positionalArguments().size() != 1)
         return fail("stats takes one scan. See omari stats --help.");
     const QString path = parser.positionalArguments().constFirst();
@@ -674,7 +695,8 @@ int exportSlice(const QStringList &arguments) {
                                   "large enough to read"});
     parser.addOption({"register", "Fit the overlay to the scan by the pictures first, as F does in the window"});
     parser.addOption({"json", "Print JSON"});
-    parser.process(QStringList{arguments[0] + " export"} + arguments.mid(2));
+    if (helped(parser, arguments, "export"))
+        return 0;
     if (parser.positionalArguments().size() != 2)
         return fail("export takes a scan and an output file. See omari export --help.");
     const QString path = parser.positionalArguments().at(0);
@@ -842,7 +864,8 @@ int render(const QStringList &arguments) {
     parser.addOption({"background", "The color behind the scan (black by default)", "color", "#000000"});
     parser.addOption({"highlight", "The color of what is marked", "color", "#ffd60a"});
     parser.addOption({"json", "Print JSON"});
-    parser.process(QStringList{arguments[0] + " render"} + arguments.mid(2));
+    if (helped(parser, arguments, "render"))
+        return 0;
     if (parser.positionalArguments().size() != 2)
         return fail("render takes a scan and an output file. See omari render --help.");
     const QString path = parser.positionalArguments().at(0);
@@ -975,7 +998,8 @@ int registerScans(const QStringList &arguments) {
     parser.addOption({"series", "The first scan's DICOM series, by its id", "id"});
     parser.addOption({"second-series", "The second scan's DICOM series, by its id or its number", "id"});
     parser.addOption({"json", "Print JSON"});
-    parser.process(QStringList{arguments[0] + " register"} + arguments.mid(2));
+    if (helped(parser, arguments, "register"))
+        return 0;
     if (parser.positionalArguments().size() != 2)
         return fail("register takes two scans. See omari register --help.");
     const QString firstPath = parser.positionalArguments().at(0), secondPath = parser.positionalArguments().at(1);

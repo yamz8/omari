@@ -49,6 +49,9 @@ Item {
         color: theme.background
     }
 
+    // The picture that shows, to save it.
+    function picture() { return view.picture() }
+
     SolidView {
         id: view
         objectName: pane.prefix + "view"

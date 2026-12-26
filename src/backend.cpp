@@ -537,6 +537,18 @@ void Backend::exportSlice() {
     askWhereToSave(false);
 }
 
+void Backend::exportPicture(const QImage &picture, const QString &named) {
+    if (!m_volume || !m_picker || picture.isNull())
+        return;
+    m_picture = picture;
+    const QString pictures = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    QString name = suggestedName(false);
+    // The scan's name, and what the picture is of in place of the slice.
+    static const char *planes[] = {"axial", "coronal", "sagittal"};
+    name.truncate(name.lastIndexOf(QString("-%1-").arg(planes[m_plane])));
+    m_picker->saveImage(QUrl::fromLocalFile((QDir(pictures).exists() ? pictures : QDir::homePath()) + "/" + name + "-" + named + ".png"));
+}
+
 void Backend::exportAnnotated(const QVariantList &annotations, const QColor &color, double labelRadius) {
     if (!m_volume || !m_picker)
         return;
