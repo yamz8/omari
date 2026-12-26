@@ -74,7 +74,7 @@ const QStringList kShort = {"title", "solid", "volume", "solid-volume", "planes"
 // see-through head, which is also where a film that loops looks best.
 // Nothing in it shows for less than about a second: with no caption to
 // say what a view is, one that comes and goes at once reads as a fault.
-const QStringList kPlain = {"solid-open", "planes-held", "ruler", "compare-once", "find-volume", "glass"};
+const QStringList kPlain = {"solid-open", "glass-first", "planes-held", "ruler", "compare-once", "find-volume", "glass"};
 const QStringList kLong = {"tour-open",    "tour-walk", "tour-planes",    "tour-measure",   "tour-picture", "tour-compare",
                            "tour-overlay", "tour-fit",  "tour-shortcuts", "tour-languages", "tour-end"};
 // The one other language the short cut changes to, and its own name.
@@ -827,6 +827,8 @@ int main(int argc, char *argv[]) {
         // What changed is drawn before the next frame is taken.
         if (changed)
             film.hold(0.4);
+        if (film.isPlain())
+            keep();
         film.quiet(false);
     };
 
@@ -1106,19 +1108,49 @@ int main(int argc, char *argv[]) {
              return true;
          }},
 
+        // The best of it early, for who watches no further: the tumor's
+        // volume, measured unseen, inside the head turned to glass where
+        // the scene before left it.
+        {"glass-first", "What you measured, in 3D.", "", 0, Scene::Anywhere, From().alone().unpointed(),
+         [&] {
+             if (backend.layout() != 2)
+                 return false;
+             QQuickItem *solid = pane("solid.view");
+             const double around = solid->property("azimuth").toDouble(), above = solid->property("elevation").toDouble();
+             film.quiet(true);
+             backend.measurements()->grow(0, kTumor - 1, QPointF(61, 168));
+             backend.measurements()->growEnd();
+             const bool grown = wait([&] { return backend.measurements()->count() == 1 && !backend.measurements()->property("growing").toBool(); });
+             window->setProperty("notice", QString());
+             window->setProperty("cut", false);
+             window->setProperty("glass", true);
+             film.hold(0.6);
+             keep();
+             if (!grown)
+                 return false;
+             film.hold(0.5);
+             for (int i = 0; i < 75; ++i) {
+                 QMetaObject::invokeMethod(solid, "lookFrom", Q_ARG(double, around - (i + 1) * 1.5), Q_ARG(double, above));
+                 film.hold(1.0 / kRate);
+             }
+             film.hold(0.3);
+             return true;
+         }},
+
         // The volume inside the head, which is glass from the first picture
         // of it: how the scan shows in 3D is set before it is asked for.
         {"glass", "What you measured, in 3D.", "", 0, Scene::Anywhere, From().alone(),
          [&] {
+             // The other way round than it was first shown.
              film.quiet(true);
-             solidFrom(250, 28);
+             solidFrom(150, 28);
              window->setProperty("cut", false);
              window->setProperty("glass", true);
              film.quiet(false);
              film.key({"4"}, Qt::Key_4, {}, 0.8);
              QQuickItem *solid = pane("solid.view");
-             for (int i = 0; i < 66; ++i) {
-                 QMetaObject::invokeMethod(solid, "lookFrom", Q_ARG(double, 250 - (i + 1) * 1.5), Q_ARG(double, 28.0));
+             for (int i = 0; i < 54; ++i) {
+                 QMetaObject::invokeMethod(solid, "lookFrom", Q_ARG(double, 150 + (i + 1) * 1.5), Q_ARG(double, 28.0));
                  film.hold(1.0 / kRate);
              }
              return true;
