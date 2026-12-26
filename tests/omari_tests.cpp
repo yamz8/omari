@@ -9756,7 +9756,8 @@ private slots:
         auto fine = [&] { return finePicture(view, shown.backend); };
         shown.backend.setLayout(2);
         QTRY_VERIFY(view->settled());
-        QCOMPARE(view->background(), shown.theme.background());
+        // On black, as the slices are, whatever the theme.
+        QCOMPARE(view->background(), QColor(Qt::black));
         QCOMPARE(view->image().size(), QSize(int(view->width()), int(view->height())));
         QCOMPARE(view->image(), fine());
 

@@ -3,7 +3,7 @@ import QtQuick.Controls
 import Omari
 
 // The scan in 3D: its surface, cut open at the point the three planes share,
-// on the theme's background. A drag turns it, the wheel zooms, and a double
+// on black, as the slices are. A drag turns it, the wheel zooms, and a double
 // click turns it back to how it opened. It answers what the window asks of
 // the pane the keys act on, as a plane's pane does.
 Item {
@@ -44,9 +44,10 @@ Item {
     LayoutMirroring.enabled: false
     LayoutMirroring.childrenInherit: true
 
+    // Black, as the slices beside it are, whatever the theme.
     Rectangle {
         anchors.fill: parent
-        color: theme.background
+        color: "black"
     }
 
     // The picture that shows, to save it.
@@ -64,9 +65,9 @@ Item {
         cut: pane.cut
         glass: pane.glass
         spinning: pane.spinning
-        background: theme.background
+        background: "black"
         highlight: theme.accent
-        foreground: theme.foreground
+        foreground: "#d0d0d0"
         // The letters of the patient's sides keep out of the way of what is
         // said of the voxel under the pointer, which follows the language.
         sidesAtLeft: Qt.application.layoutDirection === Qt.RightToLeft
@@ -80,7 +81,7 @@ Item {
         width: Math.min(parent.width - 48, implicitWidth)
         visible: text !== ""
         text: pane.problem
-        color: theme.foreground
+        color: "#d0d0d0"
         opacity: 0.7
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
