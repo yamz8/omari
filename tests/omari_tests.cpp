@@ -1426,6 +1426,60 @@ private slots:
         QVERIFY(out.contains("omari open"));
     }
 
+    void scansOfUnusualValuesAndSizesAreStillRead() {
+        QTemporaryDir dir;
+        QByteArray out, errors;
+        // One value throughout, so large that one more is the same float.
+        for (float value : {2e7f, 16777216.0f, 1e10f, 1e38f, -1e38f, 3.0f, 0.0f}) {
+            Volume flat;
+            flat.nx = flat.ny = flat.nz = 4, flat.nt = 1;
+            flat.sx = flat.sy = flat.sz = 1;
+            flat.voxels.fill(value, 64);
+            scan::measureRange(flat);
+            QVERIFY2(std::isfinite(flat.min) && std::isfinite(flat.max) && flat.max > flat.min && flat.high > flat.low,
+                     qPrintable(QString("%1: %2 to %3").arg(value).arg(flat.min).arg(flat.max)));
+        }
+        // And both ends of what a float holds in one scan.
+        Volume wide;
+        wide.nx = wide.ny = wide.nz = 4, wide.nt = 1;
+        wide.sx = wide.sy = wide.sz = 1;
+        wide.voxels.fill(-3e38f, 32);
+        wide.voxels.resize(64, 3e38f);
+        scan::measureRange(wide);
+        QVERIFY(wide.min == -3e38f && wide.max == 3e38f && std::isfinite(wide.low) && std::isfinite(wide.high));
+
+        // The same ball whatever its values are counted in: a map of
+        // diffusion in square meters a second has them at a billionth.
+        const Volume ball = ballsIn(40, 48, 32, {1, 1, 1}, 100, {{14, 30, 20, 8, 200}});
+        Volume faint = ball;
+        for (float &value : faint.voxels)
+            value *= 1e-11f;
+        scan::measureRange(faint);
+        const auto found = scan::flood(ball, 14, 30, 20, 0), foundFaint = scan::flood(faint, 14, 30, 20, 0);
+        const qint64 count = scan::grownAt(ball, *found, found->automatic)->count;
+        QVERIFY(count > 1500);
+        QCOMPARE(scan::grownAt(faint, *foundFaint, foundFaint->automatic)->count, count);
+
+        // Something small, with voxels of a micron, is drawn in 3D as the
+        // same thing in millimeters is.
+        QVERIFY(write(dir.path() + "/small.nii", niftiOf(ballsIn(40, 48, 32, {0.001, 0.001, 0.001}, 0, {{0.014, 0.030, 0.020, 0.008, 200}}))));
+        QVERIFY2(runOmari({"render", dir.path() + "/small.nii", dir.path() + "/small.png", "--size", "64x64"}, &out, &errors) == 0, errors.constData());
+        QVERIFY(!QImage(dir.path() + "/small.png").isNull());
+
+        // Voxels a million times longer than wide are a mistake in the
+        // file: the picture is as near to it as a picture can be.
+        QVERIFY(write(dir.path() + "/long.nii", niftiOf(ballsIn(12, 8, 4, {1, 1e6, 1}, 100, {}))));
+        QVERIFY2(runOmari({"export", dir.path() + "/long.nii", dir.path() + "/long.png"}, &out, &errors) == 0, errors.constData());
+        const QImage tall(dir.path() + "/long.png");
+        QVERIFY2(!tall.isNull() && tall.height() <= 16384 && tall.width() >= 1, qPrintable(QString("%1 x %2").arg(tall.width()).arg(tall.height())));
+
+        // A window that is no number is none.
+        QVERIFY(write(dir.path() + "/ball.nii", niftiOf(ball)));
+        QCOMPARE(runOmari({"export", dir.path() + "/ball.nii", dir.path() + "/nan.png", "--window", "nan", "--level", "nan"}, &out, &errors), 1);
+        QCOMPARE(runOmari({"render", dir.path() + "/ball.nii", dir.path() + "/nan.png", "--window", "inf"}, &out, &errors), 1);
+        QVERIFY(!QFile::exists(dir.path() + "/nan.png"));
+    }
+
     void oneImageLyingAnotherWayOpensAsItLies() {
         // A sagittal localizer: one voxel across, and a picture from the side.
         Volume side = ballsIn(1, 24, 20, {4, 1, 1}, 100, {});

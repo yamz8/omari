@@ -728,7 +728,7 @@ int exportSlice(const QStringList &arguments) {
     bool widthOk = true, levelOk = true;
     const double width = parser.isSet("window") ? parser.value("window").toDouble(&widthOk) : v.high - v.low;
     const double level = parser.isSet("level") ? parser.value("level").toDouble(&levelOk) : (v.high + v.low) / 2.0;
-    if (!widthOk || !levelOk || width <= 0)
+    if (!widthOk || !levelOk || !(width > 0) || !std::isfinite(width) || !std::isfinite(level))
         return fail("--window is a width above 0, and --level a number.");
     const int opacity = parser.value("opacity").toInt(&ok);
     if (!ok || opacity < 0 || opacity > 100)
@@ -910,7 +910,7 @@ int render(const QStringList &arguments) {
     bool widthOk = true, levelOk = true;
     view.width = parser.isSet("window") ? parser.value("window").toDouble(&widthOk) : v.high - v.low;
     view.level = parser.isSet("level") ? parser.value("level").toDouble(&levelOk) : (v.high + v.low) / 2.0;
-    if (!widthOk || !levelOk || view.width <= 0)
+    if (!widthOk || !levelOk || !(view.width > 0) || !std::isfinite(view.width) || !std::isfinite(view.level))
         return fail("--window is a width above 0, and --level a number.");
     double point[3] = {v.nx / 2 + 1.0, v.ny / 2 + 1.0, v.nz / 2 + 1.0};
     const int counts[3] = {v.nx, v.ny, v.nz};

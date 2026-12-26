@@ -161,8 +161,9 @@ LoadResult loadNifti(const QByteArray &file) {
     volume.nx = r.get<qint16>(42);
     volume.ny = r.get<qint16>(44);
     volume.nz = dimensions >= 3 ? std::max<int>(1, r.get<qint16>(46)) : 1;
+    // A size of nothing or less is a damaged header, not a kind of file.
     if (volume.nx < 1 || volume.ny < 1)
-        return failure("unsupported", "NIfTI");
+        return failure("truncated");
     const int sform = r.get<qint16>(254), qform = r.get<qint16>(252);
     // Lengths are in the unit the header names, or in millimeters when it
     // names none: meters, or the microns of a small animal's scan.

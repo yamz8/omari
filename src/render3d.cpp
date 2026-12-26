@@ -509,9 +509,12 @@ void Solid::Data::build(qint64 mostCells, const std::atomic_bool *cancel) {
             return;
         }
         // In millimeters, about a fifth of a milliliter, and never less than
-        // a thousandth of the largest.
+        // a thousandth of the largest; nor more than a twentieth of it,
+        // which in a scan of something small, a specimen in microns, would
+        // leave nothing at all.
         const float cellVolume = 8 * s[0] * factor[0] * s[1] * factor[1] * s[2] * factor[2];
-        const qsizetype least = std::max<qsizetype>({qsizetype(200 / cellVolume), largest / 1000, 4});
+        const double fifth = cellVolume > 0 ? 200.0 / cellVolume : 0;
+        const qsizetype least = std::max<qsizetype>({qsizetype(std::min(fifth, largest / 20.0)), largest / 1000, 4});
         for (int z = 0; z < hn[2]; ++z)
             for (int y = 0; y < hn[1]; ++y)
                 for (int x = 0; x < hn[0]; ++x) {

@@ -94,17 +94,26 @@ void measureRange(Volume &volume) {
     }
     if (!(lowest <= highest))
         lowest = 0, highest = 1;
-    if (highest <= lowest)
+    // One value throughout is given a range to show it in: one more, or
+    // for a value so large that one more is the same float, the next step
+    // a float takes that is well clear of it.
+    if (highest <= lowest) {
         highest = lowest + 1;
+        if (highest <= lowest)
+            highest = float(double(lowest) + std::abs(double(lowest)) * 1e-5);
+        if (!(highest > lowest) || !std::isfinite(highest))
+            highest = lowest, lowest = float(double(highest) - std::abs(double(highest)) * 1e-5);
+    }
     const int bins = 4096;
     QVector<qsizetype> histogram(bins, 0);
     qsizetype sampled = 0;
-    const double scale = (bins - 1) / double(highest - lowest);
+    // In doubles: the two ends may be further apart than a float holds.
+    const double scale = (bins - 1) / (double(highest) - double(lowest));
     for (qsizetype i = 0; i < count; i += every) {
         const float v = volume.voxels[i];
         if (!std::isfinite(v))
             continue;
-        ++histogram[int((v - lowest) * scale)];
+        ++histogram[std::clamp(int((double(v) - double(lowest)) * scale), 0, bins - 1)];
         ++sampled;
     }
     auto percentile = [&](double fraction) {
@@ -113,7 +122,7 @@ void measureRange(Volume &volume) {
         for (int bin = 0; bin < bins; ++bin) {
             seen += histogram[bin];
             if (seen > target)
-                return float(lowest + bin / scale);
+                return float(double(lowest) + bin / scale);
         }
         return highest;
     };
@@ -282,7 +291,13 @@ QImage squarePixels(const Volume &volume, int plane, const QImage &slice) {
     // The finer of the two spacings sets the pixel, so nothing is thrown away.
     const QSizeF mm = pixelSize(volume, plane);
     const double finest = std::min(mm.width(), mm.height());
-    const QSize size(qRound(slice.width() * mm.width() / finest), qRound(slice.height() * mm.height() / finest));
+    if (!(finest > 0) || !std::isfinite(mm.width()) || !std::isfinite(mm.height()))
+        return slice;
+    // No larger than a picture can be: pixels a thousand times longer than
+    // wide are a mistake in the file, and are shown as near to it as fits.
+    const double most = 16384;
+    const double wide = std::min(most, slice.width() * mm.width() / finest), tall = std::min(most, slice.height() * mm.height() / finest);
+    const QSize size(std::max(1, qRound(wide)), std::max(1, qRound(tall)));
     return size == slice.size() ? slice : slice.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }
 

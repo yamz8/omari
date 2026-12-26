@@ -508,7 +508,9 @@ std::shared_ptr<const Grown> grownAt(const Volume &v, const Flood &flood, double
         // given by hand does, what lies beyond is the same as what it
         // holds, give or take the noise, and nothing says which of the
         // voxels between belong: none is added.
-        b.joins = std::abs(held - beyond) > edge + 1e-4 * (std::abs(held) + 1)
+        // By the size of the values themselves: a scan of diffusion in
+        // square meters a second has its edges at a billionth.
+        b.joins = std::abs(held - beyond) > edge + 1e-4 * (std::abs(held) + std::abs(beyond))
                   && std::abs(value - held) < std::abs(value - beyond);
     }
     // A voxel two away joins only beside one that did.

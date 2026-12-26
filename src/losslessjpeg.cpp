@@ -132,6 +132,8 @@ QByteArray decodeLosslessJpeg(const QByteArray &frame, qint64 pixels, int *preci
                 p += 17 + count;
             }
         } else if (marker == 0xdd) {
+            if (length < 4)
+                return {};
             restartEvery = (b[body] << 8) | b[body + 1];
         } else if (marker == 0xda) {
             if (length < 8 || b[body] != 1)
