@@ -74,7 +74,7 @@ const QStringList kShort = {"title", "solid", "volume", "solid-volume", "planes"
 // see-through head, which is also where a film that loops looks best.
 // Nothing in it shows for less than about a second: with no caption to
 // say what a view is, one that comes and goes at once reads as a fault.
-const QStringList kPlain = {"solid-open", "glass-first", "planes-held", "ruler", "compare-once", "find-volume", "glass"};
+const QStringList kPlain = {"glass-open", "solid-cut", "planes-held", "ruler", "compare-once", "find-volume", "glass"};
 const QStringList kLong = {"tour-open",    "tour-walk", "tour-planes",    "tour-measure",   "tour-picture", "tour-compare",
                            "tour-overlay", "tour-fit",  "tour-shortcuts", "tour-languages", "tour-end"};
 // The one other language the short cut changes to, and its own name.
@@ -983,20 +983,20 @@ int main(int argc, char *argv[]) {
              auto *axial = pane("pane0.view");
              auto *coronal = pane("pane1.view");
              const int nz = backend.depth();
-             film.hold(0.7);
+             film.hold(0.2);
              film.cross(true);
              film.appear(in(axial, 104, 96));
-             film.hold(0.2);
+             film.hold(0.1);
              film.press();
-             film.moveTo(in(axial, 98, 170), 0.7);
-             film.moveTo(in(axial, 61, 168), 0.7);
+             film.moveTo(in(axial, 98, 170), 0.6);
+             film.moveTo(in(axial, 61, 168), 0.6);
              film.release();
-             film.moveTo(in(coronal, 61, nz - 1 - kTumor), 0.5);
+             film.moveTo(in(coronal, 61, nz - 1 - kTumor), 0.4);
              film.press();
-             film.moveTo(in(coronal, 72, nz - 1 - 150), 0.9);
-             film.moveTo(in(coronal, 61, nz - 1 - kTumor), 0.9);
+             film.moveTo(in(coronal, 72, nz - 1 - 150), 0.7);
+             film.moveTo(in(coronal, 61, nz - 1 - kTumor), 0.7);
              film.release();
-             film.hold(0.3);
+             film.hold(0.1);
              return true;
          }},
 
@@ -1008,6 +1008,15 @@ int main(int argc, char *argv[]) {
              if (!film.pointerShown()) {
                  film.cross(false);
                  film.appear(in(view, 100, 120));
+             }
+             // Closer, about the tumor, where what is measured can be read
+             // on a small screen.
+             if (film.isPlain()) {
+                 const QPointF about = view->mapFromScene(in(view, 70, 160));
+                 for (int i = 0; i < 12; ++i) {
+                     QMetaObject::invokeMethod(view, "zoomBy", Q_ARG(double, std::pow(1.45, 1.0 / 12)), Q_ARG(double, about.x()), Q_ARG(double, about.y()));
+                     film.hold(1.0 / kRate);
+                 }
              }
              film.key({"M"}, Qt::Key_M);
              keep();
@@ -1052,7 +1061,7 @@ int main(int argc, char *argv[]) {
              QTest::keyClick(window, Qt::Key_Escape);
              film.quiet(false);
              keep();
-             film.hold(0.5);
+             film.hold(0.2);
              film.key({"Shift", "O"}, Qt::Key_O, Qt::ShiftModifier);
              // Unseen while it is read: that takes a few frames here, and
              // the sign of it would be gone before it is made out.
@@ -1062,12 +1071,19 @@ int main(int argc, char *argv[]) {
              film.quiet(false);
              if (!read)
                  return false;
-             film.hold(1.2);
-             film.key({"D"}, Qt::Key_D, {}, 1.4);
+             film.hold(0.9);
+             film.key({"D"}, Qt::Key_D, {}, 1.0);
              film.key({"F"}, Qt::Key_F);
              if (!wait([&] { return backend.fitted(); }))
                  return false;
-             film.hold(1.8);
+             // Off and on again: what the fit moved is seen when the two
+             // pictures follow each other.
+             film.hold(0.7);
+             film.key({"F"}, Qt::Key_F, {}, 0.5);
+             film.key({"F"}, Qt::Key_F);
+             if (!wait([&] { return backend.fitted(); }))
+                 return false;
+             film.hold(0.9);
              return true;
          }},
 
@@ -1086,54 +1102,78 @@ int main(int argc, char *argv[]) {
         {"find-volume", "Search every command.", "", 0, Scene::Anywhere, From().onePlane().at(kTumor - 1).alone().unmarked().unpointed(),
          [&] {
              keep();
-             film.hold(0.7);
-             film.key({"?"}, Qt::Key_Question, {}, 1.0);
-             film.type("volume", 0.1);
-             film.hold(0.9);
-             film.key({"Enter"}, Qt::Key_Return, {}, 0.6);
+             film.hold(0.3);
+             film.key({"?"}, Qt::Key_Question, {}, 0.5);
+             film.type("volume", 0.08);
+             film.hold(0.6);
+             film.key({"Enter"}, Qt::Key_Return, {}, 0.3);
              if (window->property("tool").toString() != "volume")
                  return false;
              QQuickItem *view = pane("view");
              film.cross(true);
              film.appear(in(view, 110, 110));
-             film.moveTo(in(view, 61, 168), 0.7);
-             film.hold(0.2);
+             film.moveTo(in(view, 61, 168), 0.5);
+             film.hold(0.15);
              film.press();
              film.release();
              if (!wait([&] { return backend.measurements()->count() == 1 && !backend.measurements()->property("growing").toBool(); }))
                  return false;
              keep();
-             film.hold(1.3);
+             film.hold(1.0);
              film.vanish();
              return true;
          }},
 
-        // The best of it early, for who watches no further: the tumor's
-        // volume, measured unseen, inside the head turned to glass where
-        // the scene before left it.
-        {"glass-first", "What you measured, in 3D.", "", 0, Scene::Anywhere, From().alone().unpointed(),
+        // The best of it first, for who watches no further: the tumor's
+        // volume, measured unseen, inside the head of glass, turning from
+        // the first frame.
+        {"glass-open", "What you measured, in 3D.", "", 0, Scene::Anywhere, From().onePlane().at(kCut).alone().unmarked().unpointed(),
+         [&] {
+             film.quiet(true);
+             window->setProperty("solidExplained", true);
+             window->setProperty("pointingExplained", true);
+             backend.measurements()->grow(0, kTumor - 1, QPointF(61, 168));
+             backend.measurements()->growEnd();
+             const bool grown = wait([&] { return backend.measurements()->count() == 1 && !backend.measurements()->property("growing").toBool(); });
+             window->setProperty("notice", QString());
+             solidFrom(250, 28);
+             window->setProperty("cut", false);
+             window->setProperty("glass", true);
+             backend.setLayout(2);
+             film.hold(0.8);
+             keep();
+             if (!grown)
+                 return false;
+             QQuickItem *solid = pane("solid.view");
+             for (int i = 0; i < 66; ++i) {
+                 QMetaObject::invokeMethod(solid, "lookFrom", Q_ARG(double, 250 - (i + 1) * 1.5), Q_ARG(double, 28.0));
+                 film.hold(1.0 / kRate);
+             }
+             return true;
+         }},
+
+        // The same head solid and cut open, still turning, and the cut
+        // taken down through it in one sweep.
+        {"solid-cut", "Your scan, in 3D.", "", 0, Scene::Anywhere, From().alone().unpointed(),
          [&] {
              if (backend.layout() != 2)
                  return false;
              QQuickItem *solid = pane("solid.view");
              const double around = solid->property("azimuth").toDouble(), above = solid->property("elevation").toDouble();
              film.quiet(true);
-             backend.measurements()->grow(0, kTumor - 1, QPointF(61, 168));
-             backend.measurements()->growEnd();
-             const bool grown = wait([&] { return backend.measurements()->count() == 1 && !backend.measurements()->property("growing").toBool(); });
-             window->setProperty("notice", QString());
-             window->setProperty("cut", false);
-             window->setProperty("glass", true);
-             film.hold(0.6);
+             if (backend.measurements()->count() > 0)
+                 unmark();
+             backend.setProperty("slice", kCut);
+             window->setProperty("glass", false);
+             window->setProperty("cut", true);
+             film.hold(0.8);
              keep();
-             if (!grown)
-                 return false;
-             film.hold(0.5);
-             for (int i = 0; i < 75; ++i) {
+             for (int i = 0; i < 56; ++i) {
                  QMetaObject::invokeMethod(solid, "lookFrom", Q_ARG(double, around - (i + 1) * 1.5), Q_ARG(double, above));
+                 if (i >= 8 && i < 48)
+                     backend.step(-1);
                  film.hold(1.0 / kRate);
              }
-             film.hold(0.3);
              return true;
          }},
 
@@ -1144,12 +1184,15 @@ int main(int argc, char *argv[]) {
              // The other way round than it was first shown.
              film.quiet(true);
              solidFrom(150, 28);
+             // Closer than it was first shown.
+             if (QQuickItem *near = pane("solid.view"))
+                 QMetaObject::invokeMethod(near, "zoomBy", Q_ARG(double, 1.35));
              window->setProperty("cut", false);
              window->setProperty("glass", true);
              film.quiet(false);
-             film.key({"4"}, Qt::Key_4, {}, 0.8);
+             film.key({"4"}, Qt::Key_4, {}, 0.5);
              QQuickItem *solid = pane("solid.view");
-             for (int i = 0; i < 54; ++i) {
+             for (int i = 0; i < 60; ++i) {
                  QMetaObject::invokeMethod(solid, "lookFrom", Q_ARG(double, 150 + (i + 1) * 1.5), Q_ARG(double, 28.0));
                  film.hold(1.0 / kRate);
              }
