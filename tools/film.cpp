@@ -34,6 +34,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
+#include <QRegularExpression>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSaveFile>
@@ -206,6 +207,7 @@ public:
     // it, as when a scene is set up from where another left the window.
     // Without the caption and the keys under the window.
     void plain(bool plain) { m_plain = plain; }
+    bool isPlain() const { return m_plain; }
     void quiet(bool quiet) {
         m_quiet = quiet;
         // The keys pressed unseen are nothing to show afterwards.
@@ -766,6 +768,20 @@ int main(int argc, char *argv[]) {
         film.moveTo(in(view, 112, 188), 0.4);
     };
 
+    // Saves what is measured beside the scan, unseen, as Ctrl+S would: a
+    // film with no caption has nothing to say of the line that asks for it.
+    auto keep = [&] {
+        // And while one is being drawn, which no save comes before, the
+        // line is not shown for the moment it would be there.
+        if (film.isPlain())
+            for (QQuickItem *line : window->findChildren<QQuickItem *>(QRegularExpression("unsaved$")))
+                line->setOpacity(0);
+        film.quiet(true);
+        backend.measurements()->save(true);
+        QCoreApplication::processEvents();
+        film.quiet(false);
+    };
+
     // Makes the window what a scene starts from, unseen, and touches
     // nothing that already is so.
     auto stage = [&](const From &from, bool last) {
@@ -992,9 +1008,11 @@ int main(int argc, char *argv[]) {
                  film.appear(in(view, 100, 120));
              }
              film.key({"M"}, Qt::Key_M);
+             keep();
              film.cross(true);
              film.moveTo(in(view, 42, 171), 0.5);
              film.drag(in(view, 80, 165), 0.8);
+             keep();
              film.moveTo(in(view, 108, 196), 0.4);
              return true;
          }},
@@ -1027,6 +1045,12 @@ int main(int argc, char *argv[]) {
         // to say what the second look is for.
         {"compare-once", "Compare. Overlay. Fit.", "", 0, Scene::Anywhere, From().onePlane().at(kTumor).alone().unpointed(),
          [&] {
+             // The ruler stays, saved, and its tool is put down.
+             film.quiet(true);
+             QTest::keyClick(window, Qt::Key_Escape);
+             film.quiet(false);
+             keep();
+             film.hold(0.5);
              film.key({"Shift", "O"}, Qt::Key_O, Qt::ShiftModifier);
              // Unseen while it is read: that takes a few frames here, and
              // the sign of it would be gone before it is made out.
@@ -1037,11 +1061,11 @@ int main(int argc, char *argv[]) {
              if (!read)
                  return false;
              film.hold(1.2);
-             film.key({"D"}, Qt::Key_D, {}, 1.1);
+             film.key({"D"}, Qt::Key_D, {}, 1.4);
              film.key({"F"}, Qt::Key_F);
              if (!wait([&] { return backend.fitted(); }))
                  return false;
-             film.hold(1.1);
+             film.hold(1.8);
              return true;
          }},
 
@@ -1059,6 +1083,7 @@ int main(int argc, char *argv[]) {
         // one click it is for: the tumor's volume.
         {"find-volume", "Search every command.", "", 0, Scene::Anywhere, From().onePlane().at(kTumor - 1).alone().unmarked().unpointed(),
          [&] {
+             keep();
              film.hold(0.7);
              film.key({"?"}, Qt::Key_Question, {}, 1.0);
              film.type("volume", 0.1);
@@ -1075,6 +1100,7 @@ int main(int argc, char *argv[]) {
              film.release();
              if (!wait([&] { return backend.measurements()->count() == 1 && !backend.measurements()->property("growing").toBool(); }))
                  return false;
+             keep();
              film.hold(1.3);
              film.vanish();
              return true;
