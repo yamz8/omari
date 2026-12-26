@@ -48,7 +48,51 @@ QString reason(const LoadResult &result, const QString &path) {
            : e == "empty-folder" ? "No DICOM images in " + path
            : e == "ffmpeg"       ? "Reading " + result.detail + " images needs ffmpeg"
            : e == "apart"        ? "The scans don't overlap: " + path + " lies wholly outside the first"
+           : e == "no-series"    ? result.detail
                                  : path + " isn't a NIfTI or DICOM scan";
+}
+
+// The scan a command is given, of the series it names with `option`: by its
+// id, or by its number where one series has that number. A series that isn't
+// there is no scan at all, rather than another one read in its place.
+LoadResult scanOf(const QString &path, const QCommandLineParser &parser, const QString &option) {
+    if (!parser.isSet(option))
+        return loadScan(path);
+    const QString asked = parser.value(option);
+    LoadResult result = loadScan(path, asked);
+    if (!result.volume || result.seriesId == asked)
+        return result;
+    LoadResult none;
+    none.error = "no-series";
+    if (result.series.isEmpty()) {
+        none.detail = QString("--%1 picks a DICOM series, and %2 isn't one.").arg(option, path);
+        return none;
+    }
+    QStringList numbered, all;
+    for (const SeriesInfo &s : std::as_const(result.series)) {
+        if (QString::number(s.number) == asked)
+            numbered << s.id;
+        all << QString("%1 (series %2)").arg(s.id).arg(s.number);
+    }
+    if (numbered.size() == 1)
+        return loadScan(path, numbered.constFirst());
+    none.detail = numbered.size() > 1
+                      ? QString("Series %1 of %2 is in %3 parts: give --%4 the id of one, %5.").arg(asked, path).arg(numbered.size()).arg(option, numbered.join(", "))
+                      : QString("No series %1 in %2. --%3 takes an id or a number: %4.").arg(asked, path, option, all.join(", "));
+    return none;
+}
+
+// Why a picture isn't written where it was asked for, or nothing: it is a
+// PNG and named as one, which also keeps it off a scan given in its place.
+QString badOutput(const QString &output, const QStringList &scans) {
+    if (!output.endsWith(".png", Qt::CaseInsensitive))
+        return "The picture is a PNG: give it a name that ends in .png, not " + output + ".";
+    const QString target = QFileInfo(output).absoluteFilePath();
+    for (const QString &scan : scans)
+        if (!scan.isEmpty() && (QFileInfo(scan).absoluteFilePath() == target
+                                || (QFileInfo::exists(output) && QFileInfo(scan).canonicalFilePath() == QFileInfo(output).canonicalFilePath())))
+            return "That would write the picture over " + scan + ".";
+    return QString();
 }
 
 // Why a fit couldn't be found, in English, as the window says it.
@@ -227,13 +271,13 @@ int info(const QStringList &arguments) {
     parser.setApplicationDescription("Describe a scan: its size, voxels, and the series beside it.");
     parser.addHelpOption();
     parser.addPositionalArgument("scan", "A NIfTI file, a DICOM file, or a folder of DICOM files");
-    parser.addOption({"series", "The DICOM series to describe, by its id", "id"});
+    parser.addOption({"series", "The DICOM series to describe, by its id or its number", "id"});
     parser.addOption({"json", "Print JSON"});
     parser.process(QStringList{arguments[0] + " info"} + arguments.mid(2));
     if (parser.positionalArguments().size() != 1)
         return fail("info takes one scan. See omari info --help.");
     const QString path = parser.positionalArguments().constFirst();
-    const LoadResult result = loadScan(path, parser.isSet("series") ? parser.value("series") : QString());
+    const LoadResult result = scanOf(path, parser, "series");
     if (!result.volume)
         return fail(reason(result, path));
     const Volume &v = *result.volume;
@@ -295,13 +339,13 @@ int info(const QStringList &arguments) {
     print(stdout, v.oriented ? "Turned to the patient: x to the left, y to the back, z to the head"
                              : "No orientation in the file: the axes are the file's own");
     if (v.located)
-        print(stdout, QString("Voxel 0,0,0 at %1, %2, %3 mm").arg(v.origin[0]).arg(v.origin[1]).arg(v.origin[2]));
+        print(stdout, QString("First voxel at %1, %2, %3 mm").arg(v.origin[0]).arg(v.origin[1]).arg(v.origin[2]));
     for (const SeriesInfo &s : result.series) {
-        print(stdout, QString("%1 series %2  %3  %4 images  %5 x %6  %7")
+        print(stdout, QString("%1 series %2  %3  %4  %5 x %6  %7")
                           .arg(s.id == result.seriesId ? "*" : " ")
                           .arg(s.number)
                           .arg(seriesName(s))
-                          .arg(s.images)
+                          .arg(s.images == 1 ? QString("1 image") : QString("%1 images").arg(s.images))
                           .arg(s.columns)
                           .arg(s.rows)
                           .arg(s.id));
@@ -321,13 +365,13 @@ int measurements(const QStringList &arguments) {
                                      "rulers, angles, regions and grown volumes.");
     parser.addHelpOption();
     parser.addPositionalArgument("scan", "A NIfTI file, a DICOM file, or a folder of DICOM files");
-    parser.addOption({"series", "The DICOM series, by its id", "id"});
+    parser.addOption({"series", "The DICOM series, by its id or its number", "id"});
     parser.addOption({"json", "Print JSON"});
     parser.process(QStringList{arguments[0] + " measurements"} + arguments.mid(2));
     if (parser.positionalArguments().size() != 1)
         return fail("measurements takes one scan. See omari measurements --help.");
     const QString path = parser.positionalArguments().constFirst();
-    const LoadResult result = loadScan(path, parser.isSet("series") ? parser.value("series") : QString());
+    const LoadResult result = scanOf(path, parser, "series");
     if (!result.volume)
         return fail(reason(result, path));
     const Volume &v = *result.volume;
@@ -365,7 +409,6 @@ int measurements(const QStringList &arguments) {
             item.insert("seed", QJsonArray{e.seed[0] + 1, e.seed[1] + 1, e.seed[2] + 1});
             item.insert("grown_in_volume", e.time + 1);
             item.insert("tolerance", e.tolerance);
-            item.insert("capped", e.capped);
             item.insert("count", double(region->count));
             item.insert("mean", s.mean);
             item.insert("sd", s.sd);
@@ -377,12 +420,9 @@ int measurements(const QStringList &arguments) {
             // was grown in, and the first, which the numbers are of.
             const QString where = v.nt > 1 ? QString(" grown in volume %1").arg(e.time + 1) : QString();
             const QString of = v.nt > 1 ? "in volume 1: " : "";
-            // As much as one volume takes in is no measure of what was
-            // clicked, and is named for what it is where its size is.
-            const QString most = e.capped ? " (as much as one volume takes in)" : "";
-            lines << QString("volume from voxel %1,%2,%3%10: %4 voxels, %5%12, %11mean %6, sd %7, min %8, max %9")
+            lines << QString("volume from voxel %1,%2,%3%10: %4 voxels, %5, %11mean %6, sd %7, min %8, max %9")
                          .arg(e.seed[0] + 1).arg(e.seed[1] + 1).arg(e.seed[2] + 1).arg(region->count).arg(size)
-                         .arg(s.mean).arg(s.sd).arg(s.min).arg(s.max).arg(where, of, most);
+                         .arg(s.mean).arg(s.sd).arg(s.min).arg(s.max).arg(where, of);
             list << item;
             continue;
         }
@@ -449,7 +489,7 @@ int grown(const QCommandLineParser &parser, const QString &path) {
         if (!ok || !std::isfinite(tolerance) || tolerance < 0)
             return fail("--tolerance is a number, 0 or above.");
     }
-    const LoadResult result = loadScan(path, parser.isSet("series") ? parser.value("series") : QString());
+    const LoadResult result = scanOf(path, parser, "series");
     if (!result.volume)
         return fail(reason(result, path));
     const Volume &v = *result.volume;
@@ -482,8 +522,10 @@ int grown(const QCommandLineParser &parser, const QString &path) {
         return fail(flat);
     const scan::RegionStats s = scan::grownStats(v, *region, volume - 1);
     // Stopped short of the tolerance asked for, the region is the one of a
-    // smaller tolerance, and that is said wherever the number is.
-    const QString short_ = QString("stopped at the most voxels one thing takes, at tolerance %1 and not the %2 asked for")
+    // smaller tolerance, and that is said wherever the number is. Not that
+    // it is full: it may be the thing alone, where the next step would
+    // run on through what surrounds it.
+    const QString short_ = QString("stopped at tolerance %1: at the %2 asked for it would take in more than one region holds")
                                .arg(region->tolerance).arg(tolerance);
     if (region->capped)
         print(stderr, "omari: The region was " + short_ + ".");
@@ -514,7 +556,7 @@ int stats(const QStringList &arguments) {
     parser.addOption({"plane", "axial (the default), coronal or sagittal", "plane", "axial"});
     parser.addOption({"slice", "The slice, counted from 1; the middle one by default", "number"});
     parser.addOption({"volume", "The volume of a time series, counted from 1", "number", "1"});
-    parser.addOption({"series", "The DICOM series, by its id", "id"});
+    parser.addOption({"series", "The DICOM series, by its id or its number", "id"});
     parser.addOption({"center", "The ellipse's centre in the slice's pixels, as column,row", "column,row"});
     parser.addOption({"radius", "The ellipse's radii in pixels, across and down; one for a circle of pixels", "a[,b]"});
     parser.addOption({"grow", "Measure a volume instead: grow a region from this voxel, as x,y,z counted from 1, through "
@@ -554,7 +596,7 @@ int stats(const QStringList &arguments) {
     if (!voxel && (!parser.isSet("radius") || !pair(parser.value("radius"), &across, &down, true) || across <= 0 || down <= 0))
         return fail("--radius is one radius above 0, or two as 10,6.");
 
-    const LoadResult result = loadScan(path, parser.isSet("series") ? parser.value("series") : QString());
+    const LoadResult result = scanOf(path, parser, "series");
     if (!result.volume)
         return fail(reason(result, path));
     const Volume &v = *result.volume;
@@ -593,6 +635,11 @@ int stats(const QStringList &arguments) {
         return fail(QString("--volume is 1 to %1 for this scan.").arg(v.nt));
 
     const scan::RegionStats s = scan::ellipseStats(v, plane, slice - 1, volume - 1, column, row, across, down);
+    // Nothing inside has no mean to give, and noughts would read as one.
+    if (s.count == 0)
+        return fail(QString("No voxel of %1 slice %2 is inside that ellipse: the slice is %3 columns by %4 rows, counted from 0.")
+                        .arg(planes[plane]).arg(slice).arg(scan::renderSlice(v, plane, slice - 1, volume - 1, 0, 1).width())
+                        .arg(scan::renderSlice(v, plane, slice - 1, volume - 1, 0, 1).height()));
     const bool mm = scan::inMillimeters(v, plane);
     const QString unit = mm ? "mm2" : "px2";
     if (parser.isSet("json")) {
@@ -601,8 +648,6 @@ int stats(const QStringList &arguments) {
                          {"count", double(s.count)}, {"mean", s.mean}, {"sd", s.sd}, {"min", s.min}, {"max", s.max}};
         insertMeasured(&json, "area_mm2", "area_px2", s.area, mm);
         print(json);
-    } else if (s.count == 0) {
-        print(stdout, QString("No voxels inside, on %1 slice %2; the ellipse covers %3 %4").arg(planes[plane]).arg(slice).arg(s.area).arg(unit));
     } else {
         print(stdout, QString("%1 voxels on %2 slice %3, %4 %5").arg(s.count).arg(planes[plane]).arg(slice).arg(s.area).arg(unit));
         print(stdout, QString("Mean %1, sd %2, min %3, max %4").arg(s.mean).arg(s.sd).arg(s.min).arg(s.max));
@@ -616,14 +661,14 @@ int exportSlice(const QStringList &arguments) {
     parser.addHelpOption();
     parser.addPositionalArgument("scan", "A NIfTI file, a DICOM file, or a folder of DICOM files");
     parser.addPositionalArgument("output", "The PNG to write");
-    parser.addOption({"plane", "axial (the default), coronal or sagittal", "plane", "axial"});
+    parser.addOption({"plane", "axial (the default, but for one image that lies another way), coronal or sagittal", "plane", "axial"});
     parser.addOption({"slice", "The slice, counted from 1; the middle one by default", "number"});
     parser.addOption({"volume", "The volume of a time series, counted from 1", "number", "1"});
-    parser.addOption({"series", "The DICOM series, by its id", "id"});
+    parser.addOption({"series", "The DICOM series, by its id or its number", "id"});
     parser.addOption({"window", "The width of the range of values shown", "width"});
     parser.addOption({"level", "The middle of the range of values shown", "level"});
     parser.addOption({"overlay", "A second scan to draw over the slice, lined up through where each lies in the patient", "scan"});
-    parser.addOption({"overlay-series", "The second scan's DICOM series, by its id", "id"});
+    parser.addOption({"overlay-series", "The second scan's DICOM series, by its id or its number", "id"});
     parser.addOption({"opacity", "How strongly the overlay shows, 0 to 100", "percent", "50"});
     parser.addOption({"annotate", "Draw the measurements saved beside the scan and the sides of the patient on it, "
                                   "large enough to read"});
@@ -634,14 +679,22 @@ int exportSlice(const QStringList &arguments) {
         return fail("export takes a scan and an output file. See omari export --help.");
     const QString path = parser.positionalArguments().at(0);
     const QString output = parser.positionalArguments().at(1);
-    const int plane = planes.indexOf(parser.value("plane"));
+    int plane = planes.indexOf(parser.value("plane"));
     if (plane < 0)
         return fail("--plane is axial, coronal or sagittal.");
+    if (const QString bad = badOutput(output, {path, parser.value("overlay")}); !bad.isEmpty())
+        return fail(bad);
+    for (const char *other : {"overlay-series", "opacity", "register"})
+        if (parser.isSet(other) && !parser.isSet("overlay"))
+            return fail(QString("--%1 is for the scan --overlay draws over the slice, and there is none.").arg(other));
 
-    const LoadResult result = loadScan(path, parser.isSet("series") ? parser.value("series") : QString());
+    const LoadResult result = scanOf(path, parser, "series");
     if (!result.volume)
         return fail(reason(result, path));
     const Volume &v = *result.volume;
+    // One image lying another way is shown as it lies.
+    if (!parser.isSet("plane"))
+        plane = scan::firstPlane(v);
     const int count = scan::sliceCount(v, plane);
     bool ok = true;
     const int slice = parser.isSet("slice") ? parser.value("slice").toInt(&ok) : count / 2 + 1;
@@ -665,7 +718,7 @@ int exportSlice(const QStringList &arguments) {
         // As the window shows a second scan: its first volume, on this scan's
         // grid, in the warm colour map through its own default window.
         const QString second = parser.value("overlay");
-        const LoadResult read = loadScan(second, parser.isSet("overlay-series") ? parser.value("overlay-series") : QString());
+        const LoadResult read = scanOf(second, parser, "overlay-series");
         if (!read.volume)
             return fail(reason(read, second));
         const Volume &moving = *read.volume;
@@ -781,7 +834,7 @@ int render(const QStringList &arguments) {
     parser.addOption({"style", "cut (the default), whole, see-through or cut-see-through", "style", "cut"});
     parser.addOption({"point", "The voxel the cut goes through, as x,y,z counted from 1; the middle by default", "x,y,z"});
     parser.addOption({"volume", "The volume of a time series, counted from 1", "number", "1"});
-    parser.addOption({"series", "The DICOM series, by its id", "id"});
+    parser.addOption({"series", "The DICOM series, by its id or its number", "id"});
     parser.addOption({"window", "The width of the range of values the cut faces show", "width"});
     parser.addOption({"level", "The middle of the range of values the cut faces show", "level"});
     parser.addOption({"mark", "A second scan whose voxels above zero are drawn in the highlight color, such as a "
@@ -794,6 +847,8 @@ int render(const QStringList &arguments) {
         return fail("render takes a scan and an output file. See omari render --help.");
     const QString path = parser.positionalArguments().at(0);
     const QString output = parser.positionalArguments().at(1);
+    if (const QString bad = badOutput(output, {path, parser.value("mark")}); !bad.isEmpty())
+        return fail(bad);
 
     scan::View3D view;
     const QStringList size = parser.value("size").split('x');
@@ -812,6 +867,8 @@ int render(const QStringList &arguments) {
     const int style = styles.indexOf(parser.value("style"));
     if (style < 0)
         return fail("--style is cut, whole, see-through or cut-see-through.");
+    if (style == 1 && parser.isSet("mark"))
+        return fail("--mark shows on the cut faces or through a see-through shell: with --style whole nothing of it would.");
     view.cut = style == 0 || style == 3;
     view.glass = style >= 2;
     view.background = QColor::fromString(parser.value("background"));
@@ -819,7 +876,7 @@ int render(const QStringList &arguments) {
     if (!view.background.isValid() || !view.highlight.isValid())
         return fail("--background and --highlight are colors, as #1e1e2e.");
 
-    const LoadResult result = loadScan(path, parser.isSet("series") ? parser.value("series") : QString());
+    const LoadResult result = scanOf(path, parser, "series");
     if (!result.volume)
         return fail(reason(result, path));
     const Volume &v = *result.volume;
@@ -916,16 +973,16 @@ int registerScans(const QStringList &arguments) {
     parser.addPositionalArgument("first", "The scan to fit to");
     parser.addPositionalArgument("second", "The scan to move; of a time series, its first volume");
     parser.addOption({"series", "The first scan's DICOM series, by its id", "id"});
-    parser.addOption({"second-series", "The second scan's DICOM series, by its id", "id"});
+    parser.addOption({"second-series", "The second scan's DICOM series, by its id or its number", "id"});
     parser.addOption({"json", "Print JSON"});
     parser.process(QStringList{arguments[0] + " register"} + arguments.mid(2));
     if (parser.positionalArguments().size() != 2)
         return fail("register takes two scans. See omari register --help.");
     const QString firstPath = parser.positionalArguments().at(0), secondPath = parser.positionalArguments().at(1);
-    const LoadResult first = loadScan(firstPath, parser.isSet("series") ? parser.value("series") : QString());
+    const LoadResult first = scanOf(firstPath, parser, "series");
     if (!first.volume)
         return fail(reason(first, firstPath));
-    const LoadResult second = loadScan(secondPath, parser.isSet("second-series") ? parser.value("second-series") : QString());
+    const LoadResult second = scanOf(secondPath, parser, "second-series");
     if (!second.volume)
         return fail(reason(second, secondPath));
     qsizetype covered = 0;
@@ -972,6 +1029,11 @@ int skill(const QStringList &arguments) {
     const QByteArray text = bundled.readAll();
     if (arguments.size() < 3) {
         fputs(text.constData(), stdout);
+        return 0;
+    }
+    if (arguments.at(2) == "--help" || arguments.at(2) == "-h") {
+        print(stdout, "Usage: omari skill [install]\n\nPrints the skill that tells a coding agent how to use omari, or with install\n"
+                      "writes it to ~/.agents/skills/omari and links it for Claude Code.");
         return 0;
     }
     if (arguments.at(2) != "install")

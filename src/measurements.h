@@ -115,11 +115,6 @@ public:
         int grownIn = 0;
         double tolerance = 0;
         std::shared_ptr<const scan::Grown> grown;
-        // The largest region one volume takes in: the flood it is of was
-        // stopped for being full, and this is all of what it answers for,
-        // so it is no measure of a thing that goes on beyond it. Kept with
-        // the volume, since the region grown again doesn't tell.
-        bool capped = false;
         // Not 0 for a volume read from beside the scan and still being
         // grown again: what the region that arrives is known by, in this
         // list and in what undo keeps.
@@ -192,8 +187,8 @@ public:
     Q_INVOKABLE void growEnd();
     static constexpr double growReach = 60;
     // A region of no more voxels than this is put together at once, which
-    // takes no longer than drawing a frame does: about two microseconds a
-    // voxel, with its edge looked at, so some eight milliseconds here.
+    // takes no longer than drawing a frame does: one to three microseconds
+    // a voxel with its edge looked at, the small ones the most.
     static constexpr qsizetype quickRegion = 4000;
     // Where a volume crosses a slice of a plane, as SliceItem draws it (see
     // drawnSection in picture.h); empty where it doesn't, or for another kind.
@@ -212,6 +207,12 @@ public:
     // on its own: until then, adding a measurement and drawing it out, or
     // moving a handle about, is one change.
     Q_INVOKABLE void settle();
+    // A press that was let go while its last region was still being put
+    // together is brought to its end here and now, before the list is
+    // changed, saved or taken back by anything else: otherwise that region
+    // would arrive in the middle of the other change, and be taken back
+    // or saved as the one before it.
+    void endPress();
     // Takes back the last change (one added, moved, removed, or all of them
     // cleared), and does it again. An angle still being drawn is dropped
     // instead. Both leave what is saved beside the scan alone.

@@ -123,7 +123,7 @@ void Backend::finishLoading() {
         m_seriesId = result.seriesId;
         m_seriesFolder = result.seriesFolder;
         m_time = 0;
-        m_plane = 0;
+        m_plane = scan::firstPlane(*m_volume);
         m_slice[0] = m_volume->nz / 2;
         m_slice[1] = m_volume->ny / 2;
         m_slice[2] = m_volume->nx / 2;
@@ -715,4 +715,12 @@ QVariantList Backend::origin() const {
     if (!m_volume)
         return {0.0, 0.0, 0.0};
     return {m_volume->origin[0], m_volume->origin[1], m_volume->origin[2]};
+}
+
+void Backend::dismissError() {
+    if (m_error.isEmpty())
+        return;
+    m_error.clear();
+    m_errorDetail.clear();
+    emit statusChanged();
 }

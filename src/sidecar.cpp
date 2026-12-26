@@ -108,11 +108,6 @@ bool entry(const QJsonValue &value, const Grid &grid, Entry *out) {
         e.tolerance = tolerance.toDouble();
         e.voxels = voxels;
         e.shape = shape;
-        // Only as a plain true or false; anything else there is no volume.
-        const QJsonValue capped = object.value("capped");
-        if (!capped.isUndefined() && !capped.isBool())
-            return false;
-        e.capped = capped.toBool();
         *out = e;
         return true;
     }
@@ -177,17 +172,14 @@ QByteArray format(const QList<Entry> &entries, const Grid &grid) {
     for (const Entry &e : entries) {
         if (e.kind == 3) {
             written = 2;
-            QJsonObject volume{{"kind", kindName(e.kind)},
-                               {"plane", planeName(e.plane)},
-                               {"slice", e.slice + 1},
-                               {"seed", QJsonArray{e.seed[0] + 1, e.seed[1] + 1, e.seed[2] + 1}},
-                               {"volume", e.time + 1},
-                               {"tolerance", e.tolerance},
-                               {"voxels", e.voxels},
-                               {"shape", e.shape}};
-            if (e.capped)
-                volume.insert("capped", true);
-            list << volume;
+            list << QJsonObject{{"kind", kindName(e.kind)},
+                                {"plane", planeName(e.plane)},
+                                {"slice", e.slice + 1},
+                                {"seed", QJsonArray{e.seed[0] + 1, e.seed[1] + 1, e.seed[2] + 1}},
+                                {"volume", e.time + 1},
+                                {"tolerance", e.tolerance},
+                                {"voxels", e.voxels},
+                                {"shape", e.shape}};
             continue;
         }
         QJsonArray points;

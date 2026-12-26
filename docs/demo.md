@@ -206,15 +206,15 @@ anat-T1w
 274 x 384 x 384 voxels of 0.699988 x 0.666667 x 0.666667 mm
 Values 0 to 271
 Turned to the patient: x to the left, y to the back, z to the head
-Voxel 0,0,0 at -91.4496, -160.06, -142.505 mm
-  series 1  -  1 images  1024 x 1024  1.3.6.1.4.1.5962.1.3.5.1.20040826185059.5457
-  series 18  marked lesion<MPR Collection>  1 images  484 x 484  1.3.12.2.1107.5.2.30.25641.30010005113009191059300000190
+First voxel at -91.4496, -160.06, -142.505 mm
+  series 1  -  1 image  1024 x 1024  1.3.6.1.4.1.5962.1.3.5.1.20040826185059.5457
+  series 18  marked lesion<MPR Collection>  1 image  484 x 484  1.3.12.2.1107.5.2.30.25641.30010005113009191059300000190
 * series 401  anat-T1w  384 images  274 x 384  1.2.826.0.1.3680043.2.1143.515404396022363061013111326823367652
 $ omari info tumor.nii.gz
 160 x 256 x 256 voxels of 1 x 1 x 1 mm
 Values 0 to 1076
 Turned to the patient: x to the left, y to the back, z to the head
-Voxel 0,0,0 at -74.9216, -147.823, -135.547 mm
+First voxel at -74.9216, -147.823, -135.547 mm
 data-type: int16
 space: scanner
 ```
@@ -267,12 +267,12 @@ $ omari stats tumor.nii.gz --grow 63,166,197 --tolerance 3
 Mean 285.785, sd 50.4501, min 23, max 469
 ```
 
-A region stops growing at a third of the scan or 1.5 million voxels, before its edge voxels and what it encloses are counted in. Asked for a tolerance that would take it further, it stops there and says that what it gives is the region of a smaller one, on stderr and on the line with the number; with `--json`, `capped` is true and `tolerance_asked` has what was given:
+A region holds no more than a third of the scan or 1.5 million voxels, before its edge voxels and what it encloses are counted in. Asked for a tolerance that would take in more, it gives the largest region short of that and says that it is the region of a smaller tolerance, on stderr and on the line with the number; with `--json`, `capped` is true and `tolerance_asked` has what was given:
 
 ```console
 $ omari stats tumor.nii.gz --grow 63,166,197 --tolerance 50
-omari: The region was stopped at the most voxels one thing takes, at tolerance 4.35937 and not the 50 asked for.
-834572 voxels, 834.57 cm3 (834573.1 mm3) grown from voxel 63,166,197 at tolerance 4.35937 (stopped at the most voxels one thing takes, at tolerance 4.35937 and not the 50 asked for)
+omari: The region was stopped at tolerance 4.35937: at the 50 asked for it would take in more than one region holds.
+834572 voxels, 834.57 cm3 (834573.1 mm3) grown from voxel 63,166,197 at tolerance 4.35937 (stopped at tolerance 4.35937: at the 50 asked for it would take in more than one region holds)
 Mean 276.692, sd 53.6018, min 1, max 469
 ```
 

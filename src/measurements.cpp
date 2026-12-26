@@ -191,7 +191,6 @@ QVariantMap Measurements::map(int index) const {
         out["size"] = g.volume;
         out["seed"] = QVariantList{m.seed[0], m.seed[1], m.seed[2]};
         out["tolerance"] = m.tolerance;
-        out["capped"] = m.capped;
         // Axial slices run along z, coronal along y, sagittal along x.
         QVariantList spans;
         for (int axis = 2; axis >= 0; --axis)
@@ -418,7 +417,6 @@ void Measurements::place(const std::shared_ptr<const scan::Grown> &grown) {
     m.grownIn = m_flood->time;
     m.grown = grown;
     m.tolerance = m.grown->tolerance;
-    m.capped = m_flood->capped && m_flood->limit >= 0 && float(m.tolerance) >= float(m_flood->limit);
     compute(m);
     if (m_grownIndex < 0) {
         remember();
@@ -447,6 +445,18 @@ void Measurements::finishGrowing() {
     noteGrown();
     if (nothing)
         emit growFailed(reason.isEmpty() ? "small" : reason);
+}
+
+void Measurements::endPress() {
+    if (m_held || !m_shapeWatcher || !m_flood)
+        return;
+    // What is being put together behind the window is no longer waited
+    // for: the one asked for last is made here.
+    m_shapeWatcher = nullptr;
+    const double asked = askedTolerance();
+    if (asked >= 0 && (m_grownIndex < 0 || m_list.at(m_grownIndex).tolerance != asked))
+        place(scan::grownAt(*m_backend->m_volume, *m_flood, asked));
+    finishGrowing();
 }
 
 void Measurements::dropGrowing() {
@@ -630,6 +640,7 @@ int Measurements::add(const QString &kind, int plane, int slice, const QVariantL
     const auto *name = std::find(std::begin(kindNames), std::end(kindNames) - 1, kind);
     if (name == std::end(kindNames) - 1 || points.isEmpty() || !m_backend->m_volume)
         return -1;
+    endPress();
     // A press that was growing a volume is over now, whether it ended or
     // not: what it has found stays as it is, and what it is still looking
     // for is given up. A region arriving after this would be added on top
@@ -659,6 +670,7 @@ int Measurements::add(const QString &kind, int plane, int slice, const QVariantL
 void Measurements::movePoint(int index, int handle, QPointF at, bool circle) {
     if (index < 0 || index >= m_list.size())
         return;
+    endPress();
     // Changed as a copy and put back at the end: what undo keeps shares the
     // list, and a reference into it taken before that would change both.
     Measurement m = m_list.at(index);
@@ -728,6 +740,7 @@ void Measurements::setUnfinished(int index) {
 void Measurements::remove(int index) {
     if (index < 0 || index >= m_list.size())
         return;
+    endPress();
     // A volume still being grown is no longer the list's to change.
     dropGrowing();
     // An angle dropped while it is drawn was never there, and adding it is
@@ -797,6 +810,7 @@ void Measurements::restore(const Step &step) {
 }
 
 void Measurements::undo() {
+    endPress();
     if (m_unfinished >= 0) {
         cancel();
         return;
@@ -808,6 +822,7 @@ void Measurements::undo() {
 }
 
 void Measurements::redo() {
+    endPress();
     if (m_redo.isEmpty() || m_unfinished >= 0)
         return;
     m_undo << Step{m_list, m_selected};

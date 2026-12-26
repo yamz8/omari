@@ -170,15 +170,12 @@ ApplicationWindow {
             return [qsTr("Angle %1").arg(win.plate(m, 0).brief) + where]
         if (m.kind === "volume") {
             const size = qsTr("Volume %1").arg(win.volumeSize(m.size, m.millimeters)) + where
-            // The largest one volume takes in is no measure of what was
-            // clicked, which is said for as long as it is selected.
-            const most = m.capped ? [qsTr("That is as much as one volume takes in")] : []
             if (m.second === undefined)
                 return [size, qsTr("Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd))
-                              + " · " + qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + qsTr("%Ln voxels", "", m.count)].concat(most)
+                              + " · " + qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + qsTr("%Ln voxels", "", m.count)]
             return [size, win.regionLine(qsTr("First scan: mean %1 · SD %2"), m),
                     m.second.count > 0 ? win.regionLine(qsTr("Second scan: mean %1 · SD %2"), m.second)
-                                       : qsTr("Second scan: doesn't reach the volume")].concat(most)
+                                       : qsTr("Second scan: doesn't reach the volume")]
         }
         if (m.second === undefined)
             return [qsTr("Region · Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd)) + where,
@@ -207,7 +204,6 @@ ApplicationWindow {
         if (m.kind === "volume")
             return m.seed[2 - backend.plane] !== backend.slice ? win.selectionLines : [qsTr("Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd)),
                     qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + qsTr("%Ln voxels", "", m.count)]
-                    .concat(m.capped ? [qsTr("That is as much as one volume takes in")] : [])
         return m.kind === "region" && m.count > 0 ? [qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max))] : []
     }
     // One scan's numbers for a region, in the pattern that names the scan.
@@ -386,6 +382,8 @@ ApplicationWindow {
 
     // Says something for a few seconds, in the place a save is announced.
     function tell(text) {
+        // Over what went wrong before, which would hide it.
+        backend.dismissError()
         win.notice = text
         noticeTimer.restart()
     }
@@ -601,6 +599,18 @@ ApplicationWindow {
     }
 
     Timer { id: noticeTimer; interval: 4000; onTriggered: win.notice = "" }
+    // What went wrong with a scan open stays long enough to read and then
+    // goes, as a notice does; with none open it is all there is to see.
+    Timer { id: errorTimer; interval: 8000; onTriggered: backend.dismissError() }
+    Connections {
+        target: backend
+        function onStatusChanged() {
+            if (backend.error !== "" && backend.loaded)
+                errorTimer.restart()
+            else
+                errorTimer.stop()
+        }
+    }
     Timer { id: hintTimer; interval: 6000; onTriggered: win.hint = "" }
 
     // Playing stops while the window is in the background.
@@ -711,6 +721,12 @@ ApplicationWindow {
         sequence: "Escape"
         enabled: win.viewing && win.tool !== ""
         onActivated: backend.measurements.unfinished >= 0 ? backend.measurements.cancel() : win.chooseTool("")
+    }
+    // With no tool to put away, it puts away what went wrong.
+    Shortcut {
+        sequence: "Escape"
+        enabled: !(win.viewing && win.tool !== "") && backend.error !== "" && backend.loaded
+        onActivated: backend.dismissError()
     }
 
     // Right-to-left languages mirror the window; the Translator sets the
@@ -1315,6 +1331,14 @@ ApplicationWindow {
                     color: theme.background
                     // Scans that already line up are good news, not an error.
                     border.color: backend.error !== "" && backend.error !== "fit-no-gain" ? (theme.colors.red || theme.accent) : theme.colors.selection
+
+                    // A click on it puts it away.
+                    TapHandler {
+                        onTapped: {
+                            backend.dismissError()
+                            win.notice = ""
+                        }
+                    }
 
                     Label {
                         id: errorLabel

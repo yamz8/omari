@@ -46,6 +46,19 @@ int main(int argc, char *argv[]) {
         return runCli(app.arguments());
     }
 
+    // A word that is no command and no file, with more after it, is a
+    // command mistyped: said so here, where a window would only say that it
+    // can't read a file of that name, and keep the shell waiting.
+    if (argc > 2 && !first.isEmpty() && first != "open" && !first.startsWith('-') && !QFileInfo::exists(first)
+        && !first.contains('/') && !first.contains('.')) {
+        fprintf(stderr, "omari: No command %s, and no file of that name. See omari --help.\n", qPrintable(first));
+        return 1;
+    }
+    if (first == "open" && argc > 2 && (qstrcmp(argv[2], "--help") == 0 || qstrcmp(argv[2], "-h") == 0)) {
+        puts("Usage: omari open <scan> [second scan]\n\nOpens the scan in the window, as omari <scan> does, with a second one beside it to compare.");
+        return 0;
+    }
+
     QGuiApplication app(argc, argv);
     app.setApplicationName("omari");
     app.setApplicationVersion(OMARI_VERSION);

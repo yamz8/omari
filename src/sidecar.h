@@ -45,9 +45,7 @@ constexpr double maxTolerance = 1e9;
 // from a scan that was replaced by another on the same grid, or in an Omari
 // that grows differently, is another region with another volume. One that
 // doesn't match doesn't fit the scan, and is skipped as any other that
-// doesn't (see fits). `capped` says that the region is the largest one
-// volume takes in (see scan::Flood), which nothing of the region grown
-// again tells: only true is written, and a file without it means false.
+// doesn't (see fits).
 struct Entry {
     int kind = 0;
     int plane = 0;
@@ -58,12 +56,10 @@ struct Entry {
     double tolerance = 0;
     qint64 voxels = 0;
     QString shape = QString();
-    bool capped = false;
     bool operator==(const Entry &other) const {
         return kind == other.kind && plane == other.plane && slice == other.slice && points == other.points
                && seed[0] == other.seed[0] && seed[1] == other.seed[1] && seed[2] == other.seed[2]
-               && time == other.time && tolerance == other.tolerance && voxels == other.voxels && shape == other.shape
-               && capped == other.capped;
+               && time == other.time && tolerance == other.tolerance && voxels == other.voxels && shape == other.shape;
     }
     bool operator!=(const Entry &other) const { return !(*this == other); }
 };

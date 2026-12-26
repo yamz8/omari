@@ -168,6 +168,13 @@ struct LoadResult {
 LoadResult loadScan(const QString &path, const QString &seriesId = {});
 
 namespace scan {
+
+// The plane a scan opens on: axial, but for one image lying another way,
+// which cut across is a line of it and nothing to look at.
+inline int firstPlane(const Volume &v) {
+    return v.nz > 1 && v.ny == 1 ? 1 : v.nz > 1 && v.nx == 1 ? 2 : 0;
+}
+
 // One slice as gray levels: plane 0 is axial, 1 coronal, 2 sagittal; the
 // window is `width` wide around `level`. One pixel per voxel.
 QImage renderSlice(const Volume &volume, int plane, int slice, int time, double level, double width);

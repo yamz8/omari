@@ -255,6 +255,9 @@ public:
     // Opens another series of the first's study as the second scan.
     Q_INVOKABLE void chooseSecondSeries(int index);
     Q_INVOKABLE void closeSecond();
+    // What went wrong was read: it is said no longer, and what is said
+    // next shows.
+    Q_INVOKABLE void dismissError();
     // Fits the second to the first, or while that runs, stops it; once
     // fitted, goes between the fit and where the files place it. A fit is
     // only ever started from here, and is kept until either scan changes.

@@ -1342,6 +1342,145 @@ private slots:
         }
     }
 
+    void aCommandGivenSomethingItCantDoSaysSoAndDoesNothing() {
+        QTemporaryDir dir;
+        const QString scan = dir.path() + "/scan.nii";
+        QVERIFY(write(scan, nifti(false)));
+        const QByteArray before = nifti(false);
+        auto unchanged = [&] {
+            QFile file(scan);
+            return file.open(QIODevice::ReadOnly) && file.readAll() == before;
+        };
+        QByteArray out, errors;
+
+        // A picture is never written over a scan, nor under a name that
+        // isn't a PNG's.
+        for (const char *command : {"export", "render"}) {
+            QCOMPARE(runOmari({command, scan, scan}, &out, &errors), 1);
+            QVERIFY2(errors.contains(".png") && unchanged(), errors.constData());
+            QCOMPARE(runOmari({command, scan, dir.path() + "/picture.jpg"}, &out, &errors), 1);
+            QVERIFY(!QFile::exists(dir.path() + "/picture.jpg"));
+        }
+        // Nor over one that happens to be named as a picture.
+        QVERIFY(QFile::copy(scan, dir.path() + "/odd.png"));
+        QCOMPARE(runOmari({"export", scan, dir.path() + "/out.png", "--overlay", dir.path() + "/out.png"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("over"), errors.constData());
+        QVERIFY(QFile::link(scan, dir.path() + "/link.png"));
+        QCOMPARE(runOmari({"export", scan, dir.path() + "/link.png"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("over") && unchanged(), errors.constData());
+
+        // What an option is for has to be there.
+        for (const QStringList &extra : {QStringList{"--opacity", "30"}, QStringList{"--register"}, QStringList{"--overlay-series", "1"}}) {
+            QCOMPARE(runOmari(QStringList{"export", scan, dir.path() + "/out.png"} + extra, &out, &errors), 1);
+            QVERIFY2(errors.contains("--overlay"), errors.constData());
+        }
+        QCOMPARE(runOmari({"render", scan, dir.path() + "/out.png", "--style", "whole", "--mark", scan}, &out, &errors), 1);
+        QVERIFY2(errors.contains("--style whole"), errors.constData());
+        QVERIFY(!QFile::exists(dir.path() + "/out.png"));
+
+        // An ellipse that holds no voxel has no numbers, and none are given.
+        QCOMPARE(runOmari({"stats", scan, "--center", "6100,2", "--radius", "3", "--json"}, &out, &errors), 1);
+        QVERIFY2(out.isEmpty() && errors.contains("inside that ellipse"), errors.constData());
+
+        // A series is for DICOM, and one that isn't there is no scan: not
+        // another series read in its place.
+        QCOMPARE(runOmari({"info", scan, "--series", "3"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("--series picks a DICOM series"), errors.constData());
+        QTemporaryDir study;
+        DicomOptions o;
+        o.series = "1.1"; o.seriesNumber = 3; o.description = "FLAIR"; o.value = 5;
+        QVERIFY(write(study.path() + "/f1.dcm", dicom(o)));
+        o.series = "2.2"; o.seriesNumber = 2; o.description = "T1"; o.value = 7;
+        for (int i = 0; i < 3; ++i) {
+            o.position = "0\\0\\" + QByteArray::number(i);
+            QVERIFY(write(study.path() + QString("/t%1.dcm").arg(i), dicom(o)));
+        }
+        auto open = [&](const QString &series) {
+            if (runOmari({"info", study.path(), "--series", series, "--json"}, &out, &errors) != 0)
+                return QString("failed");
+            for (const QJsonValue &one : QJsonDocument::fromJson(out).object()["series"].toArray())
+                if (one.toObject()["open"].toBool())
+                    return one.toObject()["id"].toString();
+            return QString();
+        };
+        QCOMPARE(open("1.1"), QString("1.1"));
+        // By its number too, as info's own list names it.
+        QCOMPARE(open("3"), QString("1.1"));
+        QCOMPARE(open("2"), QString("2.2"));
+        QCOMPARE(open("9"), QString("failed"));
+        QVERIFY2(errors.contains("No series 9") && errors.contains("1.1 (series 3)") && errors.contains("2.2 (series 2)"), errors.constData());
+        for (const QStringList &command : {QStringList{"export", study.path(), dir.path() + "/out.png"}, QStringList{"stats", study.path(), "--center", "1,1", "--radius", "1"},
+                                           QStringList{"measurements", study.path()}, QStringList{"render", study.path(), dir.path() + "/out.png"}}) {
+            QCOMPARE(runOmari(command + QStringList{"--series", "9"}, &out, &errors), 1);
+            QVERIFY2(errors.contains("No series 9"), errors.constData());
+        }
+        QCOMPARE(runOmari({"register", study.path(), study.path(), "--second-series", "9"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("No series 9"), errors.constData());
+
+        // A command mistyped is not a scan to open in a window.
+        QCOMPARE(runOmari({"infoo", scan}, &out, &errors), 1);
+        QVERIFY2(errors.contains("No command infoo"), errors.constData());
+        QCOMPARE(runOmari({"skill", "--help"}, &out, &errors), 0);
+        QVERIFY(out.contains("omari skill [install]"));
+        QCOMPARE(runOmari({"open", "--help"}, &out, &errors), 0);
+        QVERIFY(out.contains("omari open"));
+    }
+
+    void oneImageLyingAnotherWayOpensAsItLies() {
+        // A sagittal localizer: one voxel across, and a picture from the side.
+        Volume side = ballsIn(1, 24, 20, {4, 1, 1}, 100, {});
+        Volume front = ballsIn(24, 1, 20, {1, 4, 1}, 100, {});
+        Volume flat = ballsIn(24, 20, 1, {1, 1, 4}, 100, {});
+        QCOMPARE(scan::firstPlane(side), 2);
+        QCOMPARE(scan::firstPlane(front), 1);
+        QCOMPARE(scan::firstPlane(flat), 0);
+        QCOMPARE(scan::firstPlane(ballsIn(24, 20, 16, {1, 1, 1}, 100, {})), 0);
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/side.nii", niftiOf(side)));
+        Backend backend;
+        backend.openPath(dir.path() + "/side.nii");
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(backend.plane(), 2);
+        QByteArray out, errors;
+        QVERIFY2(runOmari({"export", dir.path() + "/side.nii", dir.path() + "/side.png", "--json"}, &out, &errors) == 0, errors.constData());
+        QCOMPARE(QJsonDocument::fromJson(out).object()["plane"].toString(), QString("sagittal"));
+        // Asked for, the thin plane is still given.
+        QVERIFY(runOmari({"export", dir.path() + "/side.nii", dir.path() + "/thin.png", "--plane", "axial", "--json"}, &out, &errors) == 0);
+        QCOMPARE(QJsonDocument::fromJson(out).object()["plane"].toString(), QString("axial"));
+    }
+
+    void whatWentWrongDoesNotStayInTheWayForGood() {
+        Shown shown(nifti(false));
+        QVERIFY(shown.ready());
+        auto *error = shown.find("error");
+        QVERIFY(error);
+        QVERIFY(write(shown.dir.path() + "/notes.txt", "not a scan"));
+        auto wrong = [&] {
+            shown.backend.openSecondPath(shown.dir.path() + "/notes.txt");
+            return QTest::qWaitFor([&] { return !shown.backend.error().isEmpty(); });
+        };
+        // Esc puts it away.
+        QVERIFY(wrong());
+        QVERIFY(!error->property("text").toString().isEmpty());
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QCOMPARE(shown.backend.error(), QString());
+        QCOMPARE(error->property("text").toString(), QString());
+        // What is said next shows in its place, not under it.
+        QVERIFY(wrong());
+        QTest::keyClick(shown.window, Qt::Key_S, Qt::ControlModifier);
+        QCOMPARE(shown.backend.error(), QString());
+        QVERIFY(!error->property("text").toString().isEmpty());
+        // Esc still puts a tool away first.
+        QVERIFY(wrong());
+        QTest::keyClick(shown.window, Qt::Key_M);
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QCOMPARE(shown.window->property("tool").toString(), QString());
+        QVERIFY(!shown.backend.error().isEmpty());
+        // And left alone it goes by itself, as a notice does.
+        QTRY_VERIFY_WITH_TIMEOUT(shown.backend.error().isEmpty(), 12000);
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
     void everySeriesIsListedAndCanBeChosen() {
         QTemporaryDir dir;
         DicomOptions o;
@@ -2110,7 +2249,7 @@ private slots:
         QVERIFY(info["origin_mm"].isNull());
         QCOMPARE(runOmari({"info", dir.path() + "/scan.nii"}, &out), 0);
         QVERIFY2(out.contains("\ndata-type: int16\n"), out.constData());
-        QVERIFY2(out.contains("Voxel 0,0,0 at -8, -10, 7 mm"), out.constData());
+        QVERIFY2(out.contains("First voxel at -8, -10, 7 mm"), out.constData());
 
         // The same numbers the window gets, for the slice counted from 1.
         QCOMPARE(runOmari({"stats", dir.path() + "/scan.nii", "--plane", "coronal", "--slice", "2", "--center",
@@ -9122,9 +9261,9 @@ private slots:
         json = QJsonDocument::fromJson(out).object();
         QVERIFY2(json["capped"].toBool() && json["tolerance_asked"].toDouble() == 1000 && json["tolerance"].toDouble() < 1000, out.constData());
         QVERIFY2(json["count"].toInt() > grown->count && json["count"].toInt() < 40 * 48 * 32 / 2, out.constData());
-        QVERIFY2(errors.contains("stopped at the most voxels one thing takes") && errors.contains("not the 1000 asked for"), errors.constData());
+        QVERIFY2(errors.contains("stopped at tolerance") && errors.contains("at the 1000 asked for it would take in more than one region holds"), errors.constData());
         QCOMPARE(runOmari({"stats", path, "--grow", "15,31,21", "--tolerance", "1000"}, &out, &errors), 0);
-        QVERIFY2(out.contains("not the 1000 asked for") && errors.contains("not the 1000 asked for"), out.constData());
+        QVERIFY2(out.contains("at the 1000 asked for") && errors.contains("at the 1000 asked for"), out.constData());
         QCOMPARE(runOmari({"stats", path, "--grow", "15,31,21", "--json"}, &out, &errors), 0);
         QVERIFY2(!QJsonDocument::fromJson(out).object()["capped"].toBool() && errors.isEmpty(), errors.constData());
         // Where the voxel lies in one value that runs on through the scan,
@@ -10885,78 +11024,6 @@ private slots:
         QCOMPARE(sidecar::parse(sidecar::format({wide, ruler}, g), g).skipped, 0);
     }
 
-    void aVolumeThatIsAllOneTakesInStillSaysSoWhenItIsReadAgain() {
-        QTemporaryDir dir;
-        const QString path = dir.path() + "/balls.nii";
-        QVERIFY(write(path, niftiOf(ballsIn(64, 48, 48, {1, 1, 1}, 100, {{40, 24, 24, 13, 260}, {20, 24, 24, 9, 200}}))));
-        double most = 0;
-        {
-            Backend backend;
-            backend.openPath(path);
-            QTRY_VERIFY(backend.loaded());
-            Measurements &m = *backend.measurements();
-            m.grow(0, 24, QPointF(20.5, 24.5));
-            QTRY_COMPARE(m.count(), 1);
-            // The worked-out one is the ball, and no cap.
-            QVERIFY(!m.current()["capped"].toBool());
-            m.growTo(Measurements::growReach * 100000);
-            QTRY_VERIFY(m.current()["capped"].toBool());
-            // Back to less, it is a region as any other again.
-            m.growTo(Measurements::growReach);
-            QTRY_VERIFY(!m.current()["capped"].toBool());
-            m.growTo(Measurements::growReach * 100000);
-            QTRY_VERIFY(m.current()["capped"].toBool());
-            m.growEnd();
-            QTRY_VERIFY(!m.growing());
-            QVERIFY(m.current()["capped"].toBool());
-            most = m.current()["size"].toDouble();
-            // And one that isn't, which is written without the word.
-            m.grow(0, 24, QPointF(40.5, 24.5));
-            m.growEnd();
-            QTRY_VERIFY(!m.growing());
-            QCOMPARE(m.count(), 2);
-            QVERIFY(!m.current()["capped"].toBool());
-            QCOMPARE(m.save(), QString("saved"));
-            QFile file(m.file());
-            QVERIFY(file.open(QIODevice::ReadOnly));
-            const QJsonArray kept = QJsonDocument::fromJson(file.readAll()).object()["measurements"].toArray();
-            QCOMPARE(kept[0].toObject()["capped"], QJsonValue(true));
-            QVERIFY(!kept[1].toObject().contains("capped"));
-        }
-        // Read again, the region is grown from the scan, which doesn't tell
-        // that it was all there was room for: the file does.
-        {
-            Backend backend;
-            Measurements &m = *backend.measurements();
-            backend.openPath(path);
-            QTRY_VERIFY(backend.loaded());
-            QTRY_VERIFY(m.count() == 2 && !m.items()[0].toMap().contains("pending") && !m.items()[1].toMap().contains("pending"));
-            QVERIFY(m.items()[0].toMap()["capped"].toBool());
-            QCOMPARE(m.items()[0].toMap()["size"].toDouble(), most);
-            QVERIFY(!m.items()[1].toMap()["capped"].toBool());
-            // Saved again as it was read, it is still there.
-            QVERIFY(!m.unsaved());
-        }
-        QByteArray out, errors;
-        QVERIFY2(runOmari({"measurements", path, "--json"}, &out, &errors) == 0, errors.constData());
-        const QJsonArray listed = QJsonDocument::fromJson(out).object()["measurements"].toArray();
-        QCOMPARE(listed.size(), 2);
-        QVERIFY2(listed[0].toObject()["capped"].toBool() && !listed[1].toObject()["capped"].toBool(), out.constData());
-        QVERIFY2(runOmari({"measurements", path}, &out, &errors) == 0, errors.constData());
-        QCOMPARE(out.count("as much as one volume takes in"), 1);
-
-        // Anything but true or false there is no volume of this file.
-        QFile file(sidecar::pathFor(path, QString(), QString()));
-        QVERIFY(file.open(QIODevice::ReadOnly));
-        QByteArray text = file.readAll();
-        file.close();
-        QVERIFY(text.contains("\"capped\": true"));
-        text.replace("\"capped\": true", "\"capped\": \"yes\"");
-        QVERIFY(write(file.fileName(), text));
-        QCOMPARE(runOmari({"measurements", path, "--json"}, &out, &errors), 0);
-        QCOMPARE(QJsonDocument::fromJson(out).object()["measurements"].toArray().size(), 1);
-    }
-
     void aSavedVolumeOfAnotherScanIsNotShown() {
         QTemporaryDir dir;
         const QString path = dir.path() + "/ball.nii";
@@ -11223,6 +11290,53 @@ private slots:
         // is over, once.
         QCOMPARE(grownChanged.size(), 3);
         m.clear();
+
+        // Let go, and something else done before the last region is there:
+        // the press is brought to its end first, so that what is taken
+        // back, saved or drawn next has the region that was asked for.
+        auto letGo = [&](double part) {
+            m.grow(0, 48, QPointF(48.5, 48.5));
+            if (!QTest::qWaitFor([&] { return m.count() == 1; }))
+                return false;
+            m.growTo(Measurements::growReach * part);
+            m.growEnd();
+            return m.growing();
+        };
+        QVERIFY(letGo(0.5));
+        m.undo();
+        QVERIFY(!m.growing());
+        QCOMPARE(m.count(), 0);
+        m.redo();
+        QCOMPARE(m.count(), 1);
+        QVERIFY(std::abs(m.current()["tolerance"].toDouble() - worked * 0.5) < 1e-6 * worked);
+        m.clear();
+        QVERIFY(letGo(0.5));
+        QCOMPARE(m.save(), QString("saved"));
+        QVERIFY(!m.growing() && !m.unsaved());
+        QVERIFY(std::abs(m.current()["tolerance"].toDouble() - worked * 0.5) < 1e-6 * worked);
+        QTest::qWait(150);
+        QVERIFY(!m.unsaved());
+        m.clear();
+        QVERIFY(letGo(0.5));
+        const int ruler = m.add("ruler", 0, 48, {QPointF(10, 10), QPointF(20, 20)});
+        QVERIFY(!m.growing());
+        QCOMPARE(m.count(), 2);
+        QVERIFY(std::abs(m.items()[0].toMap()["tolerance"].toDouble() - worked * 0.5) < 1e-6 * worked);
+        // Drawn and let go, and then one end of it moved.
+        m.settle();
+        m.movePoint(ruler, 1, QPointF(30, 30));
+        m.settle();
+        // One step back is the ruler's end, and the volume is as it was.
+        m.undo();
+        QCOMPARE(m.count(), 2);
+        QVERIFY(std::abs(m.items()[0].toMap()["tolerance"].toDouble() - worked * 0.5) < 1e-6 * worked);
+        m.undo();
+        QCOMPARE(m.count(), 1);
+        m.undo();
+        QCOMPARE(m.count(), 0);
+        QFile::remove(m.file());
+        m.clear();
+        grownChanged.clear();
         grownChanged.clear();
         m.grow(0, 48, QPointF(48.5, 48.5));
         QTRY_COMPARE(m.count(), 1);
