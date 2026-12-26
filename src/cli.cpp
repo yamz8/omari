@@ -365,6 +365,7 @@ int measurements(const QStringList &arguments) {
             item.insert("seed", QJsonArray{e.seed[0] + 1, e.seed[1] + 1, e.seed[2] + 1});
             item.insert("grown_in_volume", e.time + 1);
             item.insert("tolerance", e.tolerance);
+            item.insert("capped", e.capped);
             item.insert("count", double(region->count));
             item.insert("mean", s.mean);
             item.insert("sd", s.sd);
@@ -376,9 +377,12 @@ int measurements(const QStringList &arguments) {
             // was grown in, and the first, which the numbers are of.
             const QString where = v.nt > 1 ? QString(" grown in volume %1").arg(e.time + 1) : QString();
             const QString of = v.nt > 1 ? "in volume 1: " : "";
-            lines << QString("volume from voxel %1,%2,%3%10: %4 voxels, %5, %11mean %6, sd %7, min %8, max %9")
+            // As much as one volume takes in is no measure of what was
+            // clicked, and is named for what it is where its size is.
+            const QString most = e.capped ? " (as much as one volume takes in)" : "";
+            lines << QString("volume from voxel %1,%2,%3%10: %4 voxels, %5%12, %11mean %6, sd %7, min %8, max %9")
                          .arg(e.seed[0] + 1).arg(e.seed[1] + 1).arg(e.seed[2] + 1).arg(region->count).arg(size)
-                         .arg(s.mean).arg(s.sd).arg(s.min).arg(s.max).arg(where, of);
+                         .arg(s.mean).arg(s.sd).arg(s.min).arg(s.max).arg(where, of, most);
             list << item;
             continue;
         }

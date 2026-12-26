@@ -25,6 +25,7 @@ QList<sidecar::Entry> Measurements::entries() const {
             // One still awaited is as the file has it.
             e.voxels = m.awaited ? m.savedVoxels : qint64(m.grown->count);
             e.shape = m.awaited ? m.savedShape : m.grown->shape;
+            e.capped = m.capped;
         }
         out << e;
     }
@@ -66,6 +67,7 @@ void Measurements::reload() {
             std::copy_n(e.seed, 3, m.seed);
             m.grownIn = e.time;
             m.tolerance = e.tolerance;
+            m.capped = e.capped;
             // Worked out from the scan, never taken from the file. A
             // volume's region takes too long to make the window wait for:
             // it is in the list at once, as the file has it, and is grown

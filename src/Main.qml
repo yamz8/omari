@@ -170,12 +170,15 @@ ApplicationWindow {
             return [qsTr("Angle %1").arg(win.plate(m, 0).brief) + where]
         if (m.kind === "volume") {
             const size = qsTr("Volume %1").arg(win.volumeSize(m.size, m.millimeters)) + where
+            // The largest one volume takes in is no measure of what was
+            // clicked, which is said for as long as it is selected.
+            const most = m.capped ? [qsTr("That is as much as one volume takes in")] : []
             if (m.second === undefined)
                 return [size, qsTr("Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd))
-                              + " · " + qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + qsTr("%Ln voxels", "", m.count)]
+                              + " · " + qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + qsTr("%Ln voxels", "", m.count)].concat(most)
             return [size, win.regionLine(qsTr("First scan: mean %1 · SD %2"), m),
                     m.second.count > 0 ? win.regionLine(qsTr("Second scan: mean %1 · SD %2"), m.second)
-                                       : qsTr("Second scan: doesn't reach the volume")]
+                                       : qsTr("Second scan: doesn't reach the volume")].concat(most)
         }
         if (m.second === undefined)
             return [qsTr("Region · Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd)) + where,
@@ -204,6 +207,7 @@ ApplicationWindow {
         if (m.kind === "volume")
             return m.seed[2 - backend.plane] !== backend.slice ? win.selectionLines : [qsTr("Mean %1 · SD %2").arg(win.value(m.mean)).arg(win.value(m.sd)),
                     qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max)) + " · " + qsTr("%Ln voxels", "", m.count)]
+                    .concat(m.capped ? [qsTr("That is as much as one volume takes in")] : [])
         return m.kind === "region" && m.count > 0 ? [qsTr("Range %1–%2").arg(win.value(m.min)).arg(win.value(m.max))] : []
     }
     // One scan's numbers for a region, in the pattern that names the scan.

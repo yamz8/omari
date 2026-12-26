@@ -4905,9 +4905,17 @@ private slots:
                     QMetaObject::invokeMethod(view, "fromImage", Q_RETURN_ARG(QPointF, at), Q_ARG(double, 48), Q_ARG(double, 60));
                     // From beside it: a pointer already there, from the case
                     // before, would not have moved.
-                    QTest::mouseMove(window, view->mapToScene(at).toPoint() + QPoint(6, 6));
-                    QTest::mouseMove(window, view->mapToScene(at).toPoint());
-                    QTRY_VERIFY2(window->property("probed").toMap().contains("value"), qPrintable(QString("%1-%2-%3x%4 at %5,%6").arg(layout.name, language).arg(size.width()).arg(size.height()).arg(view->mapToScene(at).x()).arg(view->mapToScene(at).y())));
+                    // And again if the picture was still finding its place
+                    // in a window just resized: a pointer that then lies
+                    // still says nothing more.
+                    auto pointed = [&] {
+                        QMetaObject::invokeMethod(view, "fromImage", Q_RETURN_ARG(QPointF, at), Q_ARG(double, 48), Q_ARG(double, 60));
+                        QTest::mouseMove(window, view->mapToScene(at).toPoint() + QPoint(6, 6));
+                        QTest::mouseMove(window, view->mapToScene(at).toPoint());
+                        QTest::qWait(20);
+                        return window->property("probed").toMap().contains("value");
+                    };
+                    QTRY_VERIFY2(pointed(), qPrintable(QString("%1-%2-%3x%4 at %5,%6").arg(layout.name, language).arg(size.width()).arg(size.height()).arg(view->mapToScene(at).x()).arg(view->mapToScene(at).y())));
                     QTest::qWait(50);
                     const QString what = QString("%1-%2-%3x%4").arg(layout.name, language).arg(size.width()).arg(size.height());
                     const QString where = what + ": ";
@@ -10875,6 +10883,78 @@ private slots:
         QCOMPARE(sidecar::parse(sidecar::format({wide, ruler}, g), g).skipped, 1);
         wide.tolerance = sidecar::maxTolerance;
         QCOMPARE(sidecar::parse(sidecar::format({wide, ruler}, g), g).skipped, 0);
+    }
+
+    void aVolumeThatIsAllOneTakesInStillSaysSoWhenItIsReadAgain() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/balls.nii";
+        QVERIFY(write(path, niftiOf(ballsIn(64, 48, 48, {1, 1, 1}, 100, {{40, 24, 24, 13, 260}, {20, 24, 24, 9, 200}}))));
+        double most = 0;
+        {
+            Backend backend;
+            backend.openPath(path);
+            QTRY_VERIFY(backend.loaded());
+            Measurements &m = *backend.measurements();
+            m.grow(0, 24, QPointF(20.5, 24.5));
+            QTRY_COMPARE(m.count(), 1);
+            // The worked-out one is the ball, and no cap.
+            QVERIFY(!m.current()["capped"].toBool());
+            m.growTo(Measurements::growReach * 100000);
+            QTRY_VERIFY(m.current()["capped"].toBool());
+            // Back to less, it is a region as any other again.
+            m.growTo(Measurements::growReach);
+            QTRY_VERIFY(!m.current()["capped"].toBool());
+            m.growTo(Measurements::growReach * 100000);
+            QTRY_VERIFY(m.current()["capped"].toBool());
+            m.growEnd();
+            QTRY_VERIFY(!m.growing());
+            QVERIFY(m.current()["capped"].toBool());
+            most = m.current()["size"].toDouble();
+            // And one that isn't, which is written without the word.
+            m.grow(0, 24, QPointF(40.5, 24.5));
+            m.growEnd();
+            QTRY_VERIFY(!m.growing());
+            QCOMPARE(m.count(), 2);
+            QVERIFY(!m.current()["capped"].toBool());
+            QCOMPARE(m.save(), QString("saved"));
+            QFile file(m.file());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QJsonArray kept = QJsonDocument::fromJson(file.readAll()).object()["measurements"].toArray();
+            QCOMPARE(kept[0].toObject()["capped"], QJsonValue(true));
+            QVERIFY(!kept[1].toObject().contains("capped"));
+        }
+        // Read again, the region is grown from the scan, which doesn't tell
+        // that it was all there was room for: the file does.
+        {
+            Backend backend;
+            Measurements &m = *backend.measurements();
+            backend.openPath(path);
+            QTRY_VERIFY(backend.loaded());
+            QTRY_VERIFY(m.count() == 2 && !m.items()[0].toMap().contains("pending") && !m.items()[1].toMap().contains("pending"));
+            QVERIFY(m.items()[0].toMap()["capped"].toBool());
+            QCOMPARE(m.items()[0].toMap()["size"].toDouble(), most);
+            QVERIFY(!m.items()[1].toMap()["capped"].toBool());
+            // Saved again as it was read, it is still there.
+            QVERIFY(!m.unsaved());
+        }
+        QByteArray out, errors;
+        QVERIFY2(runOmari({"measurements", path, "--json"}, &out, &errors) == 0, errors.constData());
+        const QJsonArray listed = QJsonDocument::fromJson(out).object()["measurements"].toArray();
+        QCOMPARE(listed.size(), 2);
+        QVERIFY2(listed[0].toObject()["capped"].toBool() && !listed[1].toObject()["capped"].toBool(), out.constData());
+        QVERIFY2(runOmari({"measurements", path}, &out, &errors) == 0, errors.constData());
+        QCOMPARE(out.count("as much as one volume takes in"), 1);
+
+        // Anything but true or false there is no volume of this file.
+        QFile file(sidecar::pathFor(path, QString(), QString()));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QByteArray text = file.readAll();
+        file.close();
+        QVERIFY(text.contains("\"capped\": true"));
+        text.replace("\"capped\": true", "\"capped\": \"yes\"");
+        QVERIFY(write(file.fileName(), text));
+        QCOMPARE(runOmari({"measurements", path, "--json"}, &out, &errors), 0);
+        QCOMPARE(QJsonDocument::fromJson(out).object()["measurements"].toArray().size(), 1);
     }
 
     void aSavedVolumeOfAnotherScanIsNotShown() {

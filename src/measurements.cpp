@@ -191,6 +191,7 @@ QVariantMap Measurements::map(int index) const {
         out["size"] = g.volume;
         out["seed"] = QVariantList{m.seed[0], m.seed[1], m.seed[2]};
         out["tolerance"] = m.tolerance;
+        out["capped"] = m.capped;
         // Axial slices run along z, coronal along y, sagittal along x.
         QVariantList spans;
         for (int axis = 2; axis >= 0; --axis)
@@ -417,6 +418,7 @@ void Measurements::place(const std::shared_ptr<const scan::Grown> &grown) {
     m.grownIn = m_flood->time;
     m.grown = grown;
     m.tolerance = m.grown->tolerance;
+    m.capped = m_flood->capped && m_flood->limit >= 0 && float(m.tolerance) >= float(m_flood->limit);
     compute(m);
     if (m_grownIndex < 0) {
         remember();

@@ -115,6 +115,11 @@ public:
         int grownIn = 0;
         double tolerance = 0;
         std::shared_ptr<const scan::Grown> grown;
+        // The largest region one volume takes in: the flood it is of was
+        // stopped for being full, and this is all of what it answers for,
+        // so it is no measure of a thing that goes on beyond it. Kept with
+        // the volume, since the region grown again doesn't tell.
+        bool capped = false;
         // Not 0 for a volume read from beside the scan and still being
         // grown again: what the region that arrives is known by, in this
         // list and in what undo keeps.
@@ -187,8 +192,9 @@ public:
     Q_INVOKABLE void growEnd();
     static constexpr double growReach = 60;
     // A region of no more voxels than this is put together at once, which
-    // takes no longer than drawing a frame does.
-    static constexpr qsizetype quickRegion = 100000;
+    // takes no longer than drawing a frame does: about two microseconds a
+    // voxel, with its edge looked at, so some eight milliseconds here.
+    static constexpr qsizetype quickRegion = 4000;
     // Where a volume crosses a slice of a plane, as SliceItem draws it (see
     // drawnSection in picture.h); empty where it doesn't, or for another kind.
     Q_INVOKABLE QVariantMap cut(int index, int plane, int slice) const;
