@@ -1021,8 +1021,10 @@ int main(int argc, char *argv[]) {
              film.key({"M"}, Qt::Key_M);
              keep();
              film.cross(true);
-             film.moveTo(in(view, 42, 171), 0.5);
-             film.drag(in(view, 80, 165), 0.8);
+             // Straight across the tumor where it is widest, from its one
+             // edge to the other.
+             film.moveTo(in(view, 36.5, 167), 0.5);
+             film.drag(in(view, 86, 167), 0.8);
              keep();
              film.moveTo(in(view, 108, 196), 0.4);
              return true;
@@ -1052,8 +1054,8 @@ int main(int argc, char *argv[]) {
              return wait([&] { return backend.fitted(); });
          }},
 
-        // The same without the fit shown twice, for a film with no caption
-        // to say what the second look is for.
+        // The same with the fit made once, beside the first, for a film with
+        // no caption to say what a second look is for.
         {"compare-once", "Compare. Overlay. Fit.", "", 0, Scene::Anywhere, From().onePlane().at(kTumor).alone().unpointed(),
          [&] {
              // The ruler stays, saved, and its tool is put down.
@@ -1071,19 +1073,14 @@ int main(int argc, char *argv[]) {
              film.quiet(false);
              if (!read)
                  return false;
+             // Fitted while the two are side by side: the ruler across the
+             // tumor in the first is then across it in the second too.
              film.hold(0.9);
-             film.key({"D"}, Qt::Key_D, {}, 1.0);
              film.key({"F"}, Qt::Key_F);
              if (!wait([&] { return backend.fitted(); }))
                  return false;
-             // Off and on again: what the fit moved is seen when the two
-             // pictures follow each other.
-             film.hold(0.7);
-             film.key({"F"}, Qt::Key_F, {}, 0.5);
-             film.key({"F"}, Qt::Key_F);
-             if (!wait([&] { return backend.fitted(); }))
-                 return false;
-             film.hold(0.9);
+             film.hold(1.2);
+             film.key({"D"}, Qt::Key_D, {}, 1.4);
              return true;
          }},
 
