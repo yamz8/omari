@@ -6163,15 +6163,58 @@ private slots:
         QVERIFY(!m.unsaved());
         QCOMPARE(m.save(), QString("saved"));
         QVERIFY(backend.error().isEmpty());
+    }
 
-        // A drag beyond the bounds would leave just that measurement out.
-        m.movePoint(0, 1, QPointF(17, 2));
-        QCOMPARE(m.save(), QString("failed"));
-        QVERIFY(m.unsaved());
-        QCOMPARE(sidecar::read(m.file(), sidecar::gridOf(scan)).entries, full);
-        m.movePoint(0, 1, QPointF(16, 2));
+    void longDragsOnThinSlicesKeepEveryMeasurementSavable() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("thin.nii");
+        QVERIFY(write(path, niftiOf(grid(32, 10, 2, 1, 2, 3))));
+        Backend backend;
+        backend.openPath(path);
+        QTRY_VERIFY(backend.loaded());
+        Measurements &m = *backend.measurements();
+
+        // A thin coronal slice leaves plenty of room above and below it
+        // to start or finish a drag. Its height is the scan's depth.
+        const int ruler = m.add("ruler", 1, 3, {QPointF(4.5, -80)});
+        QCOMPARE(ruler, 0);
+        m.movePoint(ruler, 1, QPointF(100, 80));
+        QCOMPARE(m.list()[ruler].points, QList<QPointF>({{4.5, -2}, {64, 4}}));
+        m.settle();
+        QSignalSpy changed(&m, &Measurements::changed);
+        m.movePoint(ruler, 1, QPointF(110, 90));
+        m.movePoint(ruler, 1, QPointF(qQNaN(), 1));
+        QCOMPARE(changed.size(), 0);
+
+        const int angle = m.add("angle", 0, 1, {QPointF(-90, 1), QPointF(1, 2), QPointF(3, 90)});
+        QCOMPARE(angle, 1);
+        QCOMPARE(m.list()[angle].points, QList<QPointF>({{-32, 1}, {1, 2}, {3, 20}}));
+        m.movePoint(angle, 2, QPointF(2, -80));
+        QCOMPARE(m.list()[angle].points.last(), QPointF(2, -10));
+        QCOMPARE(m.add("region", 0, 1, {QPointF(0, qQNaN())}), -1);
+
+        // The sagittal slice has 10 columns of 2 mm and two rows of 3 mm.
+        // Shift keeps the circle 9 mm across when it reaches the drag limit.
+        const int region = m.add("region", 2, 4, {QPointF(1.5, 1)});
+        QCOMPARE(region, 2);
+        m.movePoint(region, 2, QPointF(100, 5), true);
+        QCOMPARE(m.list()[region].points.last(), QPointF(6, 4));
+        m.settle();
+        m.movePoint(region, 1, QPointF(80, -70));
+        QCOMPARE(m.list()[region].points, QList<QPointF>({{1.5, -2}, {20, 4}}));
+        m.undo();
+        QCOMPARE(m.list()[region].points.last(), QPointF(6, 4));
+
+        const auto drawn = m.list();
         QCOMPARE(m.save(), QString("saved"));
+        QSignalSpy reopened(&m, &Measurements::opened);
+        backend.openPath(path);
+        QTRY_COMPARE(reopened.count(), 1);
+        QVERIFY(!m.guarded());
         QVERIFY(!m.unsaved());
+        QCOMPARE(m.count(), drawn.size());
+        for (int i = 0; i < m.count(); ++i)
+            QCOMPARE(m.list()[i].points, drawn[i].points);
     }
 
     void savingMeasurementsDoesNotFollowALinkToTheScan() {

@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QList>
 #include <QPointF>
+#include <QRectF>
 #include <QString>
 
 struct Volume;
@@ -70,6 +71,10 @@ struct Grid {
     double sx = 1, sy = 1, sz = 1;
     // How many volumes the scan holds, which a grown volume names one of.
     int nt = 1;
+
+    // A drag can extend one slice width or height past each edge. The
+    // editor and the file reader must agree on these limits.
+    QRectF pointBounds(int plane) const;
 };
 Grid gridOf(const Volume &volume);
 

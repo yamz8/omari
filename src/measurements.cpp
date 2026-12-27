@@ -23,6 +23,11 @@ QPointF toPoint(const QVariant &value) {
     return {map.value("x").toDouble(), map.value("y").toDouble()};
 }
 
+QPointF boundedPoint(QPointF point, const QRectF &bounds) {
+    return {std::clamp(point.x(), bounds.left(), bounds.right()),
+            std::clamp(point.y(), bounds.top(), bounds.bottom())};
+}
+
 // A region's corner by number, going round its bounding box from the first
 // point: 0 is the first point, 2 the second, 1 and 3 the other two.
 QPointF corner(const QList<QPointF> &points, int which) {
@@ -640,6 +645,18 @@ int Measurements::add(const QString &kind, int plane, int slice, const QVariantL
     const auto *name = std::find(std::begin(kindNames), std::end(kindNames) - 1, kind);
     if (name == std::end(kindNames) - 1 || points.isEmpty() || !m_backend->m_volume)
         return -1;
+    Measurement m;
+    m.kind = Kind(name - std::begin(kindNames));
+    m.plane = std::clamp(plane, 0, 2);
+    m.slice = slice;
+    const QRectF bounds = sidecar::gridOf(*m_backend->m_volume).pointBounds(m.plane);
+    const int needed = m.kind == Kind::Angle ? 3 : 2;
+    for (int i = 0; i < needed; ++i) {
+        const QPointF point = toPoint(points[std::min(i, int(points.size()) - 1)]);
+        if (!std::isfinite(point.x()) || !std::isfinite(point.y()))
+            return -1;
+        m.points << boundedPoint(point, bounds);
+    }
     endPress();
     // A press that was growing a volume is over now, whether it ended or
     // not: what it has found stays as it is, and what it is still looking
@@ -647,13 +664,6 @@ int Measurements::add(const QString &kind, int plane, int slice, const QVariantL
     // of the measurement that is being drawn, and take the selection from
     // an angle that is waiting for its second arm.
     dropGrowing();
-    Measurement m;
-    m.kind = Kind(name - std::begin(kindNames));
-    m.plane = std::clamp(plane, 0, 2);
-    m.slice = slice;
-    const int needed = m.kind == Kind::Angle ? 3 : 2;
-    for (int i = 0; i < needed; ++i)
-        m.points << toPoint(points[std::min(i, int(points.size()) - 1)]);
     compute(m);
     // A new measurement leaves an unfinished angle as it is.
     m_unfinished = -1;
@@ -668,7 +678,7 @@ int Measurements::add(const QString &kind, int plane, int slice, const QVariantL
 }
 
 void Measurements::movePoint(int index, int handle, QPointF at, bool circle) {
-    if (index < 0 || index >= m_list.size())
+    if (index < 0 || index >= m_list.size() || !std::isfinite(at.x()) || !std::isfinite(at.y()))
         return;
     endPress();
     // Changed as a copy and put back at the end: what undo keeps shares the
@@ -677,7 +687,9 @@ void Measurements::movePoint(int index, int handle, QPointF at, bool circle) {
     // A volume has nothing to drag.
     if (m.kind == Kind::Volume)
         return;
+    const QRectF bounds = sidecar::gridOf(*m_backend->m_volume).pointBounds(m.plane);
     if (m.kind != Kind::Region) {
+        at = boundedPoint(at, bounds);
         if (handle < 0 || handle >= m.points.size() || m.points[handle] == at)
             return;
         if (!m_changing)
@@ -694,10 +706,16 @@ void Measurements::movePoint(int index, int handle, QPointF at, bool circle) {
             const QSizeF mm = pixelSize(m.plane);
             const double across = (at.x() - opposite.x()) * mm.width();
             const double down = (at.y() - opposite.y()) * mm.height();
-            const double side = std::max(std::abs(across), std::abs(down));
+            // Both edges stop together so the circle stays round even on
+            // a thin slice with only a few rows of voxels.
+            const double roomX = std::signbit(across) ? opposite.x() - bounds.left() : bounds.right() - opposite.x();
+            const double roomY = std::signbit(down) ? opposite.y() - bounds.top() : bounds.bottom() - opposite.y();
+            const double side = std::min({std::max(std::abs(across), std::abs(down)),
+                                          roomX * mm.width(), roomY * mm.height()});
             at = {opposite.x() + std::copysign(side, across) / mm.width(),
                   opposite.y() + std::copysign(side, down) / mm.height()};
         }
+        at = boundedPoint(at, bounds);
         // Corners 0 and 3 lie on the first point's column, 0 and 1 on its row.
         QPointF &columnOf = handle == 0 || handle == 3 ? m.points[0] : m.points[1];
         QPointF &rowOf = handle < 2 ? m.points[0] : m.points[1];
