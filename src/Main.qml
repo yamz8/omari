@@ -517,6 +517,13 @@ ApplicationWindow {
 
     Connections {
         target: backend
+        function onConfirmOpen(path, series, secondPath, secondSeries) {
+            win.whenSaved(() => {
+                backend.openPath(path, series)
+                if (secondPath !== "")
+                    backend.openSecondPath(secondPath, secondSeries)
+            })
+        }
         function onScanChanged() {
             win.playing = false
             win.spinning = false

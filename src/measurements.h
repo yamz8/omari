@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 #include "grow.h"
 #include "sidecar.h"
@@ -138,7 +139,10 @@ public:
     const QList<Measurement> &list() const { return m_list; }
     bool canUndo() const { return !m_undo.isEmpty(); }
     bool canRedo() const { return !m_redo.isEmpty(); }
-    bool unsaved() const;
+    // An empty list can itself be an edit when the last ruler was removed.
+    using Changes = std::optional<QList<sidecar::Entry>>;
+    Changes changes() const;
+    bool unsaved() const { return changes().has_value(); }
     QString file() const { return m_file; }
     QString problem() const { return m_problem; }
     int skipped() const { return m_skipped; }

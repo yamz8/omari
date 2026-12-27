@@ -306,6 +306,17 @@ QImage squarePixels(const Volume &volume, int plane, const QImage &slice) {
 }
 
 bool savePng(const QImage &image, const QString &path) {
+    // A portal's file filter is only a suggestion. A scan can have any
+    // name, and QSaveFile follows a symbolic link to its destination.
+    const QFileInfo target(path);
+    if (image.isNull() || !path.endsWith(".png", Qt::CaseInsensitive) || target.isSymLink())
+        return false;
+    if (target.exists()) {
+        QFile previous(path);
+        if (!target.isFile() || !previous.open(QIODevice::ReadOnly)
+            || (!previous.atEnd() && previous.read(8) != "\x89PNG\r\n\x1a\n"))
+            return false;
+    }
     QSaveFile file(path);
     // Where no temporary file can be written, fail rather than write over
     // whatever is there in place.
