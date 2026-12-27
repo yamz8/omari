@@ -1,7 +1,6 @@
 #include "backend.h"
 
 #include <QDir>
-#include <QEventLoopLocker>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QtQml>
@@ -38,11 +37,15 @@ Backend::Backend(FilePicker *picker, QObject *parent) : QObject(parent), m_picke
     connect(m_picker, &FilePicker::saveSelected, this, [this](const QUrl &url) {
         const QString path = url.toLocalFile();
         auto *watcher = new QFutureWatcher<bool>(this);
-        // Encoding a large picture can outlast the window that requested it.
-        auto keepAlive = std::make_shared<QEventLoopLocker>();
-        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, path, keepAlive] {
+        ++m_pendingExports;
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, path] {
             watcher->deleteLater();
-            reportExport(path, watcher->result());
+            const bool written = watcher->result();
+            if (!written)
+                m_exportFailed = true;
+            reportExport(path, written);
+            if (--m_pendingExports == 0)
+                emit exportsFinished(!std::exchange(m_exportFailed, false));
         });
         watcher->setFuture(QtConcurrent::run(&m_exports, scan::savePng, std::exchange(m_picture, {}), path));
     });
@@ -611,11 +614,18 @@ bool Backend::saveSlice(const QString &path) {
 }
 
 void Backend::reportExport(const QString &path, bool written) {
-    m_error = written ? QString() : "save";
-    m_errorDetail = written ? QString() : QFileInfo(path).fileName();
+    const QString name = QFileInfo(path).fileName();
+    if (written) {
+        // A successful retry clears a previous save error. Keep errors
+        // from other work, including a failed write in this same queue.
+        if (m_error == "save" && !m_exportFailed)
+            dismissError();
+        emit saved(name);
+        return;
+    }
+    m_error = "save";
+    m_errorDetail = name;
     emit statusChanged();
-    if (written)
-        emit saved(QFileInfo(path).fileName());
 }
 
 void Backend::setLayout(int layout) {

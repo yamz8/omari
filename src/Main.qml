@@ -145,6 +145,7 @@ ApplicationWindow {
     // Set once the user has answered for the measurements, so that the
     // window closes without asking again.
     property bool leaving: false
+    property bool closeAfterExport: false
     // Why the measurements saved beside the scan couldn't be read, if they
     // couldn't.
     readonly property string fileProblem: win.fileProblemText(backend.measurements.problem, backend.measurements.skipped, translator.language)
@@ -548,7 +549,16 @@ ApplicationWindow {
                 win.rearrange()
         }
         function onSaved(fileName) {
-            win.tell(qsTr("Saved %1").arg(fileName))
+            // An error from another operation takes priority over a receipt.
+            if (backend.error === "")
+                win.tell(qsTr("Saved %1").arg(fileName))
+        }
+        function onExportsFinished(success) {
+            if (!win.closeAfterExport)
+                return
+            win.closeAfterExport = false
+            if (success)
+                win.close()
         }
         // What the pointer last read gave the second scan's value, or should
         // have; it reads again once the pointer moves.
@@ -607,12 +617,20 @@ ApplicationWindow {
     // Closing the window, by Q or by the desktop, asks first when there are
     // measurements that aren't saved.
     onClosing: close => {
+        // Keep the window for any write error. Check for unsaved edits
+        // when the last export finishes, including edits made while waiting.
+        if (backend.exporting()) {
+            close.accepted = false
+            win.closeAfterExport = true
+            return
+        }
         if (win.leaving || !backend.measurements.unsaved)
             return
         close.accepted = false
         win.whenSaved(() => {
             win.leaving = true
             win.close()
+            win.leaving = false
         })
     }
 

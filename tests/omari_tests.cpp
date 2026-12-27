@@ -2622,6 +2622,53 @@ private slots:
         QCOMPARE(backend.errorDetail(), QString("slice.png"));
     }
 
+    void aFinishedExportKeepsAnUnrelatedErrorVisible() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        QSignalSpy saved(&shown.backend, &Backend::saved);
+        shown.backend.exportSlice();
+        emit shown.picker.saveSelected(QUrl::fromLocalFile(shown.dir.filePath("slice.png")));
+        // A later operation reports an error before the window gets the
+        // write result. The Saved notice must leave that message in place.
+        emit shown.picker.failed("Could not open the scan picker");
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(shown.backend.error(), QString("picker"));
+        QCOMPARE(shown.backend.errorDetail(), QString("Could not open the scan picker"));
+        QCOMPARE(shown.text("error"), shown.backend.errorDetail());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void closingWaitsForEveryExportAndStaysOnFailure() {
+        const bool quits = QGuiApplication::quitOnLastWindowClosed();
+        QGuiApplication::setQuitOnLastWindowClosed(false);
+        const auto restore = qScopeGuard([quits] { QGuiApplication::setQuitOnLastWindowClosed(quits); });
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto save = [&](const QString &name) {
+            shown.backend.exportSlice();
+            emit shown.picker.saveSelected(QUrl::fromLocalFile(shown.dir.filePath(name)));
+        };
+        QSignalSpy saved(&shown.backend, &Backend::saved);
+        save("missing/first.png");
+        save("second.png");
+        shown.window->close();
+        QVERIFY(shown.window->isVisible());
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(shown.text("error"), QString("Couldn't save first.png."));
+        QVERIFY(shown.window->isVisible());
+        QVERIFY(!QImage(shown.dir.filePath("second.png")).isNull());
+
+        // Retrying successfully allows the requested close to complete.
+        save("first.png");
+        shown.window->close();
+        QVERIFY(shown.window->isVisible());
+        QTRY_VERIFY(!shown.window->isVisible());
+        QCOMPARE(saved.size(), 2);
+        QVERIFY(shown.backend.error().isEmpty());
+        QVERIFY(!QImage(shown.dir.filePath("first.png")).isNull());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
     void aPictureCannotReplaceAScan() {
         QTemporaryDir dir;
         const QByteArray bytes = nifti(true);

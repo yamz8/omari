@@ -285,6 +285,9 @@ public:
 
     // Asks where to save a picture of the slice as it shows, then saves it.
     Q_INVOKABLE void exportSlice();
+    // The window waits for exportsFinished before closing if a picture is
+    // still being written.
+    Q_INVOKABLE bool exporting() const { return m_pendingExports > 0; }
     // The same for a picture made elsewhere, as the scan in 3D is: `named`
     // goes into the file name where a slice has its plane and number.
     Q_INVOKABLE void exportPicture(const QImage &picture, const QString &named);
@@ -307,6 +310,7 @@ signals:
     void layoutChanged();
     void pointChanged();
     void saved(const QString &fileName);
+    void exportsFinished(bool success);
     void secondChanged();
     void compareChanged();
 
@@ -351,6 +355,8 @@ private:
     // The picture as it looked when the user asked to export it.
     QImage m_picture;
     QThreadPool m_exports;
+    int m_pendingExports = 0;
+    bool m_exportFailed = false;
     std::shared_ptr<const Volume> m_volume;
     QString m_fileName;
     // What was opened, to open another of its series from.
