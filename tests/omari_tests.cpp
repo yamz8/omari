@@ -553,8 +553,10 @@ QStringList detailKeys(const Volume &v) {
 
 // Runs the built omari without a display, as an agent's shell would, and
 // returns its exit code.
-int runOmari(const QStringList &arguments, QByteArray *out, QByteArray *errors = nullptr) {
+int runOmari(const QStringList &arguments, QByteArray *out, QByteArray *errors = nullptr, const QString &home = {}) {
     QProcessEnvironment bare = QProcessEnvironment::systemEnvironment();
+    if (!home.isEmpty())
+        bare.insert("HOME", home);
     for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"})
         bare.remove(name);
     QProcess process;
@@ -1363,6 +1365,10 @@ private slots:
         }
         // Nor over one that happens to be named as a picture.
         QVERIFY(QFile::copy(scan, dir.path() + "/odd.png"));
+        QCOMPARE(runOmari({"export", scan, dir.path() + "/odd.png"}, &out, &errors), 1);
+        QFile other(dir.path() + "/odd.png");
+        QVERIFY(other.open(QIODevice::ReadOnly));
+        QCOMPARE(other.readAll(), before);
         QCOMPARE(runOmari({"export", scan, dir.path() + "/out.png", "--overlay", dir.path() + "/out.png"}, &out, &errors), 1);
         QVERIFY2(errors.contains("over"), errors.constData());
         QVERIFY(QFile::link(scan, dir.path() + "/link.png"));
@@ -1424,6 +1430,56 @@ private slots:
         QVERIFY(out.contains("omari skill [install]"));
         QCOMPARE(runOmari({"open", "--help"}, &out, &errors), 0);
         QVERIFY(out.contains("omari open"));
+    }
+
+    void scanRangeIncludesVoxelsOutsideTheDisplaySample() {
+        Volume v;
+        v.nx = v.ny = 200;
+        v.nz = 100;
+        // At four million voxels the window samples one voxel per pair.
+        // Both columns matter for the window, but the two spikes do not.
+        v.voxels.fill(20, v.nx * v.ny * v.nz);
+        for (qsizetype i = 1; i < v.voxels.size(); i += 2)
+            v.voxels[i] = 80;
+        v.voxels[1] = -1e8f;
+        v.voxels[5] = 1e8f;
+        scan::measureRange(v);
+        QCOMPARE(v.min, -1e8f);
+        QCOMPARE(v.max, 1e8f);
+        QCOMPARE(v.low, 20.0f);
+        QCOMPARE(v.high, 80.0f);
+    }
+
+    void aSampledSpikeLeavesTheScanVisibleAndAdjustable() {
+        // This scan is small enough that the window sample includes the
+        // spike as well as every step from zero to a thousand.
+        Volume v;
+        v.nx = 1001;
+        v.ny = 8;
+        v.nz = 1;
+        for (int y = 0; y < v.ny; ++y)
+            for (int x = 0; x < v.nx; ++x)
+                v.voxels.append(float(x));
+        v.voxels[0] = 1e8f;
+        QTemporaryDir dir;
+        const QString path = dir.filePath("spike.nii");
+        QVERIFY(write(path, niftiOf(v)));
+        Backend backend;
+        backend.openPath(path);
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(backend.valueMin(), 0.0);
+        QCOMPARE(backend.valueMax(), 1e8);
+        QVERIFY(qGray(backend.image().pixel(100, 1)) < 30);
+        QVERIFY(qGray(backend.image().pixel(900, 1)) > 225);
+        const double width = backend.windowWidth();
+        QVERIFY(width > 950 && width <= 1000);
+        backend.sharpen(2);
+        QCOMPARE(backend.windowWidth(), width / 2);
+
+        backend.openSecondPath(path);
+        QTRY_VERIFY(backend.secondLoaded());
+        backend.sharpen(2, 1);
+        QCOMPARE(backend.secondWindowWidth(), width / 2);
     }
 
     void scansOfUnusualValuesAndSizesAreStillRead() {
@@ -1588,6 +1644,68 @@ private slots:
         put<qint16>(bytes, 48, 3);
         QVERIFY(write(dir.path() + "/short.nii", bytes));
         QCOMPARE(loadScan(dir.path() + "/short.nii").error, QString("truncated"));
+    }
+
+    void niftiAcceptsZeroForAnUnusedAxis() {
+        QByteArray bytes = nifti(false);
+        put<qint16>(bytes, 40, 4);
+        put<qint16>(bytes, 48, 0);
+        const LoadResult stack = scan::loadNifti(bytes);
+        QVERIFY2(stack.volume, qPrintable(stack.error));
+        QCOMPARE(stack.volume->nt, 1);
+        QCOMPARE(stack.volume->at(3, 2, 1), 23.0f);
+
+        // All five axes after x and y are declared but unused.
+        put<qint16>(bytes, 40, 7);
+        put<qint16>(bytes, 46, 0);
+        bytes.truncate(352 + 12 * 2);
+        const LoadResult image = scan::loadNifti(gzip(bytes));
+        QVERIFY2(image.volume, qPrintable(image.error));
+        QCOMPARE(image.volume->nz, 1);
+        QCOMPARE(image.volume->nt, 1);
+        QCOMPARE(image.volume->at(3, 2, 0), 11.0f);
+    }
+
+    void niftiRejectsNegativeAxesAndEmptyImageSides() {
+        QByteArray bytes = nifti(false);
+        put<qint16>(bytes, 40, 7);
+        for (int axis = 1; axis <= 7; ++axis) {
+            QByteArray bad = bytes;
+            put<qint16>(bad, 40 + axis * 2, -1);
+            QCOMPARE(scan::loadNifti(bad).error, QString("truncated"));
+            if (axis <= 2) {
+                put<qint16>(bad, 40 + axis * 2, 0);
+                QCOMPARE(scan::loadNifti(bad).error, QString("truncated"));
+            }
+        }
+    }
+
+    void niftiReportsSeriesTooLargeToKeepWhole() {
+        // The header alone is enough to tell that the 32 volumes would
+        // exceed the series limit. No large fixture is needed.
+        QByteArray bytes = nifti(false);
+        put<qint16>(bytes, 40, 4);
+        for (int axis = 1; axis <= 3; ++axis)
+            put<qint16>(bytes, 40 + axis * 2, 256);
+        put<qint16>(bytes, 48, 32);
+        QCOMPARE(scan::loadNifti(bytes).error, QString("too-large"));
+        QCOMPARE(scan::loadNifti(gzip(bytes)).error, QString("too-large"));
+    }
+
+    void niftiOnlyIgnoresExtraSingletonAxes() {
+        QByteArray bytes = nifti(false);
+        put<qint16>(bytes, 40, 7);
+        for (int axis = 4; axis <= 7; ++axis)
+            put<qint16>(bytes, 40 + axis * 2, 1);
+        const LoadResult single = scan::loadNifti(bytes);
+        QVERIFY2(single.volume, qPrintable(single.error));
+        QCOMPARE(single.volume->nt, 1);
+        bytes.append(bytes.mid(352));
+        for (int axis = 5; axis <= 7; ++axis) {
+            put<qint16>(bytes, 40 + axis * 2, 2);
+            QCOMPARE(scan::loadNifti(bytes).error, QString("unsupported"));
+            put<qint16>(bytes, 40 + axis * 2, 1);
+        }
     }
 
     void niftiOriginComesFromTheSform() {
@@ -2482,20 +2600,217 @@ private slots:
         backend.exportSlice();
         QCOMPARE(picker.offered.fileName(), QString("scan-axial-002.png"));
 
+        // The user moves on before the portal replies.
+        const QRgb firstPixel = backend.image().pixel(0, 0);
+        backend.setPlane(2);
         QSignalSpy saved(&backend, &Backend::saved);
         emit picker.saveSelected(QUrl::fromLocalFile(dir.path() + "/slice.png"));
-        QCOMPARE(saved.size(), 1);
+        // The portal callback schedules the write and returns to the window.
+        QVERIFY(saved.isEmpty());
+        QTRY_COMPARE(saved.size(), 1);
         QCOMPARE(saved[0][0].toString(), QString("slice.png"));
         // 4 by 3 voxels of 1 by 2 mm: twice as tall once the pixels are square.
         const QImage image(dir.path() + "/slice.png");
         QCOMPARE(image.size(), QSize(4, 6));
-        QCOMPARE(qGray(image.pixel(0, 0)), qGray(backend.image().pixel(0, 0)));
+        QCOMPARE(qGray(image.pixel(0, 0)), qGray(firstPixel));
 
         // A place that can't be written says so, and writes nothing.
+        backend.exportSlice();
         emit picker.saveSelected(QUrl::fromLocalFile(dir.path() + "/no/such/folder/slice.png"));
+        QTRY_COMPARE(backend.error(), QString("save"));
         QCOMPARE(saved.size(), 1);
-        QCOMPARE(backend.error(), QString("save"));
         QCOMPARE(backend.errorDetail(), QString("slice.png"));
+    }
+
+    void aFinishedExportKeepsAnUnrelatedErrorVisible() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        QSignalSpy saved(&shown.backend, &Backend::saved);
+        shown.backend.exportSlice();
+        emit shown.picker.saveSelected(QUrl::fromLocalFile(shown.dir.filePath("slice.png")));
+        // A later operation reports an error before the window gets the
+        // write result. The Saved notice must leave that message in place.
+        emit shown.picker.failed("Could not open the scan picker");
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(shown.backend.error(), QString("picker"));
+        QCOMPARE(shown.backend.errorDetail(), QString("Could not open the scan picker"));
+        QCOMPARE(shown.text("error"), shown.backend.errorDetail());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void closingWaitsForEveryExportAndStaysOnFailure() {
+        const bool quits = QGuiApplication::quitOnLastWindowClosed();
+        QGuiApplication::setQuitOnLastWindowClosed(false);
+        const auto restore = qScopeGuard([quits] { QGuiApplication::setQuitOnLastWindowClosed(quits); });
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto save = [&](const QString &name) {
+            shown.backend.exportSlice();
+            emit shown.picker.saveSelected(QUrl::fromLocalFile(shown.dir.filePath(name)));
+        };
+        QSignalSpy saved(&shown.backend, &Backend::saved);
+        save("missing/first.png");
+        save("second.png");
+        shown.window->close();
+        QVERIFY(shown.window->isVisible());
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(shown.text("error"), QString("Couldn't save first.png."));
+        QVERIFY(shown.window->isVisible());
+        QVERIFY(!QImage(shown.dir.filePath("second.png")).isNull());
+
+        // Retrying successfully allows the requested close to complete.
+        save("first.png");
+        shown.window->close();
+        QVERIFY(shown.window->isVisible());
+        QTRY_VERIFY(!shown.window->isVisible());
+        QCOMPARE(saved.size(), 2);
+        QVERIFY(shown.backend.error().isEmpty());
+        QVERIFY(!QImage(shown.dir.filePath("first.png")).isNull());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void aPictureCannotReplaceAScan() {
+        QTemporaryDir dir;
+        const QByteArray bytes = nifti(true);
+        const QString scan = dir.filePath("scan.nii");
+        const QString odd = dir.filePath("scan.png");
+        const QString link = dir.filePath("picture.png");
+        QVERIFY(write(scan, bytes));
+        QVERIFY(write(odd, bytes));
+        QVERIFY(QFile::link(scan, link));
+        FakePicker picker;
+        Backend backend(&picker);
+        backend.openPath(scan);
+        QTRY_VERIFY(backend.loaded());
+        QSignalSpy saved(&backend, &Backend::saved);
+        for (const QString &path : {scan, link, odd}) {
+            backend.dismissError();
+            backend.exportSlice();
+            emit picker.saveSelected(QUrl::fromLocalFile(path));
+            QTRY_COMPARE(backend.error(), QString("save"));
+            QVERIFY(saved.isEmpty());
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), bytes);
+        }
+        // An existing PNG can still be replaced.
+        const QString output = dir.filePath("output.PNG");
+        QVERIFY(backend.saveSlice(output));
+        backend.setPlane(2);
+        QVERIFY(backend.saveSlice(output));
+        QCOMPARE(QImage(output).size(), QSize(3, 3));
+    }
+
+    void skillInstallationIsExplicitAndRespectsExistingLinks() {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString file = home.filePath(".agents/skills/omari/SKILL.md");
+        const QString link = home.filePath(".claude/skills/omari");
+        QByteArray out, errors;
+        auto run = [&](const QStringList &args) {
+            return runOmari(QStringList{"skill"} + args, &out, &errors, home.path());
+        };
+        QCOMPARE(run({"install", "--help"}), 0);
+        QVERIFY(out.contains("omari skill [install]"));
+        QCOMPARE(run({"install", "extra"}), 1);
+        QVERIFY(!errors.isEmpty());
+        QCOMPARE(run({"--json"}), 0);
+        const QString text = QJsonDocument::fromJson(out).object()["skill"].toString();
+        QVERIFY(text.contains("name: omari"));
+        QVERIFY(!QFile::exists(file));
+
+        QCOMPARE(run({"install", "--json"}), 0);
+        const auto installed = QJsonDocument::fromJson(out).object();
+        QCOMPARE(installed["file"].toString(), file);
+        QVERIFY(installed["link"].isNull());
+        QFile skill(file);
+        QVERIFY(skill.open(QIODevice::ReadOnly));
+        QCOMPARE(skill.readAll(), text.toUtf8());
+        skill.close();
+        QVERIFY(QDir().mkpath(home.filePath(".claude")));
+        for (int i = 0; i < 2; ++i) {
+            QCOMPARE(run({"--json", "install"}), 0);
+            QCOMPARE(QJsonDocument::fromJson(out).object()["link"].toString(), link);
+            QCOMPARE(QFileInfo(link).symLinkTarget(), QFileInfo(file).absolutePath());
+        }
+
+        // A link managed by the user is left untouched, even when broken.
+        const QString other = home.filePath("other");
+        QVERIFY(QFile::remove(link));
+        QVERIFY(QFile::link(other, link));
+        QVERIFY(write(file, "keep"));
+        QCOMPARE(run({"install"}), 1);
+        QCOMPARE(QFileInfo(link).symLinkTarget(), other);
+        QVERIFY(skill.open(QIODevice::ReadOnly));
+        QCOMPARE(skill.readAll(), QByteArray("keep"));
+        skill.close();
+        QVERIFY(QFile::remove(link));
+        QVERIFY(QFile::remove(file));
+        QVERIFY(QFile::link(other, file));
+        QCOMPARE(run({"install"}), 1);
+        QVERIFY(!QFile::exists(other));
+    }
+
+    void skillInstallationSharesTheSkillsFolderWithClaude() {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString skills = home.filePath(".agents/skills");
+        const QString shared = home.filePath(".claude/skills");
+        const QString file = skills + "/omari/SKILL.md";
+        QVERIFY(QDir().mkpath(home.filePath(".claude")));
+        // The shared folder doesn't exist until the first install.
+        QVERIFY(QFile::link("../.agents/skills", shared));
+        QByteArray out, errors;
+        for (int i = 0; i < 2; ++i) {
+            if (i)
+                QVERIFY(write(file, "old version"));
+            QCOMPARE(runOmari({"skill", "install", "--json"}, &out, &errors, home.path()), 0);
+            const auto result = QJsonDocument::fromJson(out).object();
+            QCOMPARE(result["file"].toString(), file);
+            QCOMPARE(result["link"].toString(), shared + "/omari");
+            QCOMPARE(QFileInfo(shared).symLinkTarget(), skills);
+            QVERIFY(!QFileInfo(shared + "/omari").isSymLink());
+            QFile skill(shared + "/omari/SKILL.md");
+            QVERIFY(skill.open(QIODevice::ReadOnly));
+            QVERIFY(skill.readAll().contains("name: omari"));
+        }
+    }
+
+    void skillInstallationUpdatesALinkedSkillFolder() {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString folder = home.filePath(".agents/skills/omari");
+        const QString link = home.filePath(".claude/skills/omari");
+        const QString managed = home.filePath("dotfiles/omari");
+        const QString file = managed + "/SKILL.md";
+        QVERIFY(QDir().mkpath(home.filePath(".agents/skills")));
+        QVERIFY(QDir().mkpath(home.filePath(".claude")));
+        QVERIFY(QFile::link(managed, folder));
+        QByteArray out, errors;
+        auto install = [&] { return runOmari({"skill", "install"}, &out, &errors, home.path()); };
+        // A dangling folder link is left for the user to fix.
+        QCOMPARE(install(), 1);
+        QVERIFY(!QFileInfo::exists(managed));
+        QCOMPARE(QFileInfo(folder).symLinkTarget(), managed);
+        QVERIFY(QDir().mkpath(managed));
+        QVERIFY(write(file, "old version"));
+        QCOMPARE(install(), 0);
+        QCOMPARE(QFileInfo(folder).symLinkTarget(), managed);
+        QCOMPARE(QFileInfo(link).canonicalFilePath(), QFileInfo(managed).canonicalFilePath());
+        QFile skill(file);
+        QVERIFY(skill.open(QIODevice::ReadOnly));
+        QVERIFY(skill.readAll().contains("name: omari"));
+        skill.close();
+
+        // A managed directory is fine, but never write through a file link.
+        const QString other = home.filePath("other");
+        QVERIFY(write(other, "keep"));
+        QVERIFY(QFile::remove(file));
+        QVERIFY(QFile::link(other, file));
+        QCOMPARE(install(), 1);
+        QCOMPARE(QFileInfo(file).symLinkTarget(), other);
+        QVERIFY(skill.open(QIODevice::ReadOnly));
+        QCOMPARE(skill.readAll(), QByteArray("keep"));
     }
 
     void commandsNeedNoDisplay() {
@@ -2917,7 +3232,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_E);
         QCOMPARE(picker.offered.fileName(), QString("scan-axial-001.png"));
         emit picker.saveSelected(QUrl::fromLocalFile(dir.path() + "/saved.png"));
-        QCOMPARE(plain(error->property("text").toString()), QString("Saved saved.png"));
+        QTRY_COMPARE(plain(error->property("text").toString()), QString("Saved saved.png"));
         QVERIFY(QFile::exists(dir.path() + "/saved.png"));
 
         // A study with two series: S lists them, and the keys that walk the
@@ -3666,9 +3981,17 @@ private slots:
         QCOMPARE(text("measured"), QString());
         QCOMPARE(text("selection0"), QString());
 
-        // Another scan starts without any.
+        // After an explicit discard, the next scan starts without any.
         drag(place(0.5, 4.5), place(2.5, 4.5));
         QCOMPARE(m.count(), 1);
+        QTest::keyClick(window, Qt::Key_O);
+        auto *question = window->findChild<QObject *>("unsavedQuestion");
+        QVERIFY(question);
+        QTRY_VERIFY(question->property("opened").toBool());
+        auto *discard = item(question->property("contentItem").value<QQuickItem *>(), "questionOther");
+        QVERIFY(discard && discard->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, {}, discard->mapToScene(discard->boundingRect().center()).toPoint());
+        QTRY_COMPARE(picker.asked, 1);
         emit picker.openSelected(QUrl::fromLocalFile(dir.path() + "/grid.nii"));
         QTRY_COMPARE(m.count(), 0);
         QVERIFY(drawn().isEmpty());
@@ -4613,6 +4936,7 @@ private slots:
         // E saves what shows, overlay and all.
         QTest::keyClick(window, Qt::Key_E);
         emit picker.saveSelected(QUrl::fromLocalFile(dir.path() + "/saved.png"));
+        QTRY_VERIFY(QFile::exists(dir.path() + "/saved.png"));
         QCOMPARE(QImage(dir.path() + "/saved.png").convertToFormat(QImage::Format_RGB32),
                  scan::squarePixels(*loadScan(dir.path() + "/t1.nii").volume, 0, backend.image()).convertToFormat(QImage::Format_RGB32));
 
@@ -5974,6 +6298,109 @@ private slots:
         QCOMPARE(contents(path), scanBytes);
     }
 
+    void measurementsThatWouldBeLostOnReopeningAreNotSaved() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("grid.nii");
+        const Volume scan = grid(8, 6, 4, 1, 2, 3);
+        QVERIFY(write(path, niftiOf(scan)));
+        const sidecar::Entry ruler{0, 0, 2, {{1, 1}, {2, 2}}};
+        const QList<sidecar::Entry> full(sidecar::maxMeasurements, ruler);
+        const QByteArray original = sidecar::format(full, sidecar::gridOf(scan));
+        QVERIFY(write(path + ".omari.json", original));
+        Backend backend;
+        Measurements &m = *backend.measurements();
+        backend.openPath(path);
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(m.count(), sidecar::maxMeasurements);
+        QVERIFY(!m.guarded());
+
+        // One too many makes the whole file unreadable.
+        m.add("ruler", 0, 2, {QPointF(2, 2), QPointF(3, 3)});
+        QCOMPARE(m.save(), QString("failed"));
+        QCOMPARE(backend.error(), QString("save-measurements"));
+        QVERIFY(m.unsaved());
+        QCOMPARE(m.count(), sidecar::maxMeasurements + 1);
+        QFile file(m.file());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), original);
+        file.close();
+        m.undo();
+        QVERIFY(!m.unsaved());
+        QCOMPARE(m.save(), QString("saved"));
+        QVERIFY(backend.error().isEmpty());
+    }
+
+    void longDragsOnThinSlicesKeepEveryMeasurementSavable() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("thin.nii");
+        QVERIFY(write(path, niftiOf(grid(32, 10, 2, 1, 2, 3))));
+        Backend backend;
+        backend.openPath(path);
+        QTRY_VERIFY(backend.loaded());
+        Measurements &m = *backend.measurements();
+
+        // A thin coronal slice leaves plenty of room above and below it
+        // to start or finish a drag. Its height is the scan's depth.
+        const int ruler = m.add("ruler", 1, 3, {QPointF(4.5, -80)});
+        QCOMPARE(ruler, 0);
+        m.movePoint(ruler, 1, QPointF(100, 80));
+        QCOMPARE(m.list()[ruler].points, QList<QPointF>({{4.5, -2}, {64, 4}}));
+        m.settle();
+        QSignalSpy changed(&m, &Measurements::changed);
+        m.movePoint(ruler, 1, QPointF(110, 90));
+        m.movePoint(ruler, 1, QPointF(qQNaN(), 1));
+        QCOMPARE(changed.size(), 0);
+
+        const int angle = m.add("angle", 0, 1, {QPointF(-90, 1), QPointF(1, 2), QPointF(3, 90)});
+        QCOMPARE(angle, 1);
+        QCOMPARE(m.list()[angle].points, QList<QPointF>({{-32, 1}, {1, 2}, {3, 20}}));
+        m.movePoint(angle, 2, QPointF(2, -80));
+        QCOMPARE(m.list()[angle].points.last(), QPointF(2, -10));
+        QCOMPARE(m.add("region", 0, 1, {QPointF(0, qQNaN())}), -1);
+
+        // The sagittal slice has 10 columns of 2 mm and two rows of 3 mm.
+        // Shift keeps the circle 9 mm across when it reaches the drag limit.
+        const int region = m.add("region", 2, 4, {QPointF(1.5, 1)});
+        QCOMPARE(region, 2);
+        m.movePoint(region, 2, QPointF(100, 5), true);
+        QCOMPARE(m.list()[region].points.last(), QPointF(6, 4));
+        m.settle();
+        m.movePoint(region, 1, QPointF(80, -70));
+        QCOMPARE(m.list()[region].points, QList<QPointF>({{1.5, -2}, {20, 4}}));
+        m.undo();
+        QCOMPARE(m.list()[region].points.last(), QPointF(6, 4));
+
+        const auto drawn = m.list();
+        QCOMPARE(m.save(), QString("saved"));
+        QSignalSpy reopened(&m, &Measurements::opened);
+        backend.openPath(path);
+        QTRY_COMPARE(reopened.count(), 1);
+        QVERIFY(!m.guarded());
+        QVERIFY(!m.unsaved());
+        QCOMPARE(m.count(), drawn.size());
+        for (int i = 0; i < m.count(); ++i)
+            QCOMPARE(m.list()[i].points, drawn[i].points);
+    }
+
+    void savingMeasurementsDoesNotFollowALinkToTheScan() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("grid.nii");
+        const QByteArray bytes = niftiOf(grid(8, 6, 4, 1, 2, 3));
+        QVERIFY(write(path, bytes));
+        Backend backend;
+        Measurements &m = *backend.measurements();
+        backend.openPath(path);
+        QTRY_VERIFY(backend.loaded());
+        m.add("ruler", 0, 2, {QPointF(1, 1), QPointF(2, 2)});
+        QVERIFY(QFile::link(path, m.file()));
+        QCOMPARE(m.save(), QString("failed"));
+        QVERIFY(m.unsaved());
+        QVERIFY(QFileInfo(m.file()).isSymLink());
+        QFile scan(path);
+        QVERIFY(scan.open(QIODevice::ReadOnly));
+        QCOMPARE(scan.readAll(), bytes);
+    }
+
     void aFileThatCantBeReadIsNeverReplacedUnasked() {
         QTemporaryDir dir;
         const QString path = dir.path() + "/grid.nii";
@@ -6182,6 +6609,71 @@ private slots:
         QVERIFY2(errors.contains("is damaged"), errors.constData());
         QCOMPARE(runOmari({"info", path, "--json"}, &out), 0);
         QCOMPARE(QJsonDocument::fromJson(out).object()["measurements"].toObject()["error"].toString(), QString("json"));
+    }
+
+    void editsWhileOpeningAScanNeedTheirOwnDecision() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        Backend &backend = shown.backend;
+        auto &m = *backend.measurements();
+        auto *question = shown.window->findChild<QObject *>("unsavedQuestion");
+        QVERIFY(question);
+        const QString next = shown.dir.filePath("next.nii");
+        QVERIFY(write(next, nifti(false)));
+
+        // The portal has not replied yet. Escape keeps the current scan.
+        QTest::keyClick(shown.window, Qt::Key_O);
+        m.add("ruler", 0, 0, {QPointF(0, 0), QPointF(2, 1)});
+        emit shown.picker.openSelected(QUrl::fromLocalFile(next));
+        QTRY_VERIFY(question->property("opened").toBool());
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QTRY_VERIFY(!question->property("visible").toBool());
+        QCOMPARE(backend.fileName(), QString("scan.nii"));
+        QVERIFY(m.unsaved());
+        QCOMPARE(m.count(), 1);
+
+        // Change the same ruler after the worker starts but before its
+        // result can be delivered. Saving must keep the new endpoint.
+        backend.openPath(next);
+        backend.openSecondPath(shown.dir.filePath("scan.nii"));
+        m.movePoint(0, 1, QPointF(3, 2));
+        QTRY_VERIFY(question->property("opened").toBool());
+        const QString file = m.file();
+        const auto grid = sidecar::gridOf(*backend.scan());
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QTRY_COMPARE(backend.fileName(), QString("next.nii"));
+        QTRY_VERIFY(backend.secondLoaded());
+        const auto saved = sidecar::read(file, grid);
+        QCOMPARE(saved.entries.size(), 1);
+        QCOMPARE(saved.entries.first().points.last(), QPointF(3, 2));
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void aFinishedLoadCannotChangeTheQuitQuestion() {
+        const bool quits = QGuiApplication::quitOnLastWindowClosed();
+        QGuiApplication::setQuitOnLastWindowClosed(false);
+        const auto restore = qScopeGuard([quits] { QGuiApplication::setQuitOnLastWindowClosed(quits); });
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto *question = shown.window->findChild<QObject *>("unsavedQuestion");
+        QVERIFY(question);
+        const QString next = shown.dir.filePath("next.nii");
+        QVERIFY(write(next, nifti(false)));
+        QSignalSpy confirm(&shown.backend, &Backend::confirmOpen);
+        shown.backend.openPath(next);
+        shown.backend.measurements()->add("ruler", 0, 0, {QPointF(0, 0), QPointF(2, 1)});
+        // Close before the worker's result is delivered to the window.
+        shown.window->close();
+        QVERIFY(question->property("visible").toBool());
+        QTRY_COMPARE(confirm.size(), 1);
+        QTRY_VERIFY(question->property("opened").toBool());
+        auto *discard = item(question->property("contentItem").value<QQuickItem *>(), "questionOther");
+        QVERIFY(discard && discard->isVisible());
+        QTest::mouseClick(shown.window, Qt::LeftButton, {}, discard->mapToScene(discard->boundingRect().center()).toPoint());
+        QTRY_VERIFY(!shown.window->isVisible());
+        QCOMPARE(shown.backend.fileName(), QString("scan.nii"));
+        QVERIFY(!shown.backend.loading());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
     void windowAsksBeforeMeasurementsAreLost() {
@@ -6910,6 +7402,7 @@ private slots:
         QVERIFY(shown.picker.offered.fileName().endsWith(".png"));
         QVERIFY(!shown.picker.offered.fileName().contains("measured"));
         emit shown.picker.saveSelected(QUrl::fromLocalFile(shown.dir.path() + "/plain.png"));
+        QTRY_VERIFY(QFile::exists(shown.dir.path() + "/plain.png"));
         QCOMPARE(QImage(shown.dir.path() + "/plain.png").size(), QSize(40, 30));
 
         QTest::keyClick(shown.window, Qt::Key_E, Qt::ShiftModifier);
@@ -6917,6 +7410,7 @@ private slots:
         // It is of the moment it was asked for.
         backend.measurements()->clear();
         emit shown.picker.saveSelected(QUrl::fromLocalFile(shown.dir.path() + "/measured.png"));
+        QTRY_VERIFY(QFile::exists(shown.dir.path() + "/measured.png"));
         const QImage picture(shown.dir.path() + "/measured.png");
         QVERIFY(picture.width() >= 1024);
         // The slice is gray, so whatever is in color is the measurement.
@@ -7700,6 +8194,55 @@ private slots:
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
+    void searchingForAKeyRunsThatShortcut() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto *help = shown.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        auto search = [&](const QString &keys) {
+            QTest::keyClick(shown.window, '?');
+            QTRY_VERIFY(help->property("opened").toBool());
+            for (const QChar key : keys)
+                QTest::keyClick(shown.window, key.toLatin1());
+        };
+        auto run = [&](const QString &keys) {
+            search(keys);
+            QTest::keyClick(shown.window, Qt::Key_Return);
+            QTRY_VERIFY(!help->property("visible").toBool());
+        };
+
+        // Each key on a shared row does what it would at the window.
+        shown.backend.setSlice(0);
+        run("end");
+        QCOMPARE(shown.backend.slice(), shown.backend.sliceCount() - 1);
+        run("shift+e");
+        QVERIFY(shown.picker.offered.fileName().endsWith("-measured.png"));
+        run("2");
+        QCOMPARE(shown.backend.plane(), 1);
+
+        auto *all = shown.backend.measurements();
+        all->add("ruler", 0, 0, {QPointF(0, 0), QPointF(3, 0)});
+        all->add("ruler", 0, 0, {QPointF(0, 2), QPointF(3, 2)});
+        all->select(-1);
+        // Del needs a selection. It must never fall through to Shift+Del.
+        search("del");
+        QVERIFY(help->property("found").toList().isEmpty());
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QVERIFY(help->property("opened").toBool());
+        QCOMPARE(all->count(), 2);
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        all->select(0);
+        run("shift+del");
+        QCOMPARE(all->count(), 0);
+        run("ctrl+z");
+        QCOMPARE(all->count(), 2);
+        run("ctrl+shift+z");
+        QCOMPARE(all->count(), 0);
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
     void themeReadsTheShellsTextSize() {
         QTemporaryDir dir;
         const QString shell = dir.path() + "/shell.toml";
@@ -8134,6 +8677,36 @@ private slots:
         shown.backend.openPath(shown.dir.path() + "/one.nii");
         QTRY_COMPARE(shown.backend.volumeCount(), 1);
         QVERIFY(!curve->isVisible());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void theProbeFollowsThePictureUnderAStationaryPointer() {
+        Shown shown(niftiOf(timeSeries(5)));
+        QVERIFY(shown.ready());
+        auto *view = qobject_cast<SliceItem *>(shown.find("view"));
+        QVERIFY(view);
+        const QPoint here = view->mapToScene(view->fromImage(3.5, 0.5)).toPoint();
+        QTest::mouseMove(shown.window, here);
+        QTRY_COMPARE(shown.text("probe"), QString("Voxel 4, 1, 2 · Value 15"));
+        QTest::keyClick(shown.window, Qt::Key_Down);
+        QTRY_COMPARE(shown.text("probe"), QString("Voxel 4, 1, 1 · Value 3"));
+        QTest::keyClick(shown.window, Qt::Key_BracketRight);
+        QTRY_COMPARE(shown.text("probe"), QString("Voxel 4, 1, 1 · Value 33"));
+
+        // The picture can also change its shape and scale under the pointer.
+        QTest::keyClick(shown.window, Qt::Key_2);
+        QTRY_COMPARE(shown.text("probe"), QString("Voxel 4, 2, 2 · Value 49"));
+        for (int i = 0; i < 3; ++i)
+            QTest::keyClick(shown.window, Qt::Key_Plus);
+        QTRY_COMPARE(shown.text("probe"), QString("Voxel 3, 2, 2 · Value 48"));
+
+        // Once the pointer leaves, other changes must not revive the readout.
+        QTest::mouseMove(shown.window, QPoint(10, shown.window->height() - 5));
+        QTRY_VERIFY(shown.text("probe").isEmpty());
+        QTest::keyClick(shown.window, Qt::Key_Up);
+        QTest::keyClick(shown.window, Qt::Key_0);
+        QCoreApplication::processEvents();
+        QVERIFY(shown.text("probe").isEmpty());
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
@@ -9141,6 +9714,7 @@ private slots:
         // The picture with its measurements has it.
         QTest::keyClick(window, Qt::Key_E, Qt::ShiftModifier);
         emit shown.picker.saveSelected(QUrl::fromLocalFile(shown.dir.path() + "/measured.png"));
+        QTRY_VERIFY(QFile::exists(shown.dir.path() + "/measured.png"));
         const QImage picture(shown.dir.path() + "/measured.png");
         QVERIFY(picture.height() >= 1024);
         int colored = 0;
@@ -9847,7 +10421,7 @@ private slots:
         QSignalSpy saved(&shown.backend, &Backend::saved);
         const QString path = shown.dir.path() + "/solid.png";
         emit shown.picker.saveSelected(QUrl::fromLocalFile(path));
-        QCOMPARE(saved.size(), 1);
+        QTRY_COMPARE(saved.size(), 1);
         const QImage written(path);
         QVERIFY(!written.isNull());
         QCOMPARE(written.size(), view->image().size());
@@ -9857,6 +10431,7 @@ private slots:
         QTest::keyClick(shown.window, Qt::Key_E);
         QVERIFY(shown.picker.offered.fileName().startsWith("head-axial-"));
         emit shown.picker.saveSelected(QUrl::fromLocalFile(shown.dir.path() + "/slice.png"));
+        QTRY_COMPARE(saved.size(), 2);
         QVERIFY(QImage(shown.dir.path() + "/slice.png").size() != written.size());
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
@@ -9916,10 +10491,11 @@ private slots:
     }
 
     void the3DPaneDrawsTheVolumeThatShows() {
-        // A time series of two volumes: a ball, then two.
+        // A ball, then two, then a volume with no surface to draw.
         auto series = balls(32, 32, {{16, 16, 16, 9}});
         series->voxels += balls(32, 32, {{10, 16, 16, 6}, {23, 16, 16, 6}})->voxels;
-        series->nt = 2;
+        series->voxels += balls(32, 32, {})->voxels;
+        series->nt = 3;
         Shown shown(niftiOf(*series));
         QVERIFY(shown.ready());
         auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
@@ -9930,9 +10506,18 @@ private slots:
         QCOMPARE(first, finePicture(view, shown.backend));
         shown.backend.setVolume(1);
         QVERIFY(!view->settled());
+        QVERIFY(view->picture().isNull());
         QTRY_VERIFY(view->settled());
         QVERIFY(view->image() != first);
         QCOMPARE(view->image(), finePicture(view, shown.backend));
+        // A drawing still in flight cannot replace the blank volume either.
+        view->turnBy(10, 0);
+        shown.backend.setVolume(2);
+        QVERIFY(view->picture().isNull());
+        QTRY_COMPARE(view->problem(), QString("empty"));
+        QVERIFY(view->image().isNull());
+        QTest::keyClick(shown.window, Qt::Key_E);
+        QVERIFY(shown.picker.offered.isEmpty());
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 

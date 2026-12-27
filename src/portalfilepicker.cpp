@@ -246,12 +246,12 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
     const Purpose purpose = m_purpose;
     clearPending();
 
-    if (response != 0)
-        return;
-
     const QStringList uris = results.value(QStringLiteral("uris")).toStringList();
-    if (uris.isEmpty())
+    if (response != 0 || uris.isEmpty()) {
+        if (purpose == Saving)
+            emit saveCancelled();
         return;
+    }
     if (purpose == Saving)
         emit saveSelected(QUrl(uris.first()));
     else if (purpose == OpeningSecond)

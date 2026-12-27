@@ -111,8 +111,7 @@ bool entry(const QJsonValue &value, const Grid &grid, Entry *out) {
         *out = e;
         return true;
     }
-    const double width = plane == 2 ? grid.ny : grid.nx;
-    const double height = plane == 0 ? grid.ny : grid.nz;
+    const QRectF bounds = grid.pointBounds(plane);
     const QJsonArray points = object.value("points").toArray();
     if (points.size() != (kind == 1 ? 3 : 2))
         return false;
@@ -121,7 +120,7 @@ bool entry(const QJsonValue &value, const Grid &grid, Entry *out) {
         if (xy.size() != 2 || !xy[0].isDouble() || !xy[1].isDouble())
             return false;
         const double x = xy[0].toDouble(), y = xy[1].toDouble();
-        if (!std::isfinite(x) || !std::isfinite(y) || x < -width || x > 2 * width || y < -height || y > 2 * height)
+        if (!std::isfinite(x) || !std::isfinite(y) || !bounds.contains(x, y))
             return false;
         e.points << QPointF(x, y);
     }
@@ -140,6 +139,12 @@ Read failed(const QString &error, bool exists = true) {
 
 Grid gridOf(const Volume &v) {
     return {v.nx, v.ny, v.nz, v.sx, v.sy, v.sz, v.nt};
+}
+
+QRectF Grid::pointBounds(int plane) const {
+    const double width = plane == 2 ? ny : nx;
+    const double height = plane == 0 ? ny : nz;
+    return {-width, -height, 3 * width, 3 * height};
 }
 
 bool fits(const Entry &entry, qint64 voxels, const QString &shape) {

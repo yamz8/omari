@@ -221,7 +221,7 @@ public:
     // Reads a file or folder on a worker thread; the scan on screen stays
     // until the new one is ready, and stays for good if it can't be read.
     Q_INVOKABLE void open(const QUrl &url);
-    void openPath(const QString &path, const QString &seriesId = {});
+    Q_INVOKABLE void openPath(const QString &path, const QString &seriesId = {});
     // Opens another series of the study that is open, by its place in `series`.
     Q_INVOKABLE void chooseSeries(int index);
 
@@ -251,7 +251,7 @@ public:
     // thread, while the first stays in use. Asked for while the first is
     // still being read, it waits for it and is compared with that.
     Q_INVOKABLE void openSecond(const QUrl &url);
-    void openSecondPath(const QString &path, const QString &seriesId = {});
+    Q_INVOKABLE void openSecondPath(const QString &path, const QString &seriesId = {});
     // Opens another series of the first's study as the second scan.
     Q_INVOKABLE void chooseSecondSeries(int index);
     Q_INVOKABLE void closeSecond();
@@ -285,6 +285,9 @@ public:
 
     // Asks where to save a picture of the slice as it shows, then saves it.
     Q_INVOKABLE void exportSlice();
+    // The window waits for exportsFinished before closing if a picture is
+    // still being written.
+    Q_INVOKABLE bool exporting() const { return m_pendingExports > 0; }
     // The same for a picture made elsewhere, as the scan in 3D is: `named`
     // goes into the file name where a slice has its plane and number.
     Q_INVOKABLE void exportPicture(const QImage &picture, const QString &named);
@@ -300,12 +303,14 @@ public:
     QString suggestedName(bool annotated = false) const;
 
 signals:
+    void confirmOpen(const QString &path, const QString &series, const QString &second, const QString &secondSeries);
     void scanChanged();
     void statusChanged();
     void viewChanged();
     void layoutChanged();
     void pointChanged();
     void saved(const QString &fileName);
+    void exportsFinished(bool success);
     void secondChanged();
     void compareChanged();
 
@@ -313,12 +318,12 @@ private:
     // What the pane the keys act on shows.
     QImage shownSlice() const;
     void askWhereToSave(bool annotated);
-    // Writes a picture of the slice; says `saved` or sets the error.
-    bool savePicture(const QImage &picture, const QString &path);
+    void reportExport(const QString &path, bool written);
 
     friend class PlaneView;
     friend class Measurements;
-    void finishLoading();
+    void startLoading(const QString &path, const QString &seriesId, const Measurements::Changes &approved);
+    void finishLoading(const Measurements::Changes &approved);
     PlaneView *active() const { return m_views[m_plane]; }
     // Whether a pane shows the plane: all three do in the grid and beside
     // the scan in 3D, only the active one alone.
@@ -347,9 +352,11 @@ private:
     void moveTo(const int to[3]);
 
     FilePicker *m_picker;
-    // An annotated picture waiting for the user to say where it goes; null
-    // when it is the plain slice that is being saved.
+    // The picture as it looked when the user asked to export it.
     QImage m_picture;
+    QThreadPool m_exports;
+    int m_pendingExports = 0;
+    bool m_exportFailed = false;
     std::shared_ptr<const Volume> m_volume;
     QString m_fileName;
     // What was opened, to open another of its series from.
@@ -377,6 +384,7 @@ private:
     QThreadPool m_work;
     QFutureWatcher<LoadResult> *m_watcher = nullptr;
     QString m_loadingPath;
+    Measurements::Changes m_pickerChanges;
     Measurements *m_measurements;
 
     // A second scan as the worker hands it over: as read and resampled, or

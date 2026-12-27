@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "filepicker.h"
 #include "picture.h"
@@ -24,18 +25,33 @@ Backend::Backend(FilePicker *picker, QObject *parent) : QObject(parent), m_picke
     Q_UNUSED(known);
     // Room for a scan opened while one given up on is still being read.
     m_work.setMaxThreadCount(std::max(3, m_work.maxThreadCount()));
+    // Finish exports in order, even when the same name is chosen twice.
+    m_exports.setMaxThreadCount(1);
     if (!m_picker)
         return;
-    connect(m_picker, &FilePicker::openSelected, this, &Backend::open);
+    connect(m_picker, &FilePicker::openSelected, this, [this](const QUrl &url) {
+        startLoading(url.isLocalFile() ? url.toLocalFile() : url.toString(), {}, m_pickerChanges);
+        m_pickerChanges.reset();
+    });
     connect(m_picker, &FilePicker::secondSelected, this, &Backend::openSecond);
     connect(m_picker, &FilePicker::saveSelected, this, [this](const QUrl &url) {
-        if (m_picture.isNull())
-            saveSlice(url.toLocalFile());
-        else
-            savePicture(m_picture, url.toLocalFile());
-        m_picture = QImage();
+        const QString path = url.toLocalFile();
+        auto *watcher = new QFutureWatcher<bool>(this);
+        ++m_pendingExports;
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, path] {
+            watcher->deleteLater();
+            const bool written = watcher->result();
+            if (!written)
+                m_exportFailed = true;
+            reportExport(path, written);
+            if (--m_pendingExports == 0)
+                emit exportsFinished(!std::exchange(m_exportFailed, false));
+        });
+        watcher->setFuture(QtConcurrent::run(&m_exports, scan::savePng, std::exchange(m_picture, {}), path));
     });
+    connect(m_picker, &FilePicker::saveCancelled, this, [this] { m_picture = {}; });
     connect(m_picker, &FilePicker::failed, this, [this](const QString &message) {
+        m_picture = {};
         m_error = "picker";
         m_errorDetail = message;
         emit statusChanged();
@@ -58,8 +74,11 @@ Backend::~Backend() {
 }
 
 void Backend::chooseScan() {
-    if (m_picker)
+    if (m_picker) {
+        m_picture = {};
+        m_pickerChanges = m_measurements->changes();
         m_picker->openScan();
+    }
 }
 
 void Backend::open(const QUrl &url) {
@@ -89,12 +108,16 @@ void Backend::chooseSeries(int index) {
 }
 
 void Backend::openPath(const QString &path, const QString &seriesId) {
+    startLoading(path, seriesId, m_measurements->changes());
+}
+
+void Backend::startLoading(const QString &path, const QString &seriesId, const Measurements::Changes &approved) {
     if (m_watcher) {
         m_watcher->disconnect(this);
         connect(m_watcher, &QFutureWatcherBase::finished, m_watcher, &QObject::deleteLater);
     }
     m_watcher = new QFutureWatcher<LoadResult>(this);
-    connect(m_watcher, &QFutureWatcherBase::finished, this, &Backend::finishLoading);
+    connect(m_watcher, &QFutureWatcherBase::finished, this, [this, approved] { finishLoading(approved); });
     // Cleaned, so that a folder given with a trailing slash has a name.
     m_loadingPath = QDir::cleanPath(path);
     m_loading = true;
@@ -104,7 +127,7 @@ void Backend::openPath(const QString &path, const QString &seriesId) {
     m_watcher->setFuture(QtConcurrent::run(&m_work, loadScan, path, seriesId));
 }
 
-void Backend::finishLoading() {
+void Backend::finishLoading(const Measurements::Changes &approved) {
     const LoadResult result = m_watcher->result();
     m_watcher->deleteLater();
     m_watcher = nullptr;
@@ -112,9 +135,19 @@ void Backend::finishLoading() {
     m_error = result.error;
     m_errorDetail = result.detail;
     if (result.volume) {
+        const QString queued = m_queuedSecond, queuedSeries = m_queuedSecondSeries;
+        // The picker and the read can both outlast another edit. Permission
+        // to discard the earlier measurements doesn't cover the new ones.
+        // Release the incoming scan while the user decides whether to retry.
+        if (const auto changes = m_measurements->changes(); changes && changes != approved) {
+            m_queuedSecond = QString();
+            m_queuedSecondSeries.clear();
+            emit statusChanged();
+            emit confirmOpen(m_loadingPath, result.seriesId, queued, queuedSeries);
+            return;
+        }
         // The second was lined up with the scan that is going.
         const bool compared = bool(m_second);
-        const QString queued = m_queuedSecond, queuedSeries = m_queuedSecondSeries;
         dropSecond();
         m_volume = result.volume;
         m_path = m_loadingPath;
@@ -165,8 +198,10 @@ int Backend::secondSeriesIndex() const {
 }
 
 void Backend::chooseSecondScan() {
-    if (m_picker && (m_volume || m_loading))
+    if (m_picker && (m_volume || m_loading)) {
+        m_picture = {};
         m_picker->openSecondScan();
+    }
 }
 
 void Backend::openSecond(const QUrl &url) {
@@ -533,7 +568,9 @@ QString Backend::suggestedName(bool annotated) const {
 void Backend::exportSlice() {
     if (!m_volume || !m_picker)
         return;
-    m_picture = QImage();
+    // Playback can advance and the pointer can leave the second pane while
+    // the dialog is open. Keep the pixels that go with the suggested name.
+    m_picture = scan::squarePixels(*m_volume, m_plane, shownSlice());
     askWhereToSave(false);
 }
 
@@ -569,17 +606,26 @@ QImage Backend::shownSlice() const {
 }
 
 bool Backend::saveSlice(const QString &path) {
-    return m_volume && savePicture(scan::squarePixels(*m_volume, m_plane, shownSlice()), path);
+    if (!m_volume)
+        return false;
+    const bool written = scan::savePng(scan::squarePixels(*m_volume, m_plane, shownSlice()), path);
+    reportExport(path, written);
+    return written;
 }
 
-bool Backend::savePicture(const QImage &picture, const QString &path) {
-    const bool written = scan::savePng(picture, path);
-    m_error = written ? QString() : "save";
-    m_errorDetail = written ? QString() : QFileInfo(path).fileName();
+void Backend::reportExport(const QString &path, bool written) {
+    const QString name = QFileInfo(path).fileName();
+    if (written) {
+        // A successful retry clears a previous save error. Keep errors
+        // from other work, including a failed write in this same queue.
+        if (m_error == "save" && !m_exportFailed)
+            dismissError();
+        emit saved(name);
+        return;
+    }
+    m_error = "save";
+    m_errorDetail = name;
     emit statusChanged();
-    if (written)
-        emit saved(QFileInfo(path).fileName());
-    return written;
 }
 
 void Backend::setLayout(int layout) {
@@ -654,12 +700,13 @@ void Backend::sharpen(double factor, int scan) {
     if (!m_volume || factor <= 0)
         return;
     const bool second = actsOnSecond(scan);
-    // Kept within what the data can show: never narrower than a thousandth
-    // of its range, never wider than four times it.
-    const Volume &v = second ? *m_second : *m_volume;
+    // A single spike can dwarf the useful window. Allow a thousandfold
+    // increase in contrast from the window each scan opened with.
+    const Volume &v = second ? *m_secondRead : *m_volume;
+    const double initial = double(v.high) - v.low;
     const double range = double(v.max) - v.min;
     double &width = second ? m_secondWidth : m_width;
-    width = std::clamp(width / factor, range / 1000, range * 4);
+    width = std::clamp(width / factor, initial / 1000, range * 4);
     invalidateAll();
     emit viewChanged();
 }

@@ -31,8 +31,11 @@ QList<sidecar::Entry> Measurements::entries() const {
     return out;
 }
 
-bool Measurements::unsaved() const {
-    return m_backend->m_volume && entries() != m_saved;
+Measurements::Changes Measurements::changes() const {
+    const auto current = entries();
+    if (!m_backend->m_volume || current == m_saved)
+        return std::nullopt;
+    return current;
 }
 
 void Measurements::reload() {
@@ -107,10 +110,14 @@ QString Measurements::save(bool replace) {
         return QString("failed");
     };
 
+    // QSaveFile follows a symlink, which could point back to the scan.
+    if (target.isSymLink())
+        return fail();
+
     QString outcome = "saved";
     if (list.isEmpty()) {
         // None left: the file goes, rather than keeping an empty list about.
-        if (target.exists() || target.isSymLink()) {
+        if (target.exists()) {
             if (!QFile::remove(m_file))
                 return fail();
             outcome = "removed";
@@ -118,11 +125,18 @@ QString Measurements::save(bool replace) {
             outcome = "nothing";
         }
     } else {
+        // The reader limits the number of measurements and volumes, and
+        // how far off a slice a point can lie. Keep the last good file if
+        // opening this one again would lose any of the user's work.
+        const auto grid = sidecar::gridOf(*m_backend->m_volume);
+        const QByteArray bytes = sidecar::format(list, grid);
+        if (!sidecar::parse(bytes, grid).error.isEmpty())
+            return fail();
+
         // Whole or not at all: where no temporary file can be written beside
         // it, fail rather than write over the old one in place.
         QSaveFile file(m_file);
         file.setDirectWriteFallback(false);
-        const QByteArray bytes = sidecar::format(list, sidecar::gridOf(*m_backend->m_volume));
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
             return fail();
     }

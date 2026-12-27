@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
-import Omari
 import "stage.js" as Stage
 
 ApplicationWindow {
@@ -146,6 +145,7 @@ ApplicationWindow {
     // Set once the user has answered for the measurements, so that the
     // window closes without asking again.
     property bool leaving: false
+    property bool closeAfterExport: false
     // Why the measurements saved beside the scan couldn't be read, if they
     // couldn't.
     readonly property string fileProblem: win.fileProblemText(backend.measurements.problem, backend.measurements.skipped, translator.language)
@@ -345,6 +345,10 @@ ApplicationWindow {
     // or the user has said to go ahead without; asks first only when some
     // aren't saved.
     function whenSaved(action) {
+        // A scan can finish loading while we're already asking about a
+        // different action. Keep the question the user is answering.
+        if (unsavedQuestion.visible || replaceQuestion.visible)
+            return
         if (!backend.measurements.unsaved) {
             action()
             return
@@ -517,6 +521,13 @@ ApplicationWindow {
 
     Connections {
         target: backend
+        function onConfirmOpen(path, series, secondPath, secondSeries) {
+            win.whenSaved(() => {
+                backend.openPath(path, series)
+                if (secondPath !== "")
+                    backend.openSecondPath(secondPath, secondSeries)
+            })
+        }
         function onScanChanged() {
             win.playing = false
             win.spinning = false
@@ -538,7 +549,16 @@ ApplicationWindow {
                 win.rearrange()
         }
         function onSaved(fileName) {
-            win.tell(qsTr("Saved %1").arg(fileName))
+            // An error from another operation takes priority over a receipt.
+            if (backend.error === "")
+                win.tell(qsTr("Saved %1").arg(fileName))
+        }
+        function onExportsFinished(success) {
+            if (!win.closeAfterExport)
+                return
+            win.closeAfterExport = false
+            if (success)
+                win.close()
         }
         // What the pointer last read gave the second scan's value, or should
         // have; it reads again once the pointer moves.
@@ -597,12 +617,20 @@ ApplicationWindow {
     // Closing the window, by Q or by the desktop, asks first when there are
     // measurements that aren't saved.
     onClosing: close => {
+        // Keep the window for any write error. Check for unsaved edits
+        // when the last export finishes, including edits made while waiting.
+        if (backend.exporting()) {
+            close.accepted = false
+            win.closeAfterExport = true
+            return
+        }
         if (win.leaving || !backend.measurements.unsaved)
             return
         close.accepted = false
         win.whenSaved(() => {
             win.leaving = true
             win.close()
+            win.leaving = false
         })
     }
 
@@ -1094,7 +1122,13 @@ ApplicationWindow {
 
                 // A voxel's value across the volumes, under the plates of
                 // text, which may run down over it in a low pane.
-                TimeCurve { id: curve; host: win; pane: stage.firstPane; room: stage.cornerWidth; readout: probePlate }
+                TimeCurve {
+                    id: curve
+                    host: win
+                    pane: stage.firstPane
+                    room: stage.cornerWidth
+                    readout: probePlate.across ? probePlate : null
+                }
 
                 // What is open and how it is shown, in a corner of the
                 // picture, on a dark plate so it reads over a zoomed slice.

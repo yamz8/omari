@@ -23,5 +23,6 @@ signals:
     void openSelected(const QUrl &url);
     void secondSelected(const QUrl &url);
     void saveSelected(const QUrl &url);
+    void saveCancelled();
     void failed(const QString &message);
 };

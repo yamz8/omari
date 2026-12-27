@@ -41,13 +41,22 @@ Popup {
     property int asked: 0
     // What is looked for, and the rows found that can be done, in order.
     readonly property string query: search.text.trim().toLocaleLowerCase()
+    // Key names stay the same in every language. A row can describe several
+    // shortcuts, so an exact key takes precedence over its usual action.
+    readonly property string key: search.text.trim().toLowerCase()
+    function hasKey(row) {
+        return row.byKey !== undefined && Object.keys(row.byKey).includes(panel.key)
+    }
+    function command(row) {
+        return panel.hasKey(row) ? row.byKey[panel.key] : row.run
+    }
     readonly property var found: {
         void panel.asked
         const list = []
         if (panel.query === "")
             return list
         panel.sections.forEach((section, at) => section.rows.forEach((row, index) => {
-            if (panel.matches(section, row) && row.run && panel.can(row))
+            if (panel.matches(section, row) && panel.command(row) && panel.can(row))
                 list.push({ section: at, row: index, rank: panel.rank(row) })
         }))
         // The nearest first, and among equals the first on the sheet.
@@ -57,7 +66,7 @@ Popup {
     // what it does starting with it, then a word of it starting with it.
     function rank(row) {
         const action = row.action.toLocaleLowerCase()
-        if (row.keys.toLocaleLowerCase().split(/\s+/).includes(panel.query))
+        if (panel.hasKey(row) || row.keys.toLowerCase().split(/\s+/).includes(panel.key))
             return 0
         if (action.startsWith(panel.query))
             return 1
@@ -70,7 +79,7 @@ Popup {
     }
     function matches(section, row) {
         return panel.query === "" || row.action.toLocaleLowerCase().includes(panel.query)
-            || row.keys.toLocaleLowerCase().includes(panel.query) || section.title.toLocaleLowerCase().includes(panel.query)
+            || panel.hasKey(row) || row.keys.toLowerCase().includes(panel.key) || section.title.toLocaleLowerCase().includes(panel.query)
     }
     function can(row) {
         return row.on === undefined || row.on()
@@ -85,7 +94,7 @@ Popup {
     // Brings the chosen row into view.
     function reveal() {
         const hit = panel.found[panel.current]
-        const block = hit ? blocks.itemAt(hit.section) : null
+        const block = hit ? blocks.itemAt(hit.section) as ShortcutSection : null
         const row = block ? block.rowAt(hit.row) : null
         if (!row)
             return
@@ -100,7 +109,7 @@ Popup {
         const hit = panel.found[panel.current]
         if (!hit)
             return
-        const action = panel.sections[hit.section].rows[hit.row].run
+        const action = panel.command(panel.sections[hit.section].rows[hit.row])
         panel.close()
         Qt.callLater(action)
     }
@@ -120,19 +129,27 @@ Popup {
             { keys: "O", action: qsTr("Open a scan"), run: () => host.whenSaved(() => backend.chooseScan()) },
             { keys: "S", action: qsTr("Choose another series"), on: () => host.viewing && backend.series.length > 1, run: () => host.chooseSeries(false) },
             { keys: "I", action: qsTr("Scan details"), on: () => host.viewing, run: () => host.showDetails() },
-            { keys: "E  Shift+E", action: qsTr("Save the slice as a picture, plain or with its measurements"), on: () => host.viewing, run: () => host.exportShown() }
+            { keys: "E  Shift+E", action: qsTr("Save the slice as a picture, plain or with its measurements"), on: () => host.viewing, run: () => host.exportShown(),
+              byKey: { "shift+e": () => host.exportAnnotated() } }
         ] },
         { title: qsTr("Planes and slices"), rows: [
-            { keys: "1  2  3", action: qsTr("Axial, coronal, sagittal"), on: () => host.viewing },
+            { keys: "1  2  3", action: qsTr("Axial, coronal, sagittal"), on: () => host.viewing,
+              byKey: { "1": () => backend.plane = 0, "2": () => backend.plane = 1, "3": () => backend.plane = 2 } },
             { keys: "Tab", action: qsTr("Next plane"), on: () => host.viewing, run: () => backend.plane = (backend.plane + 1) % 3 },
             { keys: "V", action: qsTr("One plane, or all three"), on: () => host.viewing, run: () => backend.layout = backend.layout === 1 ? 0 : 1 },
             { keys: "4", action: qsTr("The scan in 3D, and back"), on: () => host.viewing, run: () => host.toggleSolid() }
-        ].concat(panel.solid ? [{ keys: "X  Shift+X", action: qsTr("Cut open or whole, solid or see-through"), on: () => host.viewing, run: () => host.toggleCross() }]
+        ].concat(panel.solid ? [{ keys: "X  Shift+X", action: qsTr("Cut open or whole, solid or see-through"), on: () => host.viewing, run: () => host.toggleCross(),
+                                  byKey: { "shift+x": () => host.glass = !host.glass } }]
                : panel.linked ? [{ keys: "X", action: qsTr("Hide or show the crosshair"), on: () => host.viewing, run: () => host.toggleCross() }] : []).concat([
-            { keys: "↑  ↓", action: qsTr("Next or previous slice (also K, J, and the wheel)"), on: () => host.viewing, run: () => backend.step(1) },
-            { keys: "PgUp  PgDn", action: qsTr("Ten slices at a time"), on: () => host.viewing, run: () => backend.step(10) },
-            { keys: "Home  End", action: qsTr("First or last slice"), on: () => host.viewing, run: () => backend.slice = 0 },
-            { keys: "[  ]", action: qsTr("Previous or next volume"), on: () => host.viewing && backend.volumeCount > 1, run: () => backend.volume = backend.volume + 1 },
+            { keys: "↑  ↓", action: qsTr("Next or previous slice (also K, J, and the wheel)"), on: () => host.viewing, run: () => backend.step(1),
+              byKey: { "↓": () => backend.step(-1), j: () => backend.step(-1), k: () => backend.step(1),
+                       down: () => backend.step(-1), up: () => backend.step(1) } },
+            { keys: "PgUp  PgDn", action: qsTr("Ten slices at a time"), on: () => host.viewing, run: () => backend.step(10),
+              byKey: { pgdn: () => backend.step(-10), pgdown: () => backend.step(-10) } },
+            { keys: "Home  End", action: qsTr("First or last slice"), on: () => host.viewing, run: () => backend.slice = 0,
+              byKey: { end: () => backend.slice = backend.sliceCount - 1 } },
+            { keys: "[  ]", action: qsTr("Previous or next volume"), on: () => host.viewing && backend.volumeCount > 1, run: () => backend.volume = backend.volume + 1,
+              byKey: { "[": () => backend.volume = backend.volume - 1 } },
             { keys: "T", action: qsTr("Plot a voxel across the volumes"), on: () => host.viewing && backend.volumeCount > 1, run: () => host.toggleCurve() },
             { keys: "Space", action: panel.solid ? qsTr("Turn the scan slowly, or pause") : qsTr("Play through the slices, or pause"), on: () => host.viewing, run: () => host.playOrOpen() }
         ]) },
@@ -140,27 +157,42 @@ Popup {
             { keys: "Shift+O", action: qsTr("Open a second scan to compare"), on: () => host.viewing, run: () => backend.chooseSecondScan() },
             { keys: "Shift+S", action: qsTr("Compare with another series of the study"), on: () => host.viewing && backend.series.length > 1, run: () => host.chooseSeries(true) },
             { keys: "D", action: panel.linked ? qsTr("Overlaid, or either scan alone") : qsTr("Side by side, overlaid, or either scan alone"), on: () => host.viewing && backend.secondLoaded, run: () => host.changeCompare() },
-            { keys: ",  .", action: qsTr("Fainter or stronger overlay"), on: () => host.viewing && backend.secondLoaded, run: () => backend.overlayOpacity = backend.overlayOpacity + 10 },
+            { keys: ",  .", action: qsTr("Fainter or stronger overlay"), on: () => host.viewing && backend.secondLoaded, run: () => backend.overlayOpacity = backend.overlayOpacity + 10,
+              byKey: { ",": () => backend.overlayOpacity = backend.overlayOpacity - 10 } },
             { keys: "Shift+H", action: qsTr("Overlay in color or in gray"), on: () => host.viewing && backend.secondLoaded, run: () => backend.overlayColored = !backend.overlayColored },
-            { keys: "Alt+B/C/R/W", action: qsTr("Brightness and contrast of the second scan"), on: () => host.viewing && backend.secondLoaded },
+            { keys: "Alt+B/C/R/W", action: qsTr("Brightness and contrast of the second scan"), on: () => host.viewing && backend.secondLoaded,
+              byKey: { "alt+b": () => backend.brighten(0.05, 1), "alt+shift+b": () => backend.brighten(-0.05, 1),
+                       "alt+c": () => backend.sharpen(1.1, 1), "alt+shift+c": () => backend.sharpen(1 / 1.1, 1),
+                       "alt+r": () => backend.resetWindow(1), "alt+w": () => host.nextWindow(1) } },
             { keys: "F", action: qsTr("Fit the second scan by the pictures, or place it by position"), on: () => host.viewing && backend.secondLoaded, run: () => host.fitSecond() },
             { keys: "Shift+D", action: qsTr("Close the second scan"), on: () => host.viewing && (backend.secondLoaded || backend.secondLoading), run: () => backend.closeSecond() }
         ] },
         { title: qsTr("Picture"), rows: [
-            { keys: "B  Shift+B", action: qsTr("Brighter or darker"), on: () => host.viewing, run: () => backend.brighten(0.05) },
-            { keys: "C  Shift+C", action: qsTr("More or less contrast"), on: () => host.viewing, run: () => backend.sharpen(1.1) },
+            { keys: "B  Shift+B", action: qsTr("Brighter or darker"), on: () => host.viewing, run: () => backend.brighten(0.05),
+              byKey: { "shift+b": () => backend.brighten(-0.05) } },
+            { keys: "C  Shift+C", action: qsTr("More or less contrast"), on: () => host.viewing, run: () => backend.sharpen(1.1),
+              byKey: { "shift+c": () => backend.sharpen(1 / 1.1) } },
             { keys: panel.linked ? qsTr("Shift+drag") : qsTr("Drag"), action: qsTr("Brightness up and down, contrast sideways"), on: () => host.viewing },
-            { keys: "R  W", action: qsTr("Reset brightness and contrast, or take the file's own"), on: () => host.viewing, run: () => backend.resetWindow() },
-            { keys: "+  −  0", action: panel.solid ? qsTr("Zoom in, zoom out, the opening view (or the wheel, and a double click)") : qsTr("Zoom in, zoom out, fit (or Ctrl and the wheel)"), on: () => host.viewing, run: () => host.activePane.zoomBy(1.25) },
-            { keys: "Shift+←↑↓→", action: panel.solid ? qsTr("Turn the scan (or drag)") : qsTr("Move a zoomed slice (or drag with the right button)"), on: () => host.viewing }
+            { keys: "R  W", action: qsTr("Reset brightness and contrast, or take the file's own"), on: () => host.viewing, run: () => backend.resetWindow(),
+              byKey: { w: () => host.nextWindow(-1) } },
+            { keys: "+  −  0", action: panel.solid ? qsTr("Zoom in, zoom out, the opening view (or the wheel, and a double click)") : qsTr("Zoom in, zoom out, fit (or Ctrl and the wheel)"), on: () => host.viewing, run: () => host.activePane.zoomBy(1.25),
+              byKey: { "-": () => host.activePane.zoomBy(0.8), "−": () => host.activePane.zoomBy(0.8), "0": () => host.activePane.resetZoom() } },
+            { keys: "Shift+←↑↓→", action: panel.solid ? qsTr("Turn the scan (or drag)") : qsTr("Move a zoomed slice (or drag with the right button)"), on: () => host.viewing,
+              byKey: { "shift+left": () => host.activePane.panBy(60, 0), "shift+right": () => host.activePane.panBy(-60, 0),
+                       "shift+up": () => host.activePane.panBy(0, 60), "shift+down": () => host.activePane.panBy(0, -60) } }
         ] },
         { title: qsTr("Measure"), rows: [
             { keys: "M", action: qsTr("Measure a distance with a ruler (Esc to stop)"), on: () => host.viewing, run: () => host.toggleTool("ruler") },
             { keys: "A", action: qsTr("Measure an angle: drag one arm, then click the other"), on: () => host.viewing, run: () => host.toggleTool("angle") },
             { keys: "G", action: qsTr("Measure the values in an ellipse (Shift for a circle)"), on: () => host.viewing, run: () => host.toggleTool("region") },
             { keys: "Shift+G", action: qsTr("Measure the volume of what you click"), on: () => host.viewing, run: () => host.toggleTool("volume") },
-            { keys: "Del  Shift+Del", action: qsTr("Remove the selected measurement, or all of them"), on: () => host.viewing && backend.measurements.count > 0, run: () => backend.measurements.selected >= 0 ? backend.measurements.removeSelected() : host.removeAll() },
-            { keys: "Ctrl+Z", action: qsTr("Undo a change to a measurement (with Shift, redo)"), on: () => host.viewing && backend.measurements.canUndo, run: () => backend.measurements.undo() },
+            { keys: "Del  Shift+Del", action: qsTr("Remove the selected measurement, or all of them"),
+              on: () => host.viewing && backend.measurements.count > 0 && (panel.key !== "del" || backend.measurements.selected >= 0),
+              run: () => backend.measurements.selected >= 0 ? backend.measurements.removeSelected() : host.removeAll(),
+              byKey: { del: () => backend.measurements.removeSelected(), "shift+del": () => host.removeAll() } },
+            { keys: "Ctrl+Z", action: qsTr("Undo a change to a measurement (with Shift, redo)"),
+              on: () => host.viewing && (panel.key === "ctrl+shift+z" ? backend.measurements.canRedo : backend.measurements.canUndo || backend.measurements.unfinished >= 0),
+              run: () => backend.measurements.undo(), byKey: { "ctrl+shift+z": () => backend.measurements.redo() } },
             { keys: "Ctrl+C", action: qsTr("Copy the measurements as a table"), on: () => host.viewing && backend.measurements.count > 0, run: () => host.copyMeasurements() },
             { keys: "Ctrl+S", action: qsTr("Save the measurements beside the scan"), on: () => host.viewing, run: () => host.saveMeasurements(null) }
         ] },
@@ -347,7 +379,8 @@ Popup {
                 model: panel.sections
                 // Positioners rather than layouts, which measure a wrapped
                 // line before it has its width and leave a gap below it.
-                delegate: Column {
+                delegate: ShortcutSection {}
+                component ShortcutSection: Column {
                     id: block
                     required property var modelData
                     required property int index

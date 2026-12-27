@@ -57,11 +57,8 @@ void SolidItem::setSource(QObject *source) {
             // already and said so before this is reached: theirs is asked
             // for, and not only waited for.
             m_marks.clear();
-            m_image = QImage();
-            emit imageChanged();
             prepare();
             takeMarks();
-            update();
         });
         // The volume of a time series, and brightness and contrast.
         connect(m_backend, &Backend::viewChanged, this, [this] {
@@ -240,6 +237,12 @@ void SolidItem::prepare() {
         m_markedMarks.clear();
         if (m_cancel)
             m_cancel->store(true);
+        // The next volume may have no surface. Drop the old picture now
+        // so it cannot still be seen or exported under the new volume.
+        m_image = QImage();
+        setSettled(false);
+        emit imageChanged();
+        update();
     }
     const QString problem = m_solid ? m_solid->problem() : QString();
     if (problem != m_problem) {
