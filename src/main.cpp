@@ -14,7 +14,7 @@
 
 #include <cstdio>
 
-#define OMARI_VERSION "0.6.0"
+#define OMARI_VERSION "0.6.1"
 
 #include "backend.h"
 #include "cli.h"
