@@ -41,7 +41,7 @@ Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't r
 
 ## Shortcuts
 
-`?` shows them all in the window, grouped as here; type there to search them, and `Return` does what the chosen row says.
+`?` shows them all in the window. Type to search, then press `Return` to run the chosen action. If a row lists several keys, type the exact shortcut to pick one. For example, `End` goes to the last slice and `Shift+E` saves an annotated picture.
 
 **Scan**
 

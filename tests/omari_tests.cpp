@@ -7907,6 +7907,55 @@ private slots:
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
+    void searchingForAKeyRunsThatShortcut() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto *help = shown.window->findChild<QObject *>("help");
+        QVERIFY(help);
+        auto search = [&](const QString &keys) {
+            QTest::keyClick(shown.window, '?');
+            QTRY_VERIFY(help->property("opened").toBool());
+            for (const QChar key : keys)
+                QTest::keyClick(shown.window, key.toLatin1());
+        };
+        auto run = [&](const QString &keys) {
+            search(keys);
+            QTest::keyClick(shown.window, Qt::Key_Return);
+            QTRY_VERIFY(!help->property("visible").toBool());
+        };
+
+        // Each key on a shared row does what it would at the window.
+        shown.backend.setSlice(0);
+        run("end");
+        QCOMPARE(shown.backend.slice(), shown.backend.sliceCount() - 1);
+        run("shift+e");
+        QVERIFY(shown.picker.offered.fileName().endsWith("-measured.png"));
+        run("2");
+        QCOMPARE(shown.backend.plane(), 1);
+
+        auto *all = shown.backend.measurements();
+        all->add("ruler", 0, 0, {QPointF(0, 0), QPointF(3, 0)});
+        all->add("ruler", 0, 0, {QPointF(0, 2), QPointF(3, 2)});
+        all->select(-1);
+        // Del needs a selection. It must never fall through to Shift+Del.
+        search("del");
+        QVERIFY(help->property("found").toList().isEmpty());
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QVERIFY(help->property("opened").toBool());
+        QCOMPARE(all->count(), 2);
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        all->select(0);
+        run("shift+del");
+        QCOMPARE(all->count(), 0);
+        run("ctrl+z");
+        QCOMPARE(all->count(), 2);
+        run("ctrl+shift+z");
+        QCOMPARE(all->count(), 0);
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
     void themeReadsTheShellsTextSize() {
         QTemporaryDir dir;
         const QString shell = dir.path() + "/shell.toml";
