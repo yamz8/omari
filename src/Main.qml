@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
-import Omari
 import "stage.js" as Stage
 
 ApplicationWindow {
@@ -1101,7 +1100,13 @@ ApplicationWindow {
 
                 // A voxel's value across the volumes, under the plates of
                 // text, which may run down over it in a low pane.
-                TimeCurve { id: curve; host: win; pane: stage.firstPane; room: stage.cornerWidth; readout: probePlate }
+                TimeCurve {
+                    id: curve
+                    host: win
+                    pane: stage.firstPane
+                    room: stage.cornerWidth
+                    readout: probePlate.across ? probePlate : null
+                }
 
                 // What is open and how it is shown, in a corner of the
                 // picture, on a dark plate so it reads over a zoomed slice.

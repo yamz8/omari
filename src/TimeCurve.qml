@@ -66,7 +66,7 @@ Rectangle {
     objectName: "curve"
     visible: shown
     x: host.rightToLeft ? pane.x + 6 : pane.x + pane.width - width - 6
-    y: readout.visible && readout.across ? readout.y - height - 4 : pane.y + pane.height - height - 6
+    y: readout && readout.visible ? readout.y - height - 4 : pane.y + pane.height - height - 6
     width: Math.min(room, Math.round(196 * em))
     height: plot.y + plot.height + 6
     radius: Math.min(4, theme.radius)

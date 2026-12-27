@@ -134,6 +134,11 @@ Item {
         avoid: pane.covered.concat([edgeLeft, edgeRight, edgeTop, edgeBottom, captionPlate])
                            .filter(it => it.visible === undefined || it.visible)
                            .map(it => Qt.rect(it.x - view.x, it.y - view.y, it.width, it.height))
+        onImageChanged: pointer.requestProbe()
+        onZoomChanged: pointer.requestProbe()
+        onOffsetChanged: pointer.requestProbe()
+        onWidthChanged: pointer.requestProbe()
+        onHeightChanged: pointer.requestProbe()
     }
 
     // The letters at the sides are halfway down, or just below whatever
@@ -276,9 +281,20 @@ Item {
 
         readonly property var measurements: backend.measurements
 
-        function look(mouse) {
-            const at = view.toImage(mouse.x, mouse.y)
+        function look(x, y) {
+            const at = view.toImage(x, y)
             pane.probed(backend.probe(pane.plane, at.x, at.y))
+        }
+        // A key or playback can change the slice under a stationary pointer.
+        // Read it once the picture and its transform have both settled, and
+        // only if this pane still owns the pointer.
+        function refreshProbe() {
+            if (pointer.visible && pointer.containsMouse)
+                pointer.look(pointer.mouseX, pointer.mouseY)
+        }
+        function requestProbe() {
+            if (pointer.visible && pointer.containsMouse)
+                Qt.callLater(pointer.refreshProbe)
         }
         // A press with a tool: it places an angle's second arm, picks up a
         // measurement by its label or handle, or starts a new one, which is
@@ -329,7 +345,7 @@ Item {
                 backend.pointAt(pane.plane, at.x, at.y)
         }
         onPositionChanged: mouse => {
-            look(mouse)
+            look(mouse.x, mouse.y)
             const at = view.toImage(mouse.x, mouse.y)
             const circle = (mouse.modifiers & Qt.ShiftModifier) !== 0
             if (!pressed) {
@@ -411,7 +427,7 @@ Item {
                 if (slices !== 0)
                     backend.stepPlane(pane.plane, slices)
             }
-            look(wheel)
+            look(wheel.x, wheel.y)
         }
     }
 

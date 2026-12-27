@@ -8344,6 +8344,36 @@ private slots:
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
+    void theProbeFollowsThePictureUnderAStationaryPointer() {
+        Shown shown(niftiOf(timeSeries(5)));
+        QVERIFY(shown.ready());
+        auto *view = qobject_cast<SliceItem *>(shown.find("view"));
+        QVERIFY(view);
+        const QPoint here = view->mapToScene(view->fromImage(3.5, 0.5)).toPoint();
+        QTest::mouseMove(shown.window, here);
+        QTRY_COMPARE(shown.text("probe"), QString("Voxel 4, 1, 2 · Value 15"));
+        QTest::keyClick(shown.window, Qt::Key_Down);
+        QTRY_COMPARE(shown.text("probe"), QString("Voxel 4, 1, 1 · Value 3"));
+        QTest::keyClick(shown.window, Qt::Key_BracketRight);
+        QTRY_COMPARE(shown.text("probe"), QString("Voxel 4, 1, 1 · Value 33"));
+
+        // The picture can also change its shape and scale under the pointer.
+        QTest::keyClick(shown.window, Qt::Key_2);
+        QTRY_COMPARE(shown.text("probe"), QString("Voxel 4, 2, 2 · Value 49"));
+        for (int i = 0; i < 3; ++i)
+            QTest::keyClick(shown.window, Qt::Key_Plus);
+        QTRY_COMPARE(shown.text("probe"), QString("Voxel 3, 2, 2 · Value 48"));
+
+        // Once the pointer leaves, other changes must not revive the readout.
+        QTest::mouseMove(shown.window, QPoint(10, shown.window->height() - 5));
+        QTRY_VERIFY(shown.text("probe").isEmpty());
+        QTest::keyClick(shown.window, Qt::Key_Up);
+        QTest::keyClick(shown.window, Qt::Key_0);
+        QCoreApplication::processEvents();
+        QVERIFY(shown.text("probe").isEmpty());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
     void theCurveFollowsThePointerOrTheSharedPoint() {
         Shown shown(niftiOf(timeSeries(5)));
         QVERIFY(shown.ready());
@@ -10125,10 +10155,11 @@ private slots:
     }
 
     void the3DPaneDrawsTheVolumeThatShows() {
-        // A time series of two volumes: a ball, then two.
+        // A ball, then two, then a volume with no surface to draw.
         auto series = balls(32, 32, {{16, 16, 16, 9}});
         series->voxels += balls(32, 32, {{10, 16, 16, 6}, {23, 16, 16, 6}})->voxels;
-        series->nt = 2;
+        series->voxels += balls(32, 32, {})->voxels;
+        series->nt = 3;
         Shown shown(niftiOf(*series));
         QVERIFY(shown.ready());
         auto *view = qobject_cast<SolidItem *>(shown.find("solid.view"));
@@ -10139,9 +10170,18 @@ private slots:
         QCOMPARE(first, finePicture(view, shown.backend));
         shown.backend.setVolume(1);
         QVERIFY(!view->settled());
+        QVERIFY(view->picture().isNull());
         QTRY_VERIFY(view->settled());
         QVERIFY(view->image() != first);
         QCOMPARE(view->image(), finePicture(view, shown.backend));
+        // A drawing still in flight cannot replace the blank volume either.
+        view->turnBy(10, 0);
+        shown.backend.setVolume(2);
+        QVERIFY(view->picture().isNull());
+        QTRY_COMPARE(view->problem(), QString("empty"));
+        QVERIFY(view->image().isNull());
+        QTest::keyClick(shown.window, Qt::Key_E);
+        QVERIFY(shown.picker.offered.isEmpty());
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
