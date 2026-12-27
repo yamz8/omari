@@ -1436,18 +1436,50 @@ private slots:
         Volume v;
         v.nx = v.ny = 200;
         v.nz = 100;
-        // At four million voxels the histogram samples every second one.
+        // At four million voxels the window samples one voxel per pair.
         // Both columns matter for the window, but the two spikes do not.
         v.voxels.fill(20, v.nx * v.ny * v.nz);
         for (qsizetype i = 1; i < v.voxels.size(); i += 2)
             v.voxels[i] = 80;
-        v.voxels[1] = -100;
-        v.voxels[5] = 200;
+        v.voxels[1] = -1e8f;
+        v.voxels[5] = 1e8f;
         scan::measureRange(v);
-        QCOMPARE(v.min, -100.0f);
-        QCOMPARE(v.max, 200.0f);
-        QVERIFY(std::abs(v.low - 20) < 0.1);
-        QVERIFY(std::abs(v.high - 80) < 0.1);
+        QCOMPARE(v.min, -1e8f);
+        QCOMPARE(v.max, 1e8f);
+        QCOMPARE(v.low, 20.0f);
+        QCOMPARE(v.high, 80.0f);
+    }
+
+    void aSampledSpikeLeavesTheScanVisibleAndAdjustable() {
+        // This scan is small enough that the window sample includes the
+        // spike as well as every step from zero to a thousand.
+        Volume v;
+        v.nx = 1001;
+        v.ny = 8;
+        v.nz = 1;
+        for (int y = 0; y < v.ny; ++y)
+            for (int x = 0; x < v.nx; ++x)
+                v.voxels.append(float(x));
+        v.voxels[0] = 1e8f;
+        QTemporaryDir dir;
+        const QString path = dir.filePath("spike.nii");
+        QVERIFY(write(path, niftiOf(v)));
+        Backend backend;
+        backend.openPath(path);
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(backend.valueMin(), 0.0);
+        QCOMPARE(backend.valueMax(), 1e8);
+        QVERIFY(qGray(backend.image().pixel(100, 1)) < 30);
+        QVERIFY(qGray(backend.image().pixel(900, 1)) > 225);
+        const double width = backend.windowWidth();
+        QVERIFY(width > 950 && width <= 1000);
+        backend.sharpen(2);
+        QCOMPARE(backend.windowWidth(), width / 2);
+
+        backend.openSecondPath(path);
+        QTRY_VERIFY(backend.secondLoaded());
+        backend.sharpen(2, 1);
+        QCOMPARE(backend.secondWindowWidth(), width / 2);
     }
 
     void scansOfUnusualValuesAndSizesAreStillRead() {

@@ -690,12 +690,13 @@ void Backend::sharpen(double factor, int scan) {
     if (!m_volume || factor <= 0)
         return;
     const bool second = actsOnSecond(scan);
-    // Kept within what the data can show: never narrower than a thousandth
-    // of its range, never wider than four times it.
-    const Volume &v = second ? *m_second : *m_volume;
+    // A single spike can dwarf the useful window. Allow a thousandfold
+    // increase in contrast from the window each scan opened with.
+    const Volume &v = second ? *m_secondRead : *m_volume;
+    const double initial = double(v.high) - v.low;
     const double range = double(v.max) - v.min;
     double &width = second ? m_secondWidth : m_width;
-    width = std::clamp(width / factor, range / 1000, range * 4);
+    width = std::clamp(width / factor, initial / 1000, range * 4);
     invalidateAll();
     emit viewChanged();
 }

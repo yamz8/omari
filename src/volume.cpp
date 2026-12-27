@@ -101,42 +101,37 @@ void measureRange(Volume &volume) {
         if (!(highest > lowest) || !std::isfinite(highest))
             highest = lowest, lowest = float(double(highest) - std::abs(double(highest)) * 1e-5);
     }
-    // Only the percentiles need a histogram. Rotate the sample within each
-    // group so an even stride doesn't miss every other column.
+    volume.min = volume.low = lowest;
+    volume.max = volume.high = highest;
+
+    // Select the percentiles directly. A single extreme voxel can put all
+    // the other values in one bin of a histogram spanning the full range.
+    // Rotate the sample so an even stride doesn't miss every other column.
+    constexpr qsizetype maxSamples = 2000000;
     const qsizetype count = voxels.size();
-    const qsizetype every = std::max<qsizetype>(1, count / 2000000);
-    const int bins = 4096;
-    QVector<qsizetype> histogram(bins, 0);
-    qsizetype sampled = 0;
-    // In doubles: the two ends may be further apart than a float holds.
-    const double scale = (bins - 1) / (double(highest) - double(lowest));
+    const qsizetype every = std::max<qsizetype>(1, (count + maxSamples - 1) / maxSamples);
+    QVector<float> sample;
+    sample.reserve(std::min(count, maxSamples));
     qsizetype offset = 0;
     for (qsizetype i = 0; i < count; i += every) {
         const float v = voxels[std::min(i + offset, count - 1)];
         if (++offset == every)
             offset = 0;
-        if (!std::isfinite(v))
-            continue;
-        ++histogram[std::clamp(int((double(v) - double(lowest)) * scale), 0, bins - 1)];
-        ++sampled;
+        if (std::isfinite(v))
+            sample.append(v);
     }
-    auto percentile = [&](double fraction) {
-        const qsizetype target = qsizetype(sampled * fraction);
-        qsizetype seen = 0;
-        for (int bin = 0; bin < bins; ++bin) {
-            seen += histogram[bin];
-            if (seen > target)
-                return float(double(lowest) + bin / scale);
+    if (sample.size() > 1) {
+        auto percentile = [&](double fraction) {
+            auto at = sample.begin() + qsizetype(sample.size() * fraction);
+            std::nth_element(sample.begin(), at, sample.end());
+            return *at;
+        };
+        const float low = percentile(0.005);
+        const float high = percentile(0.995);
+        if (high > low) {
+            volume.low = low;
+            volume.high = high;
         }
-        return highest;
-    };
-    volume.min = lowest;
-    volume.max = highest;
-    volume.low = percentile(0.005);
-    volume.high = percentile(0.995);
-    if (volume.high <= volume.low) {
-        volume.low = lowest;
-        volume.high = highest;
     }
     measureContent(volume);
 }
