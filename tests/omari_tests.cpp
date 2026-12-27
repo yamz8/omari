@@ -6441,6 +6441,33 @@ private slots:
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
+    void aFinishedLoadCannotChangeTheQuitQuestion() {
+        const bool quits = QGuiApplication::quitOnLastWindowClosed();
+        QGuiApplication::setQuitOnLastWindowClosed(false);
+        const auto restore = qScopeGuard([quits] { QGuiApplication::setQuitOnLastWindowClosed(quits); });
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto *question = shown.window->findChild<QObject *>("unsavedQuestion");
+        QVERIFY(question);
+        const QString next = shown.dir.filePath("next.nii");
+        QVERIFY(write(next, nifti(false)));
+        QSignalSpy confirm(&shown.backend, &Backend::confirmOpen);
+        shown.backend.openPath(next);
+        shown.backend.measurements()->add("ruler", 0, 0, {QPointF(0, 0), QPointF(2, 1)});
+        // Close before the worker's result is delivered to the window.
+        shown.window->close();
+        QVERIFY(question->property("visible").toBool());
+        QTRY_COMPARE(confirm.size(), 1);
+        QTRY_VERIFY(question->property("opened").toBool());
+        auto *discard = item(question->property("contentItem").value<QQuickItem *>(), "questionOther");
+        QVERIFY(discard && discard->isVisible());
+        QTest::mouseClick(shown.window, Qt::LeftButton, {}, discard->mapToScene(discard->boundingRect().center()).toPoint());
+        QTRY_VERIFY(!shown.window->isVisible());
+        QCOMPARE(shown.backend.fileName(), QString("scan.nii"));
+        QVERIFY(!shown.backend.loading());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
     void windowAsksBeforeMeasurementsAreLost() {
         QTemporaryDir dir;
         QVERIFY(write(dir.path() + "/language", "en\n"));

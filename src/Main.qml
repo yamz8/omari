@@ -344,6 +344,10 @@ ApplicationWindow {
     // or the user has said to go ahead without; asks first only when some
     // aren't saved.
     function whenSaved(action) {
+        // A scan can finish loading while we're already asking about a
+        // different action. Keep the question the user is answering.
+        if (unsavedQuestion.visible || replaceQuestion.visible)
+            return
         if (!backend.measurements.unsaved) {
             action()
             return
