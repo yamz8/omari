@@ -1073,20 +1073,30 @@ int skill(const QStringList &arguments) {
     const QDir home = QDir::home();
     const QString directory = home.filePath(".agents/skills/omari");
     const bool claude = home.exists(".claude");
-    const QString link = home.filePath(".claude/skills/omari");
-    const QFileInfo existing(link);
-    // A previous install already has the right link. Leave any other
-    // destination alone, including a dangling link to a different skill.
-    if (claude && (existing.exists() || existing.isSymLink()) && existing.symLinkTarget() != directory)
-        return fail(link + " already points elsewhere or is not a link. Leaving it alone.");
+    const QDir claudeSkills(home.filePath(".claude/skills"));
+    const QString link = claudeSkills.filePath("omari");
+    const QFileInfo folder(directory);
+    if (folder.isSymLink() && !folder.isDir())
+        return fail(directory + " is a link that doesn't lead to a folder. Leaving it alone.");
     QSaveFile file(directory + "/SKILL.md");
     file.setDirectWriteFallback(false);
-    if (QFileInfo(directory).isSymLink() || QFileInfo(file.fileName()).isSymLink()
-        || !QDir().mkpath(directory) || !file.open(QIODevice::WriteOnly)
-        || file.write(text) != text.size() || !file.commit())
+    if (QFileInfo(file.fileName()).isSymLink() || !QDir().mkpath(directory))
         return fail("Could not write " + file.fileName());
-    if (claude && !existing.isSymLink()
-        && (!home.mkpath(".claude/skills") || !QFile::link("../../.agents/skills/omari", link)))
+
+    // The two skills folders may already be the same through a parent
+    // link. On a first install that link may only resolve after mkpath.
+    const QFileInfo existing(link);
+    const bool needsLink = claude && !existing.exists() && !existing.isSymLink();
+    if (claude && !needsLink) {
+        const QString target = QFileInfo(directory).canonicalFilePath();
+        if (target.isEmpty() || existing.canonicalFilePath() != target)
+            return fail(link + " already points elsewhere. Leaving it alone.");
+    }
+    if (needsLink && !home.mkpath(".claude/skills"))
+        return fail("Could not link " + link);
+    if (!file.open(QIODevice::WriteOnly) || file.write(text) != text.size() || !file.commit())
+        return fail("Could not write " + file.fileName());
+    if (needsLink && !QFile::link(QDir(claudeSkills.canonicalPath()).relativeFilePath(directory), link))
         return fail("Could not link " + link);
     if (parser.isSet("json")) {
         print(QJsonObject{{"file", file.fileName()}, {"link", claude ? QJsonValue(link) : QJsonValue::Null}});

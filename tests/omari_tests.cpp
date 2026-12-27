@@ -2751,6 +2751,68 @@ private slots:
         QVERIFY(!QFile::exists(other));
     }
 
+    void skillInstallationSharesTheSkillsFolderWithClaude() {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString skills = home.filePath(".agents/skills");
+        const QString shared = home.filePath(".claude/skills");
+        const QString file = skills + "/omari/SKILL.md";
+        QVERIFY(QDir().mkpath(home.filePath(".claude")));
+        // The shared folder doesn't exist until the first install.
+        QVERIFY(QFile::link("../.agents/skills", shared));
+        QByteArray out, errors;
+        for (int i = 0; i < 2; ++i) {
+            if (i)
+                QVERIFY(write(file, "old version"));
+            QCOMPARE(runOmari({"skill", "install", "--json"}, &out, &errors, home.path()), 0);
+            const auto result = QJsonDocument::fromJson(out).object();
+            QCOMPARE(result["file"].toString(), file);
+            QCOMPARE(result["link"].toString(), shared + "/omari");
+            QCOMPARE(QFileInfo(shared).symLinkTarget(), skills);
+            QVERIFY(!QFileInfo(shared + "/omari").isSymLink());
+            QFile skill(shared + "/omari/SKILL.md");
+            QVERIFY(skill.open(QIODevice::ReadOnly));
+            QVERIFY(skill.readAll().contains("name: omari"));
+        }
+    }
+
+    void skillInstallationUpdatesALinkedSkillFolder() {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString folder = home.filePath(".agents/skills/omari");
+        const QString link = home.filePath(".claude/skills/omari");
+        const QString managed = home.filePath("dotfiles/omari");
+        const QString file = managed + "/SKILL.md";
+        QVERIFY(QDir().mkpath(home.filePath(".agents/skills")));
+        QVERIFY(QDir().mkpath(home.filePath(".claude")));
+        QVERIFY(QFile::link(managed, folder));
+        QByteArray out, errors;
+        auto install = [&] { return runOmari({"skill", "install"}, &out, &errors, home.path()); };
+        // A dangling folder link is left for the user to fix.
+        QCOMPARE(install(), 1);
+        QVERIFY(!QFileInfo::exists(managed));
+        QCOMPARE(QFileInfo(folder).symLinkTarget(), managed);
+        QVERIFY(QDir().mkpath(managed));
+        QVERIFY(write(file, "old version"));
+        QCOMPARE(install(), 0);
+        QCOMPARE(QFileInfo(folder).symLinkTarget(), managed);
+        QCOMPARE(QFileInfo(link).canonicalFilePath(), QFileInfo(managed).canonicalFilePath());
+        QFile skill(file);
+        QVERIFY(skill.open(QIODevice::ReadOnly));
+        QVERIFY(skill.readAll().contains("name: omari"));
+        skill.close();
+
+        // A managed directory is fine, but never write through a file link.
+        const QString other = home.filePath("other");
+        QVERIFY(write(other, "keep"));
+        QVERIFY(QFile::remove(file));
+        QVERIFY(QFile::link(other, file));
+        QCOMPARE(install(), 1);
+        QCOMPARE(QFileInfo(file).symLinkTarget(), other);
+        QVERIFY(skill.open(QIODevice::ReadOnly));
+        QCOMPARE(skill.readAll(), QByteArray("keep"));
+    }
+
     void commandsNeedNoDisplay() {
         QTemporaryDir dir;
         QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
