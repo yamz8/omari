@@ -79,14 +79,11 @@ void measureContent(Volume &volume) {
 }
 
 void measureRange(Volume &volume) {
-    // The display range comes from a histogram of a sample of the voxels: a
-    // few very bright ones (fat, flow, noise spikes) would otherwise leave
-    // the rest of the scan nearly black.
-    const qsizetype count = volume.voxels.size();
-    const qsizetype every = std::max<qsizetype>(1, count / 2000000);
+    // The scan details and the limits on contrast need the full range,
+    // including values that the sample for the display window may miss.
+    const auto &voxels = volume.voxels;
     float lowest = INFINITY, highest = -INFINITY;
-    for (qsizetype i = 0; i < count; i += every) {
-        const float v = volume.voxels[i];
+    for (float v : voxels) {
         if (!std::isfinite(v))
             continue;
         lowest = std::min(lowest, v);
@@ -104,13 +101,20 @@ void measureRange(Volume &volume) {
         if (!(highest > lowest) || !std::isfinite(highest))
             highest = lowest, lowest = float(double(highest) - std::abs(double(highest)) * 1e-5);
     }
+    // Only the percentiles need a histogram. Rotate the sample within each
+    // group so an even stride doesn't miss every other column.
+    const qsizetype count = voxels.size();
+    const qsizetype every = std::max<qsizetype>(1, count / 2000000);
     const int bins = 4096;
     QVector<qsizetype> histogram(bins, 0);
     qsizetype sampled = 0;
     // In doubles: the two ends may be further apart than a float holds.
     const double scale = (bins - 1) / (double(highest) - double(lowest));
+    qsizetype offset = 0;
     for (qsizetype i = 0; i < count; i += every) {
-        const float v = volume.voxels[i];
+        const float v = voxels[std::min(i + offset, count - 1)];
+        if (++offset == every)
+            offset = 0;
         if (!std::isfinite(v))
             continue;
         ++histogram[std::clamp(int((double(v) - double(lowest)) * scale), 0, bins - 1)];

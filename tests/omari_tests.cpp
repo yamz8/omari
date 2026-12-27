@@ -1426,6 +1426,24 @@ private slots:
         QVERIFY(out.contains("omari open"));
     }
 
+    void scanRangeIncludesVoxelsOutsideTheDisplaySample() {
+        Volume v;
+        v.nx = v.ny = 200;
+        v.nz = 100;
+        // At four million voxels the histogram samples every second one.
+        // Both columns matter for the window, but the two spikes do not.
+        v.voxels.fill(20, v.nx * v.ny * v.nz);
+        for (qsizetype i = 1; i < v.voxels.size(); i += 2)
+            v.voxels[i] = 80;
+        v.voxels[1] = -100;
+        v.voxels[5] = 200;
+        scan::measureRange(v);
+        QCOMPARE(v.min, -100.0f);
+        QCOMPARE(v.max, 200.0f);
+        QVERIFY(std::abs(v.low - 20) < 0.1);
+        QVERIFY(std::abs(v.high - 80) < 0.1);
+    }
+
     void scansOfUnusualValuesAndSizesAreStillRead() {
         QTemporaryDir dir;
         QByteArray out, errors;
@@ -1588,6 +1606,44 @@ private slots:
         put<qint16>(bytes, 48, 3);
         QVERIFY(write(dir.path() + "/short.nii", bytes));
         QCOMPARE(loadScan(dir.path() + "/short.nii").error, QString("truncated"));
+    }
+
+    void niftiRejectsEmptyDeclaredDimensions() {
+        QByteArray bytes = nifti(false);
+        put<qint16>(bytes, 40, 4);
+        put<qint16>(bytes, 48, 0);
+        QCOMPARE(scan::loadNifti(bytes).error, QString("truncated"));
+        put<qint16>(bytes, 48, 1);
+        put<qint16>(bytes, 46, -1);
+        QCOMPARE(scan::loadNifti(bytes).error, QString("truncated"));
+    }
+
+    void niftiReportsSeriesTooLargeToKeepWhole() {
+        // The header alone is enough to tell that the 32 volumes would
+        // exceed the series limit. No large fixture is needed.
+        QByteArray bytes = nifti(false);
+        put<qint16>(bytes, 40, 4);
+        for (int axis = 1; axis <= 3; ++axis)
+            put<qint16>(bytes, 40 + axis * 2, 256);
+        put<qint16>(bytes, 48, 32);
+        QCOMPARE(scan::loadNifti(bytes).error, QString("too-large"));
+        QCOMPARE(scan::loadNifti(gzip(bytes)).error, QString("too-large"));
+    }
+
+    void niftiOnlyIgnoresExtraSingletonAxes() {
+        QByteArray bytes = nifti(false);
+        put<qint16>(bytes, 40, 7);
+        for (int axis = 4; axis <= 7; ++axis)
+            put<qint16>(bytes, 40 + axis * 2, 1);
+        const LoadResult single = scan::loadNifti(bytes);
+        QVERIFY2(single.volume, qPrintable(single.error));
+        QCOMPARE(single.volume->nt, 1);
+        bytes.append(bytes.mid(352));
+        for (int axis = 5; axis <= 7; ++axis) {
+            put<qint16>(bytes, 40 + axis * 2, 2);
+            QCOMPARE(scan::loadNifti(bytes).error, QString("unsupported"));
+            put<qint16>(bytes, 40 + axis * 2, 1);
+        }
     }
 
     void niftiOriginComesFromTheSform() {

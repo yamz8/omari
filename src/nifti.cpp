@@ -129,17 +129,9 @@ bool looksLikeNifti(const QByteArray &start) {
 }
 
 LoadResult loadNifti(const QByteArray &file) {
-    QByteArray bytes = file;
-    if (gzipped(file)) {
-        const QByteArray start = gunzip(file, 348);
-        if (start.mid(4, 3) == "n+2")
-            return failure("unsupported", "NIfTI-2");
-        if (!headerLooksLikeNifti(start))
-            return failure("unknown");
-        bytes = gunzip(file);
-        if (bytes.isEmpty())
-            return failure("truncated");
-    }
+    // Check the shape before unpacking a series we cannot keep in memory.
+    const bool compressed = gzipped(file);
+    QByteArray bytes = compressed ? gunzip(file, 348) : file;
     if (bytes.size() >= 8 && bytes.mid(4, 3) == "n+2")
         return failure("unsupported", "NIfTI-2");
     if (!headerLooksLikeNifti(bytes))
@@ -160,10 +152,16 @@ LoadResult loadNifti(const QByteArray &file) {
     Volume volume;
     volume.nx = r.get<qint16>(42);
     volume.ny = r.get<qint16>(44);
-    volume.nz = dimensions >= 3 ? std::max<int>(1, r.get<qint16>(46)) : 1;
+    volume.nz = dimensions >= 3 ? r.get<qint16>(46) : 1;
+    volume.nt = dimensions >= 4 ? r.get<qint16>(48) : 1;
     // A size of nothing or less is a damaged header, not a kind of file.
-    if (volume.nx < 1 || volume.ny < 1)
+    if (volume.nx < 1 || volume.ny < 1 || volume.nz < 1 || volume.nt < 1)
         return failure("truncated");
+    // Extra singleton axes need no storage. Otherwise we would silently
+    // show just the first component of a multidimensional scan.
+    for (int axis = 5; axis <= dimensions; ++axis)
+        if (r.get<qint16>(40 + axis * 2) != 1)
+            return failure("unsupported", QString("NIfTI %1D").arg(dimensions));
     const int sform = r.get<qint16>(254), qform = r.get<qint16>(252);
     // Lengths are in the unit the header names, or in millimeters when it
     // names none: meters, or the microns of a small animal's scan.
@@ -195,13 +193,18 @@ LoadResult loadNifti(const QByteArray &file) {
     default: return failure("unsupported", QString("NIfTI datatype %1").arg(type));
     }
 
-    // A time series or a diffusion set holds several volumes. All of them
-    // are kept, up to about two gigabytes of voxels, so stepping between
-    // them is instant.
-    const qsizetype perVolume = qsizetype(volume.nx) * volume.ny * volume.nz;
-    if (dimensions >= 4)
-        volume.nt = std::clamp<qsizetype>(r.get<qint16>(48), 1, std::max<qsizetype>(1, 500000000 / perVolume));
-    const qsizetype count = perVolume * volume.nt;
+    // Keep the whole series or report the limit. A shorter run would give
+    // a different time curve without any sign that volumes were missing.
+    const qsizetype count = qsizetype(volume.nx) * volume.ny * volume.nz * volume.nt;
+    constexpr qsizetype maxSeriesVoxels = 500000000; // Two gigabytes of floats.
+    if ((volume.nt > 1 && count > maxSeriesVoxels) || !fitsInMemory(count))
+        return failure("too-large");
+    if (compressed) {
+        bytes = gunzip(file);
+        if (bytes.isEmpty())
+            return failure("truncated");
+        r.data = bytes.constData();
+    }
     const qsizetype offset = qsizetype(r.real(108));
     if (offset < 348 || count > (bytes.size() - offset) / width)
         return failure("truncated");
@@ -213,8 +216,6 @@ LoadResult loadNifti(const QByteArray &file) {
         intercept = 0;
     }
 
-    if (!fitsInMemory(count))
-        return failure("too-large");
     // The range the header asks to be shown with, in the values as scaled.
     const double most = r.real(124), least = r.real(128);
     if (std::isfinite(most) && std::isfinite(least) && most > least)

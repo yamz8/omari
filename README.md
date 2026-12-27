@@ -26,7 +26,7 @@ Omari is for looking at scans, not for diagnosis.
 
 ## What it opens
 
-- **NIfTI-1** volumes, `.nii` and `.nii.gz`, in either byte order. A time series or a diffusion set opens with every volume, and `[` and `]` step through them.
+- **NIfTI-1** volumes, `.nii` and `.nii.gz`, in either byte order. A time series or a diffusion set opens with every volume, and `[` and `]` step through them. Omari declines a multi-volume series over 500 million voxels in total, or a file with more than one element on any axis beyond the fourth.
 - **DICOM** series, 8 or 16 bits: uncompressed, RLE and lossless JPEG by itself, and lossy JPEG, JPEG 2000 and JPEG-LS through `ffmpeg`. Open any file of a series and Omari gathers the rest from the same folder; open or drop a folder and it shows the largest series inside. `S` lists every series it found, to open another. A time series (a functional run, a diffusion set, several echoes) opens with all its volumes; one stopped partway opens with its whole volumes, and the details say how many images were left out. Enhanced multi-frame files are taken apart frame by frame, each placed and scaled as the file says. A series that doesn't fit one grid is listed in parts, each a series of its own: magnitude and phase, the planes of a localizer, slabs tilted differently or set apart, the slices on either side of a missing one. A copy of an image under another name is taken once.
 
 Scans are turned to the patient using the orientation in the file, and shown in radiological convention: the patient's right is on the left of the screen, and the letters at the edges say which side is which.
