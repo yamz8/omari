@@ -222,6 +222,7 @@
     "one": "මිනුම් %Ln %1 හි සුරැකිණි",
     "other": "මිනුම් %Ln %1 හි සුරැකිණි"
   },
+  "Saving the picture. Omari closes when it's done.": "රූපය සුරකිමින් පවතී. අවසන් වූ විට Omari වැසේ.",
   "Scan": "ස්කෑනය",
   "Scan details": "ස්කෑන් විස්තර",
   "Scanner": "ස්කෑනරය",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "ගොනුවේ වොක්සෙල් ප්‍රමාණයෙන් කොටසක් පමණක් සඳහන් වේ: අනෙක් දිශාවල දිග පික්සලවලිනි (px)",
   "The file's own brightness and contrast": "ගොනුවේම දීප්තිය සහ පරස්පරතාව",
   "The file's own brightness and contrast: %1": "ගොනුවේම දීප්තිය සහ පරස්පරතාව: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "අනෙක් ස්කෑනය විවෘත වූයේ නැත. ඔබ සූදානම් වූ විට එය නැවත විවෘත කරන්න.",
   "The portal file picker failed: %1": "පෝටල් ගොනු තෝරකය අසාර්ථක විය: %1",
   "The saved measurements are from a newer Omari.": "සුරැකි මිනුම් Omari හි වඩා නව අනුවාදයකිනි.",
   "The saved measurements are of a scan with another grid.": "සුරැකි මිනුම් වෙනත් ජාලකයක් ඇති ස්කෑනයක ඒවා ය.",

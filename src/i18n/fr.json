@@ -233,6 +233,7 @@
     "many": "%Ln mesures enregistrées dans %1",
     "other": "%Ln mesures enregistrées dans %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Enregistrement de l'image. Omari se fermera ensuite.",
   "Scan": "Examen",
   "Scan details": "Détails de l'examen",
   "Scanner": "Appareil",
@@ -277,6 +278,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Le fichier n'indique qu'une partie de la taille des voxels : dans les autres directions, les longueurs sont en pixels (px)",
   "The file's own brightness and contrast": "Luminosité et contraste propres au fichier",
   "The file's own brightness and contrast: %1": "Luminosité et contraste propres au fichier : %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "L'autre examen n'a pas été ouvert. Ouvrez-le à nouveau quand vous serez prêt.",
   "The portal file picker failed: %1": "Le sélecteur de fichiers du portail a échoué : %1",
   "The saved measurements are from a newer Omari.": "Les mesures enregistrées viennent d'une version plus récente d'Omari.",
   "The saved measurements are of a scan with another grid.": "Les mesures enregistrées sont celles d'un examen ayant une autre grille.",

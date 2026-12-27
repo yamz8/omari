@@ -222,6 +222,7 @@
     "one": "Запазено %Ln измерване в %1",
     "other": "Запазени %Ln измервания в %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Изображението се запазва. Omari ще се затвори, когато приключи.",
   "Scan": "Изследване",
   "Scan details": "Данни за изследването",
   "Scanner": "Апарат",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Файлът посочва размера на воксела само отчасти: по останалите посоки дължините са в пиксели (px)",
   "The file's own brightness and contrast": "Яркост и контраст от самия файл",
   "The file's own brightness and contrast: %1": "Яркост и контраст от самия файл: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Другото изследване не беше отворено. Отворете го отново, когато сте готови.",
   "The portal file picker failed: %1": "Файловият диалог на портала се провали: %1",
   "The saved measurements are from a newer Omari.": "Запазените измервания са от по-нова версия на Omari.",
   "The saved measurements are of a scan with another grid.": "Запазените измервания са за изследване с друга мрежа.",

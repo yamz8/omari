@@ -222,6 +222,7 @@
     "one": "%Ln माप %1 में सहेजा गया",
     "other": "%Ln माप %1 में सहेजे गए"
   },
+  "Saving the picture. Omari closes when it's done.": "छवि सहेजी जा रही है। पूरा होने पर Omari बंद हो जाएगा।",
   "Scan": "स्कैन",
   "Scan details": "स्कैन का विवरण",
   "Scanner": "स्कैनर",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "फ़ाइल वॉक्सेल के आकार का केवल एक भाग बताती है: बाक़ी दिशाओं में लंबाइयाँ पिक्सेल (px) में हैं",
   "The file's own brightness and contrast": "फ़ाइल की अपनी चमक और कंट्रास्ट",
   "The file's own brightness and contrast: %1": "फ़ाइल की अपनी चमक और कंट्रास्ट: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "दूसरा स्कैन नहीं खोला गया। तैयार होने पर उसे फिर से खोलें।",
   "The portal file picker failed: %1": "पोर्टल फ़ाइल पिकर विफल रहा: %1",
   "The saved measurements are from a newer Omari.": "सहेजे गए माप Omari के नए संस्करण के हैं।",
   "The saved measurements are of a scan with another grid.": "सहेजे गए माप किसी दूसरे ग्रिड वाले स्कैन के हैं।",

@@ -244,6 +244,7 @@
     "few": "Shranjene %Ln meritve v %1",
     "other": "Shranjenih %Ln meritev v %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Slika se shranjuje. Omari se bo nato zaprl.",
   "Scan": "Posnetek",
   "Scan details": "Podrobnosti posnetka",
   "Scanner": "Naprava",
@@ -289,6 +290,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Datoteka navaja le del velikosti voksla: dolžine v drugih smereh so v slikovnih pikah (px)",
   "The file's own brightness and contrast": "Svetlost in kontrast iz same datoteke",
   "The file's own brightness and contrast: %1": "Svetlost in kontrast iz same datoteke: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Drugi posnetek ni bil odprt. Odprite ga znova, ko boste pripravljeni.",
   "The portal file picker failed: %1": "Izbirnik datotek portala ni uspel: %1",
   "The saved measurements are from a newer Omari.": "Shranjene meritve so iz novejše različice programa Omari.",
   "The saved measurements are of a scan with another grid.": "Shranjene meritve pripadajo posnetku z drugačno mrežo.",

@@ -233,6 +233,7 @@
     "two": "שתי מדידות נשמרו בתוך %1",
     "other": "%Ln מדידות נשמרו בתוך %1"
   },
+  "Saving the picture. Omari closes when it's done.": "התמונה נשמרת. Omari ייסגר בסיום.",
   "Scan": "סריקה",
   "Scan details": "פרטי הסריקה",
   "Scanner": "סורק",
@@ -277,6 +278,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "הקובץ מציין רק חלק מגודל הווקסל: האורכים בשאר הכיוונים בפיקסלים (px)",
   "The file's own brightness and contrast": "הבהירות והניגודיות שבקובץ",
   "The file's own brightness and contrast: %1": "הבהירות והניגודיות שבקובץ: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "הסריקה האחרת לא נפתחה. אפשר לפתוח אותה שוב בכל עת.",
   "The portal file picker failed: %1": "בורר הקבצים של הפורטל נכשל: %1",
   "The saved measurements are from a newer Omari.": "המדידות השמורות הן מגרסה חדשה יותר של Omari.",
   "The saved measurements are of a scan with another grid.": "המדידות השמורות הן של סריקה עם רשת אחרת.",

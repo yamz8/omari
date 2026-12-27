@@ -222,6 +222,7 @@
     "one": "%Ln اندازه‌گیری در %1 ذخیره شد",
     "other": "%Ln اندازه‌گیری در %1 ذخیره شد"
   },
+  "Saving the picture. Omari closes when it's done.": "تصویر در حال ذخیره شدن است. Omari پس از پایان بسته می‌شود.",
   "Scan": "اسکن",
   "Scan details": "جزئیات اسکن",
   "Scanner": "اسکنر",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "فایل فقط بخشی از اندازه وکسل را مشخص کرده است: طول‌ها در راستاهای دیگر بر حسب پیکسل (px) هستند",
   "The file's own brightness and contrast": "روشنایی و کنتراست خود فایل",
   "The file's own brightness and contrast: %1": "روشنایی و کنتراست خود فایل: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "اسکن دیگر باز نشد. هر وقت آماده بودید دوباره آن را باز کنید.",
   "The portal file picker failed: %1": "انتخابگر فایل پورتال ناموفق بود: %1",
   "The saved measurements are from a newer Omari.": "اندازه‌گیری‌های ذخیره‌شده از نسخه جدیدتری از Omari هستند.",
   "The saved measurements are of a scan with another grid.": "اندازه‌گیری‌های ذخیره‌شده متعلق به اسکنی با شبکه‌ای دیگر هستند.",

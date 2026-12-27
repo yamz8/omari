@@ -222,6 +222,7 @@
     "one": "Salvestatud %Ln mõõtmine faili %1",
     "other": "Salvestatud %Ln mõõtmist faili %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Pilti salvestatakse. Omari sulgub, kui see on valmis.",
   "Scan": "Uuring",
   "Scan details": "Uuringu üksikasjad",
   "Scanner": "Skanner",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Fail annab voksli suurusest ainult osa: pikkused ülejäänud suundades on pikslites (px)",
   "The file's own brightness and contrast": "Faili enda heledus ja kontrast",
   "The file's own brightness and contrast: %1": "Faili enda heledus ja kontrast: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Teist uuringut ei avatud. Ava see uuesti, kui oled valmis.",
   "The portal file picker failed: %1": "Portaali failivalija ebaõnnestus: %1",
   "The saved measurements are from a newer Omari.": "Salvestatud mõõtmised pärinevad Omari uuemast versioonist.",
   "The saved measurements are of a scan with another grid.": "Salvestatud mõõtmised on teistsuguse võrguga uuringust.",

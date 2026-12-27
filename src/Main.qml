@@ -146,6 +146,9 @@ ApplicationWindow {
     // window closes without asking again.
     property bool leaving: false
     property bool closeAfterExport: false
+    // Whether a scan finished loading while a question about the
+    // measurements was open, and was let go of.
+    property bool scanLetGo: false
     // Why the measurements saved beside the scan couldn't be read, if they
     // couldn't.
     readonly property string fileProblem: win.fileProblemText(backend.measurements.problem, backend.measurements.skipped, translator.language)
@@ -356,6 +359,15 @@ ApplicationWindow {
         unsavedQuestion.action = action
         unsavedQuestion.open()
     }
+    // Once no question covers the window, says that a scan was let go of,
+    // unless what the user chose is opening another or something went wrong.
+    function mentionScanLetGo() {
+        if (!win.scanLetGo || unsavedQuestion.visible || replaceQuestion.visible)
+            return
+        win.scanLetGo = false
+        if (!backend.loading && backend.error === "")
+            win.tell(qsTr("The other scan wasn't opened. Open it again when you're ready."))
+    }
     // Saves the measurements beside the scan, and then does `then`, if
     // given, unless saving failed. A file that couldn't be read is only
     // replaced once the user says so.
@@ -522,6 +534,10 @@ ApplicationWindow {
     Connections {
         target: backend
         function onConfirmOpen(path, series, secondPath, secondSeries) {
+            if (unsavedQuestion.visible || replaceQuestion.visible) {
+                win.scanLetGo = true
+                return
+            }
             win.whenSaved(() => {
                 backend.openPath(path, series)
                 if (secondPath !== "")
@@ -529,6 +545,7 @@ ApplicationWindow {
             })
         }
         function onScanChanged() {
+            win.scanLetGo = false
             win.playing = false
             win.spinning = false
             win.probed = ({})
@@ -557,6 +574,7 @@ ApplicationWindow {
             if (!win.closeAfterExport)
                 return
             win.closeAfterExport = false
+            win.timeError()
             if (success)
                 win.close()
         }
@@ -622,6 +640,7 @@ ApplicationWindow {
         if (backend.exporting()) {
             close.accepted = false
             win.closeAfterExport = true
+            win.timeError()
             return
         }
         if (win.leaving || !backend.measurements.unsaved)
@@ -634,6 +653,14 @@ ApplicationWindow {
         })
     }
 
+    // An error waits its turn while the window says that it is closing, so
+    // that a picture that couldn't be saved is still explained after it.
+    function timeError() {
+        if (backend.error !== "" && backend.loaded && !win.closeAfterExport)
+            errorTimer.restart()
+        else
+            errorTimer.stop()
+    }
     Timer { id: noticeTimer; interval: 4000; onTriggered: win.notice = "" }
     // What went wrong with a scan open stays long enough to read and then
     // goes, as a notice does; with none open it is all there is to see.
@@ -641,10 +668,7 @@ ApplicationWindow {
     Connections {
         target: backend
         function onStatusChanged() {
-            if (backend.error !== "" && backend.loaded)
-                errorTimer.restart()
-            else
-                errorTimer.stop()
+            win.timeError()
         }
     }
     Timer { id: hintTimer; interval: 6000; onTriggered: win.hint = "" }
@@ -1372,10 +1396,11 @@ ApplicationWindow {
                     radius: theme.radius
                     color: theme.background
                     // Scans that already line up are good news, not an error.
-                    border.color: backend.error !== "" && backend.error !== "fit-no-gain" ? (theme.colors.red || theme.accent) : theme.colors.selection
+                    border.color: !win.closeAfterExport && backend.error !== "" && backend.error !== "fit-no-gain" ? (theme.colors.red || theme.accent) : theme.colors.selection
 
                     // A click on it puts it away.
                     TapHandler {
+                        enabled: !win.closeAfterExport
                         onTapped: {
                             backend.dismissError()
                             win.notice = ""
@@ -1391,7 +1416,10 @@ ApplicationWindow {
                         anchors.margins: 16
                         horizontalAlignment: Text.AlignHCenter
                         // The language is passed so the sentence is rebuilt on a switch.
-                        text: backend.error !== "" ? win.errorText(backend.error, backend.errorDetail, translator.language) : win.notice
+                        // While the window waits to close it says so, for as long as that takes.
+                        text: win.closeAfterExport ? qsTr("Saving the picture. Omari closes when it's done.")
+                            : backend.error !== "" ? win.errorText(backend.error, backend.errorDetail, translator.language)
+                            : win.notice
                         wrapMode: Text.Wrap
                     }
                 }
@@ -1594,6 +1622,7 @@ ApplicationWindow {
         body: qsTr("Some measurements on this scan aren't saved, and are lost if you go on without saving them.")
         acceptText: qsTr("Save")
         otherText: qsTr("Don't save")
+        onClosed: win.mentionScanLetGo()
         onAnswered: (which, then) => {
             if (which === 1)
                 win.saveMeasurements(then)
@@ -1609,6 +1638,7 @@ ApplicationWindow {
               .arg(win.fileProblem)
               .arg(backend.measurements.file.substring(backend.measurements.file.lastIndexOf("/") + 1))
         acceptText: qsTr("Replace")
+        onClosed: win.mentionScanLetGo()
         onAnswered: (which, then) => win.afterSave(backend.measurements.save(true), then)
     }
 

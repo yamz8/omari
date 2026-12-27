@@ -2662,6 +2662,10 @@ private slots:
         save("first.png");
         shown.window->close();
         QVERIFY(shown.window->isVisible());
+        QCOMPARE(shown.text("error"), QString("Saving the picture. Omari closes when it's done."));
+        // Another notice doesn't take its place while the window waits.
+        QVERIFY(QMetaObject::invokeMethod(shown.window, "tell", Q_ARG(QVariant, QString("Something else"))));
+        QCOMPARE(shown.text("error"), QString("Saving the picture. Omari closes when it's done."));
         QTRY_VERIFY(!shown.window->isVisible());
         QCOMPARE(saved.size(), 2);
         QVERIFY(shown.backend.error().isEmpty());
@@ -2808,6 +2812,7 @@ private slots:
         QVERIFY(QFile::remove(file));
         QVERIFY(QFile::link(other, file));
         QCOMPARE(install(), 1);
+        QVERIFY(errors.contains("is a link to another file"));
         QCOMPARE(QFileInfo(file).symLinkTarget(), other);
         QVERIFY(skill.open(QIODevice::ReadOnly));
         QCOMPARE(skill.readAll(), QByteArray("keep"));
@@ -6673,6 +6678,37 @@ private slots:
         QTRY_VERIFY(!shown.window->isVisible());
         QCOMPARE(shown.backend.fileName(), QString("scan.nii"));
         QVERIFY(!shown.backend.loading());
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void aScanLetGoDuringAQuestionIsMentionedAfterIt() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        auto *question = shown.window->findChild<QObject *>("unsavedQuestion");
+        QVERIFY(question);
+        const QString next = shown.dir.filePath("next.nii");
+        QVERIFY(write(next, nifti(false)));
+        QSignalSpy confirm(&shown.backend, &Backend::confirmOpen);
+        const QString mention = "The other scan wasn't opened. Open it again when you're ready.";
+        shown.backend.openPath(next);
+        shown.backend.measurements()->add("ruler", 0, 0, {QPointF(0, 0), QPointF(2, 1)});
+        shown.window->close();
+        QTRY_COMPARE(confirm.size(), 1);
+        QTRY_VERIFY(question->property("opened").toBool());
+        // Not behind the question, where it would be gone before it is read.
+        QVERIFY(shown.text("error") != mention);
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QTRY_COMPARE(shown.text("error"), mention);
+        QCOMPARE(shown.backend.fileName(), QString("scan.nii"));
+        QCOMPARE(shown.backend.measurements()->count(), 1);
+
+        // It is said once: the next question put away brings no word of it.
+        QVERIFY(QMetaObject::invokeMethod(shown.window, "tell", Q_ARG(QVariant, QString("Something else"))));
+        shown.window->close();
+        QTRY_VERIFY(question->property("opened").toBool());
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QTRY_VERIFY(!question->property("visible").toBool());
+        QCOMPARE(shown.text("error"), QString("Something else"));
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 

@@ -222,6 +222,7 @@
     "one": "Saved %Ln measurement in %1",
     "other": "Saved %Ln measurements in %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Saving the picture. Omari closes when it's done.",
   "Scan": "Scan",
   "Scan details": "Scan details",
   "Scanner": "Scanner",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "The file gives only part of the voxel size: lengths across the rest are in pixels (px)",
   "The file's own brightness and contrast": "The file's own brightness and contrast",
   "The file's own brightness and contrast: %1": "The file's own brightness and contrast: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "The other scan wasn't opened. Open it again when you're ready.",
   "The portal file picker failed: %1": "The portal file picker failed: %1",
   "The saved measurements are from a newer Omari.": "The saved measurements are from a newer Omari.",
   "The saved measurements are of a scan with another grid.": "The saved measurements are of a scan with another grid.",

@@ -266,6 +266,7 @@
     "many": "حُفظ %Ln قياسًا في %1",
     "other": "حُفظ %Ln قياس في %1"
   },
+  "Saving the picture. Omari closes when it's done.": "جارٍ حفظ الصورة. سيُغلق Omari عند الانتهاء.",
   "Scan": "الفحص",
   "Scan details": "تفاصيل الفحص",
   "Scanner": "جهاز التصوير",
@@ -313,6 +314,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "يذكر الملف جزءًا فقط من حجم الفوكسل: الأطوال في بقية الاتجاهات بالبكسل (px)",
   "The file's own brightness and contrast": "السطوع والتباين المحددان في الملف",
   "The file's own brightness and contrast: %1": "السطوع والتباين المحددان في الملف: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "لم يُفتح الفحص الآخر. افتحه مجددًا عندما تكون جاهزًا.",
   "The portal file picker failed: %1": "فشل منتقي الملفات في البوابة: %1",
   "The saved measurements are from a newer Omari.": "القياسات المحفوظة من إصدار أحدث من Omari.",
   "The saved measurements are of a scan with another grid.": "القياسات المحفوظة تخص فحصًا بشبكة أخرى.",

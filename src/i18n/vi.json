@@ -211,6 +211,7 @@
   "Saved %Ln measurements in %1": {
     "other": "Đã lưu %Ln số đo vào %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Đang lưu ảnh. Omari sẽ đóng khi lưu xong.",
   "Scan": "Ảnh chụp",
   "Scan details": "Chi tiết ảnh chụp",
   "Scanner": "Máy chụp",
@@ -253,6 +254,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Tệp chỉ cho biết một phần kích thước voxel: độ dài theo các chiều còn lại được tính bằng pixel (px)",
   "The file's own brightness and contrast": "Độ sáng và tương phản riêng của tệp",
   "The file's own brightness and contrast: %1": "Độ sáng và tương phản riêng của tệp: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Ảnh chụp kia chưa được mở. Hãy mở lại khi bạn sẵn sàng.",
   "The portal file picker failed: %1": "Trình chọn tệp của cổng gặp lỗi: %1",
   "The saved measurements are from a newer Omari.": "Các số đo đã lưu là của một phiên bản Omari mới hơn.",
   "The saved measurements are of a scan with another grid.": "Các số đo đã lưu là của một ảnh chụp có lưới khác.",

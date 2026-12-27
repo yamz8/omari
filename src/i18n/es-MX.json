@@ -233,6 +233,7 @@
     "many": "Se guardaron %Ln mediciones en %1",
     "other": "Se guardaron %Ln mediciones en %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Guardando la imagen. Omari se cerrará al terminar.",
   "Scan": "Estudio",
   "Scan details": "Detalles del estudio",
   "Scanner": "Equipo",
@@ -277,6 +278,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "El archivo indica solo una parte del tamaño del vóxel: en las demás direcciones, las longitudes están en píxeles (px)",
   "The file's own brightness and contrast": "Brillo y contraste propios del archivo",
   "The file's own brightness and contrast: %1": "Brillo y contraste propios del archivo: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "El otro estudio no se abrió. Ábrelo de nuevo cuando quieras.",
   "The portal file picker failed: %1": "Falló el selector de archivos del portal: %1",
   "The saved measurements are from a newer Omari.": "Las mediciones guardadas son de una versión más nueva de Omari.",
   "The saved measurements are of a scan with another grid.": "Las mediciones guardadas son de un estudio con otra cuadrícula.",

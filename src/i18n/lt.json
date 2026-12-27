@@ -233,6 +233,7 @@
     "few": "Įrašyti %Ln matavimai į %1",
     "other": "Įrašyta %Ln matavimų į %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Paveikslėlis įrašomas. Baigus Omari užsivers.",
   "Scan": "Tyrimas",
   "Scan details": "Tyrimo informacija",
   "Scanner": "Skeneris",
@@ -277,6 +278,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Faile nurodyta tik dalis vokselio dydžio: ilgiai kitomis kryptimis pateikiami pikseliais (px)",
   "The file's own brightness and contrast": "Faile nurodytas šviesumas ir kontrastas",
   "The file's own brightness and contrast: %1": "Faile nurodytas šviesumas ir kontrastas: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Kitas tyrimas nebuvo atvertas. Atverkite jį dar kartą, kai būsite pasiruošę.",
   "The portal file picker failed: %1": "Portalo failų parinkiklio klaida: %1",
   "The saved measurements are from a newer Omari.": "Įrašyti matavimai yra iš naujesnės Omari versijos.",
   "The saved measurements are of a scan with another grid.": "Įrašyti matavimai priklauso tyrimui su kitu tinkleliu.",

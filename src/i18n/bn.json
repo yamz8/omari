@@ -222,6 +222,7 @@
     "one": "%Lnটি পরিমাপ %1-এ সংরক্ষিত হয়েছে",
     "other": "%Lnটি পরিমাপ %1-এ সংরক্ষিত হয়েছে"
   },
+  "Saving the picture. Omari closes when it's done.": "ছবিটি সংরক্ষণ করা হচ্ছে। শেষ হলে Omari বন্ধ হবে।",
   "Scan": "স্ক্যান",
   "Scan details": "স্ক্যানের বিবরণ",
   "Scanner": "স্ক্যানার",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "ফাইলে ভক্সেলের আকারের শুধু একটি অংশ আছে: বাকি দিকগুলোতে দৈর্ঘ্য পিক্সেলে (px) দেওয়া",
   "The file's own brightness and contrast": "ফাইলের নিজস্ব উজ্জ্বলতা ও কনট্রাস্ট",
   "The file's own brightness and contrast: %1": "ফাইলের নিজস্ব উজ্জ্বলতা ও কনট্রাস্ট: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "অন্য স্ক্যানটি খোলা হয়নি। প্রস্তুত হলে সেটি আবার খুলুন।",
   "The portal file picker failed: %1": "পোর্টাল ফাইল পিকার ব্যর্থ হয়েছে: %1",
   "The saved measurements are from a newer Omari.": "সংরক্ষিত পরিমাপগুলো Omari-র নতুনতর সংস্করণের।",
   "The saved measurements are of a scan with another grid.": "সংরক্ষিত পরিমাপগুলো অন্য গ্রিডের একটি স্ক্যানের।",

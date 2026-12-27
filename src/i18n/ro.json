@@ -233,6 +233,7 @@
     "few": "S-au salvat %Ln măsurători în %1",
     "other": "S-au salvat %Ln de măsurători în %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Se salvează imaginea. Omari se va închide la final.",
   "Scan": "Scanare",
   "Scan details": "Detaliile scanării",
   "Scanner": "Aparat",
@@ -277,6 +278,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Fișierul indică doar o parte din dimensiunea voxelului: pe celelalte direcții, lungimile sunt în pixeli (px)",
   "The file's own brightness and contrast": "Luminozitatea și contrastul din fișier",
   "The file's own brightness and contrast: %1": "Luminozitatea și contrastul din fișier: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Cealaltă scanare nu a fost deschisă. Deschideți-o din nou când sunteți gata.",
   "The portal file picker failed: %1": "Selectorul de fișiere al portalului a eșuat: %1",
   "The saved measurements are from a newer Omari.": "Măsurătorile salvate provin dintr-o versiune mai nouă de Omari.",
   "The saved measurements are of a scan with another grid.": "Măsurătorile salvate sunt ale unei scanări cu altă grilă.",

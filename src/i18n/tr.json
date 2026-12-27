@@ -222,6 +222,7 @@
     "one": "%Ln ölçüm %1 dosyasına kaydedildi",
     "other": "%Ln ölçüm %1 dosyasına kaydedildi"
   },
+  "Saving the picture. Omari closes when it's done.": "Görüntü kaydediliyor. Bitince Omari kapanacak.",
   "Scan": "Tarama",
   "Scan details": "Tarama ayrıntıları",
   "Scanner": "Tarayıcı",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Dosya voksel boyutunun yalnızca bir kısmını veriyor: diğer yönlerdeki uzunluklar piksel (px) cinsinden",
   "The file's own brightness and contrast": "Dosyanın kendi parlaklık ve kontrastı",
   "The file's own brightness and contrast: %1": "Dosyanın kendi parlaklık ve kontrastı: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Diğer tarama açılmadı. Hazır olduğunuzda yeniden açın.",
   "The portal file picker failed: %1": "Portal dosya seçicisi başarısız oldu: %1",
   "The saved measurements are from a newer Omari.": "Kayıtlı ölçümler daha yeni bir Omari sürümünden.",
   "The saved measurements are of a scan with another grid.": "Kayıtlı ölçümler farklı ızgaralı bir taramaya ait.",

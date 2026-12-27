@@ -222,6 +222,7 @@
     "one": "%Ln mérés mentve ide: %1",
     "other": "%Ln mérés mentve ide: %1"
   },
+  "Saving the picture. Omari closes when it's done.": "A kép mentése folyamatban. Az Omari utána bezárul.",
   "Scan": "Felvétel",
   "Scan details": "A felvétel részletei",
   "Scanner": "Készülék",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "A fájl a voxelméretnek csak egy részét adja meg: a többi irányban a hosszak pixelben (px) értendők",
   "The file's own brightness and contrast": "A fájl saját fényereje és kontrasztja",
   "The file's own brightness and contrast: %1": "A fájl saját fényereje és kontrasztja: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "A másik felvétel nem nyílt meg. Nyissa meg újra, amikor készen áll.",
   "The portal file picker failed: %1": "A portál fájlválasztója hibát jelzett: %1",
   "The saved measurements are from a newer Omari.": "A mentett mérések az Omari újabb verziójából származnak.",
   "The saved measurements are of a scan with another grid.": "A mentett mérések más rácsú felvételhez tartoznak.",

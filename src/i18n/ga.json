@@ -255,6 +255,7 @@
     "many": "Sábháladh %Ln dtomhas in %1",
     "other": "Sábháladh %Ln tomhas in %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Tá an íomhá á sábháil. Dúnfaidh Omari nuair a bheidh sé déanta.",
   "Scan": "Scan",
   "Scan details": "Sonraí an scan",
   "Scanner": "Scanóir",
@@ -301,6 +302,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Ní thugann an comhad ach cuid de mhéid na voicseal: is i bpicteilíní (px) atá na faid sna treonna eile",
   "The file's own brightness and contrast": "Gile agus codarsnacht an chomhaid féin",
   "The file's own brightness and contrast: %1": "Gile agus codarsnacht an chomhaid féin: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Níor osclaíodh an scan eile. Oscail arís é nuair a bheidh tú réidh.",
   "The portal file picker failed: %1": "Theip ar roghnóir comhad na tairsí: %1",
   "The saved measurements are from a newer Omari.": "Is ó leagan níos nuaí de Omari na tomhais shábháilte.",
   "The saved measurements are of a scan with another grid.": "Is le scan a bhfuil greille eile aige a bhaineann na tomhais shábháilte.",

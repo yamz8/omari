@@ -222,6 +222,7 @@
     "one": "Vistaði %Ln mælingu í %1",
     "other": "Vistaði %Ln mælingar í %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Vista myndina. Omari lokast þegar því er lokið.",
   "Scan": "Myndrannsókn",
   "Scan details": "Um myndrannsóknina",
   "Scanner": "Skanni",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Skráin tilgreinir aðeins hluta af stærð rúmdíla: lengdir í aðrar áttir eru í dílum (px)",
   "The file's own brightness and contrast": "Birta og birtuskil úr skránni sjálfri",
   "The file's own brightness and contrast: %1": "Birta og birtuskil úr skránni sjálfri: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Hin myndrannsóknin var ekki opnuð. Opnaðu hana aftur þegar þér hentar.",
   "The portal file picker failed: %1": "Skráaval gáttarinnar brást: %1",
   "The saved measurements are from a newer Omari.": "Vistuðu mælingarnar eru úr nýrri útgáfu af Omari.",
   "The saved measurements are of a scan with another grid.": "Vistuðu mælingarnar eru af myndrannsókn með annað hnitanet.",
