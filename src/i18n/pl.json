@@ -244,6 +244,7 @@
     "many": "Zapisano %Ln pomiarów w %1",
     "other": "Zapisano %Ln pomiaru w %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Zapisywanie obrazu. Omari zamknie się po zakończeniu.",
   "Scan": "Badanie",
   "Scan details": "Szczegóły badania",
   "Scanner": "Skaner",
@@ -289,6 +290,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Plik podaje tylko część rozmiaru woksela: długości w pozostałych kierunkach są w pikselach (px)",
   "The file's own brightness and contrast": "Jasność i kontrast zapisane w pliku",
   "The file's own brightness and contrast: %1": "Jasność i kontrast zapisane w pliku: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Drugie badanie nie zostało otwarte. Otwórz je ponownie w dogodnej chwili.",
   "The portal file picker failed: %1": "Błąd portalowego okna wyboru plików: %1",
   "The saved measurements are from a newer Omari.": "Zapisane pomiary pochodzą z nowszej wersji Omari.",
   "The saved measurements are of a scan with another grid.": "Zapisane pomiary dotyczą badania o innej siatce.",

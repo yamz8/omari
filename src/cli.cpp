@@ -1080,7 +1080,9 @@ int skill(const QStringList &arguments) {
         return fail(directory + " is a link that doesn't lead to a folder. Leaving it alone.");
     QSaveFile file(directory + "/SKILL.md");
     file.setDirectWriteFallback(false);
-    if (QFileInfo(file.fileName()).isSymLink() || !QDir().mkpath(directory))
+    if (QFileInfo(file.fileName()).isSymLink())
+        return fail(file.fileName() + " is a link to another file. Leaving it alone.");
+    if (!QDir().mkpath(directory))
         return fail("Could not write " + file.fileName());
 
     // The two skills folders may already be the same through a parent

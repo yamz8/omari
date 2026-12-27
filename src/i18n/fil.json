@@ -222,6 +222,7 @@
     "one": "Na-save ang %Ln sukat sa %1",
     "other": "Na-save ang %Ln na sukat sa %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Sine-save ang larawan. Magsasara ang Omari kapag tapos na.",
   "Scan": "Scan",
   "Scan details": "Mga detalye ng scan",
   "Scanner": "Scanner",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Bahagi lang ng laki ng voxel ang ibinibigay ng file: nasa pixel (px) ang mga haba sa ibang direksyon",
   "The file's own brightness and contrast": "Sariling brightness at contrast ng file",
   "The file's own brightness and contrast: %1": "Sariling brightness at contrast ng file: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Hindi nabuksan ang isa pang scan. Buksan itong muli kapag handa ka na.",
   "The portal file picker failed: %1": "Pumalya ang portal file picker: %1",
   "The saved measurements are from a newer Omari.": "Mula sa mas bagong Omari ang mga naka-save na sukat.",
   "The saved measurements are of a scan with another grid.": "Para sa scan na may ibang grid ang mga naka-save na sukat.",

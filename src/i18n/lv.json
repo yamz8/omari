@@ -233,6 +233,7 @@
     "one": "Saglabāts %Ln mērījums failā %1",
     "other": "Saglabāti %Ln mērījumi failā %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Attēls tiek saglabāts. Pēc tam Omari tiks aizvērts.",
   "Scan": "Izmeklējums",
   "Scan details": "Informācija par izmeklējumu",
   "Scanner": "Skeneris",
@@ -277,6 +278,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Failā norādīta tikai daļa no vokseļa izmēra: garumi pārējos virzienos ir pikseļos (px)",
   "The file's own brightness and contrast": "Failā norādītais spilgtums un kontrasts",
   "The file's own brightness and contrast: %1": "Failā norādītais spilgtums un kontrasts: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Otrs izmeklējums netika atvērts. Atveriet to vēlreiz, kad esat gatavs.",
   "The portal file picker failed: %1": "Portāla failu izvēlētājs neizdevās: %1",
   "The saved measurements are from a newer Omari.": "Saglabātie mērījumi ir no jaunākas Omari versijas.",
   "The saved measurements are of a scan with another grid.": "Saglabātie mērījumi ir no izmeklējuma ar citu režģi.",

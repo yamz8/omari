@@ -211,6 +211,7 @@
   "Saved %Ln measurements in %1": {
     "other": "บันทึกผลการวัด %Ln รายการใน %1 แล้ว"
   },
+  "Saving the picture. Omari closes when it's done.": "กำลังบันทึกภาพ Omari จะปิดเมื่อเสร็จแล้ว",
   "Scan": "ภาพสแกน",
   "Scan details": "รายละเอียดภาพสแกน",
   "Scanner": "เครื่องสแกน",
@@ -253,6 +254,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "ไฟล์ระบุขนาดวอกเซลเพียงบางส่วน: ความยาวในแนวที่เหลือมีหน่วยเป็นพิกเซล (px)",
   "The file's own brightness and contrast": "ความสว่างและคอนทราสต์ที่กำหนดในไฟล์",
   "The file's own brightness and contrast: %1": "ความสว่างและคอนทราสต์ที่กำหนดในไฟล์: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "ภาพสแกนอีกภาพไม่ได้ถูกเปิด เปิดอีกครั้งเมื่อคุณพร้อม",
   "The portal file picker failed: %1": "ตัวเลือกไฟล์ของพอร์ทัลล้มเหลว: %1",
   "The saved measurements are from a newer Omari.": "ผลการวัดที่บันทึกไว้มาจาก Omari เวอร์ชันที่ใหม่กว่า",
   "The saved measurements are of a scan with another grid.": "ผลการวัดที่บันทึกไว้เป็นของภาพสแกนที่มีกริดต่างกัน",

@@ -211,6 +211,7 @@
   "Saved %Ln measurements in %1": {
     "other": "已将 %Ln 项测量结果保存到 %1"
   },
+  "Saving the picture. Omari closes when it's done.": "正在保存图像。完成后 Omari 将关闭。",
   "Scan": "扫描",
   "Scan details": "扫描详情",
   "Scanner": "扫描设备",
@@ -253,6 +254,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "文件只提供了部分体素大小：其余方向的长度以像素（px）为单位",
   "The file's own brightness and contrast": "文件自带的亮度和对比度",
   "The file's own brightness and contrast: %1": "文件自带的亮度和对比度：%1",
+  "The other scan wasn't opened. Open it again when you're ready.": "另一个扫描未打开。准备好后请重新打开。",
   "The portal file picker failed: %1": "门户文件选择器出错：%1",
   "The saved measurements are from a newer Omari.": "已保存的测量结果来自更新版本的 Omari。",
   "The saved measurements are of a scan with another grid.": "已保存的测量结果属于另一个网格不同的扫描。",

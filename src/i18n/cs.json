@@ -244,6 +244,7 @@
     "many": "Uloženo %Ln měření do %1",
     "other": "Uloženo %Ln měření do %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Obrázek se ukládá. Omari se poté zavře.",
   "Scan": "Sken",
   "Scan details": "Podrobnosti skenu",
   "Scanner": "Skener",
@@ -289,6 +290,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Soubor uvádí jen část velikosti voxelu: délky v ostatních směrech jsou v pixelech (px)",
   "The file's own brightness and contrast": "Jas a kontrast ze souboru",
   "The file's own brightness and contrast: %1": "Jas a kontrast ze souboru: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Druhý sken se neotevřel. Až budete chtít, otevřete ho znovu.",
   "The portal file picker failed: %1": "Výběr souborů portálu selhal: %1",
   "The saved measurements are from a newer Omari.": "Uložená měření pocházejí z novější verze Omari.",
   "The saved measurements are of a scan with another grid.": "Uložená měření patří ke skenu s jinou mřížkou.",

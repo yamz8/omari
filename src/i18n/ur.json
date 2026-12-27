@@ -222,6 +222,7 @@
     "one": "%Ln پیمائش %1 میں محفوظ ہو گئی",
     "other": "%Ln پیمائشیں %1 میں محفوظ ہو گئیں"
   },
+  "Saving the picture. Omari closes when it's done.": "تصویر محفوظ ہو رہی ہے۔ مکمل ہونے پر Omari بند ہو جائے گا۔",
   "Scan": "اسکین",
   "Scan details": "اسکین کی تفصیلات",
   "Scanner": "اسکینر",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "فائل ووکسل کے سائز کا صرف کچھ حصہ بتاتی ہے: باقی سمتوں میں لمبائیاں پکسل (px) میں ہیں",
   "The file's own brightness and contrast": "فائل کی اپنی چمک اور کنٹراسٹ",
   "The file's own brightness and contrast: %1": "فائل کی اپنی چمک اور کنٹراسٹ: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "دوسرا اسکین نہیں کھولا گیا۔ تیار ہونے پر اسے دوبارہ کھولیں۔",
   "The portal file picker failed: %1": "پورٹل فائل چنندہ ناکام ہو گیا: %1",
   "The saved measurements are from a newer Omari.": "محفوظ شدہ پیمائشیں Omari کے نئے ورژن کی ہیں۔",
   "The saved measurements are of a scan with another grid.": "محفوظ شدہ پیمائشیں کسی دوسرے گرڈ والے اسکین کی ہیں۔",

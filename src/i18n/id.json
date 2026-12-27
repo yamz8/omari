@@ -211,6 +211,7 @@
   "Saved %Ln measurements in %1": {
     "other": "%Ln pengukuran tersimpan di %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Menyimpan gambar. Omari akan ditutup setelah selesai.",
   "Scan": "Pindaian",
   "Scan details": "Detail pindaian",
   "Scanner": "Pemindai",
@@ -253,6 +254,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Berkas hanya mencantumkan sebagian ukuran voksel: panjang ke arah lainnya dinyatakan dalam piksel (px)",
   "The file's own brightness and contrast": "Kecerahan dan kontras dari berkas",
   "The file's own brightness and contrast: %1": "Kecerahan dan kontras dari berkas: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Pindaian yang lain tidak dibuka. Buka lagi saat Anda siap.",
   "The portal file picker failed: %1": "Pemilih berkas portal gagal: %1",
   "The saved measurements are from a newer Omari.": "Pengukuran tersimpan berasal dari Omari yang lebih baru.",
   "The saved measurements are of a scan with another grid.": "Pengukuran tersimpan berasal dari pindaian dengan kisi yang berbeda.",

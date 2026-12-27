@@ -222,6 +222,7 @@
     "one": "%Ln அளவீடு %1 இல் சேமிக்கப்பட்டது",
     "other": "%Ln அளவீடுகள் %1 இல் சேமிக்கப்பட்டன"
   },
+  "Saving the picture. Omari closes when it's done.": "படம் சேமிக்கப்படுகிறது. முடிந்ததும் Omari மூடப்படும்.",
   "Scan": "ஸ்கேன்",
   "Scan details": "ஸ்கேன் விவரங்கள்",
   "Scanner": "ஸ்கேனர்",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "கோப்பு வோக்சல் அளவின் ஒரு பகுதியை மட்டுமே தருகிறது: மற்ற திசைகளில் நீளங்கள் பிக்சல்களில் (px) உள்ளன",
   "The file's own brightness and contrast": "கோப்பின் சொந்த ஒளிர்வும் மாறுபாடும்",
   "The file's own brightness and contrast: %1": "கோப்பின் சொந்த ஒளிர்வும் மாறுபாடும்: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "மற்ற ஸ்கேன் திறக்கப்படவில்லை. நீங்கள் தயாரானதும் அதை மீண்டும் திறக்கவும்.",
   "The portal file picker failed: %1": "போர்ட்டல் கோப்புத் தேர்வி தோல்வியடைந்தது: %1",
   "The saved measurements are from a newer Omari.": "சேமித்த அளவீடுகள் Omari-இன் புதிய பதிப்பிலிருந்து வந்தவை.",
   "The saved measurements are of a scan with another grid.": "சேமித்த அளவீடுகள் வேறு கட்டம் கொண்ட ஸ்கேனுக்கானவை.",

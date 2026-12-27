@@ -222,6 +222,7 @@
     "one": "%Ln mittaus tallennettu kohteeseen %1",
     "other": "%Ln mittausta tallennettu kohteeseen %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Kuvaa tallennetaan. Omari sulkeutuu, kun se on valmis.",
   "Scan": "Kuvaus",
   "Scan details": "Kuvauksen tiedot",
   "Scanner": "Kuvauslaite",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Tiedostossa on vain osa vokselikoosta: pituudet muissa suunnissa ovat pikseleinä (px)",
   "The file's own brightness and contrast": "Tiedoston oma kirkkaus ja kontrasti",
   "The file's own brightness and contrast: %1": "Tiedoston oma kirkkaus ja kontrasti: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Toista kuvausta ei avattu. Avaa se uudelleen, kun olet valmis.",
   "The portal file picker failed: %1": "Portaalin tiedostovalitsin epäonnistui: %1",
   "The saved measurements are from a newer Omari.": "Tallennetut mittaukset ovat uudemmasta Omari-versiosta.",
   "The saved measurements are of a scan with another grid.": "Tallennetut mittaukset kuuluvat kuvaukseen, jolla on eri hila.",

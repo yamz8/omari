@@ -222,6 +222,7 @@
     "one": "%Ln ta oʻlchov %1 fayliga saqlandi",
     "other": "%Ln ta oʻlchov %1 fayliga saqlandi"
   },
+  "Saving the picture. Omari closes when it's done.": "Rasm saqlanmoqda. Tugagach, Omari yopiladi.",
   "Scan": "Skan",
   "Scan details": "Skan tafsilotlari",
   "Scanner": "Skaner",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Fayl voksel oʻlchamining faqat bir qismini beradi: qolgan yoʻnalishlarda uzunliklar pikselda (px)",
   "The file's own brightness and contrast": "Faylning oʻz yorqinligi va kontrasti",
   "The file's own brightness and contrast: %1": "Faylning oʻz yorqinligi va kontrasti: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Boshqa skan ochilmadi. Tayyor boʻlganingizda uni qayta oching.",
   "The portal file picker failed: %1": "Portal fayl tanlagichida xato: %1",
   "The saved measurements are from a newer Omari.": "Saqlangan oʻlchovlar Omari dasturining yangiroq versiyasidan.",
   "The saved measurements are of a scan with another grid.": "Saqlangan oʻlchovlar boshqa toʻrga ega skanga tegishli.",

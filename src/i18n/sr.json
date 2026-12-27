@@ -233,6 +233,7 @@
     "few": "Сачувана %Ln мерења у %1",
     "other": "Сачувано %Ln мерења у %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Слика се чува. Omari ће се затворити када се заврши.",
   "Scan": "Снимак",
   "Scan details": "Подаци о снимку",
   "Scanner": "Уређај",
@@ -277,6 +278,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Датотека наводи само део величине воксела: дужине у осталим правцима су у пикселима (px)",
   "The file's own brightness and contrast": "Осветљеност и контраст из саме датотеке",
   "The file's own brightness and contrast: %1": "Осветљеност и контраст из саме датотеке: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Други снимак није отворен. Отворите га поново када будете спремни.",
   "The portal file picker failed: %1": "Бирач датотека портала није успео: %1",
   "The saved measurements are from a newer Omari.": "Сачувана мерења су из новије верзије програма Omari.",
   "The saved measurements are of a scan with another grid.": "Сачувана мерења припадају снимку са другачијом мрежом.",

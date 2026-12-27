@@ -222,6 +222,7 @@
     "one": "%Ln meting opgeslagen in %1",
     "other": "%Ln metingen opgeslagen in %1"
   },
+  "Saving the picture. Omari closes when it's done.": "De afbeelding wordt opgeslagen. Omari sluit als dat klaar is.",
   "Scan": "Scan",
   "Scan details": "Scandetails",
   "Scanner": "Scanner",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Het bestand geeft maar een deel van de voxelgrootte op: lengtes in de overige richtingen zijn in pixels (px)",
   "The file's own brightness and contrast": "Helderheid en contrast van het bestand zelf",
   "The file's own brightness and contrast: %1": "Helderheid en contrast van het bestand zelf: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "De andere scan is niet geopend. Open hem opnieuw wanneer je zover bent.",
   "The portal file picker failed: %1": "De portaalbestandskiezer is mislukt: %1",
   "The saved measurements are from a newer Omari.": "De opgeslagen metingen komen uit een nieuwere versie van Omari.",
   "The saved measurements are of a scan with another grid.": "De opgeslagen metingen horen bij een scan met een ander raster.",

@@ -222,6 +222,7 @@
     "one": "Gemte %Ln måling i %1",
     "other": "Gemte %Ln målinger i %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Gemmer billedet. Omari lukker, når det er færdigt.",
   "Scan": "Skanning",
   "Scan details": "Skanningsdetaljer",
   "Scanner": "Skanner",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Filen angiver kun en del af voxelstørrelsen: længder i de øvrige retninger er i pixels (px)",
   "The file's own brightness and contrast": "Filens egen lysstyrke og kontrast",
   "The file's own brightness and contrast: %1": "Filens egen lysstyrke og kontrast: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Den anden skanning blev ikke åbnet. Åbn den igen, når du er klar.",
   "The portal file picker failed: %1": "Portalens filvælger mislykkedes: %1",
   "The saved measurements are from a newer Omari.": "De gemte målinger er fra en nyere version af Omari.",
   "The saved measurements are of a scan with another grid.": "De gemte målinger hører til en skanning med et andet gitter.",

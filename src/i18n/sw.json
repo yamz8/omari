@@ -222,6 +222,7 @@
     "one": "Kipimo %Ln kimehifadhiwa katika %1",
     "other": "Vipimo %Ln vimehifadhiwa katika %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Picha inahifadhiwa. Omari itafungwa ikimaliza.",
   "Scan": "Skani",
   "Scan details": "Maelezo ya skani",
   "Scanner": "Skana",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Faili inatoa sehemu tu ya ukubwa wa vokseli: urefu katika pande nyingine uko katika pikseli (px)",
   "The file's own brightness and contrast": "Mwangaza na utofautishaji wa faili yenyewe",
   "The file's own brightness and contrast: %1": "Mwangaza na utofautishaji wa faili yenyewe: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Skani nyingine haikufunguliwa. Ifungue tena ukiwa tayari.",
   "The portal file picker failed: %1": "Kiteua faili cha lango kimeshindwa: %1",
   "The saved measurements are from a newer Omari.": "Vipimo vilivyohifadhiwa vinatoka kwenye Omari mpya zaidi.",
   "The saved measurements are of a scan with another grid.": "Vipimo vilivyohifadhiwa ni vya skani yenye gridi nyingine.",

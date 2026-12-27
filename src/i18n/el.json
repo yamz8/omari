@@ -222,6 +222,7 @@
     "one": "Αποθηκεύτηκε %Ln μέτρηση στο %1",
     "other": "Αποθηκεύτηκαν %Ln μετρήσεις στο %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Η εικόνα αποθηκεύεται. Το Omari θα κλείσει μόλις ολοκληρωθεί.",
   "Scan": "Εξέταση",
   "Scan details": "Στοιχεία εξέτασης",
   "Scanner": "Τομογράφος",
@@ -265,6 +266,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Το αρχείο δίνει μόνο μέρος του μεγέθους voxel: στις υπόλοιπες κατευθύνσεις τα μήκη είναι σε pixel (px)",
   "The file's own brightness and contrast": "Η φωτεινότητα και η αντίθεση του ίδιου του αρχείου",
   "The file's own brightness and contrast: %1": "Η φωτεινότητα και η αντίθεση του ίδιου του αρχείου: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Η άλλη εξέταση δεν άνοιξε. Ανοίξτε την ξανά όταν είστε έτοιμοι.",
   "The portal file picker failed: %1": "Ο επιλογέας αρχείων της πύλης απέτυχε: %1",
   "The saved measurements are from a newer Omari.": "Οι αποθηκευμένες μετρήσεις προέρχονται από νεότερη έκδοση του Omari.",
   "The saved measurements are of a scan with another grid.": "Οι αποθηκευμένες μετρήσεις αφορούν εξέταση με διαφορετικό πλέγμα.",

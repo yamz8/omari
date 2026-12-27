@@ -211,6 +211,7 @@
   "Saved %Ln measurements in %1": {
     "other": "%1에 측정값 %Ln개 저장됨"
   },
+  "Saving the picture. Omari closes when it's done.": "이미지를 저장하는 중입니다. 완료되면 Omari가 닫힙니다.",
   "Scan": "스캔",
   "Scan details": "스캔 세부 정보",
   "Scanner": "스캐너",
@@ -253,6 +254,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "파일에 복셀 크기가 일부만 있습니다: 나머지 방향의 길이는 픽셀(px) 단위입니다",
   "The file's own brightness and contrast": "파일에 지정된 밝기와 대비",
   "The file's own brightness and contrast: %1": "파일에 지정된 밝기와 대비: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "다른 스캔은 열리지 않았습니다. 준비되면 다시 여세요.",
   "The portal file picker failed: %1": "포털 파일 선택기 실패: %1",
   "The saved measurements are from a newer Omari.": "저장된 측정값은 더 새로운 버전의 Omari에서 만든 것입니다.",
   "The saved measurements are of a scan with another grid.": "저장된 측정값은 격자가 다른 스캔의 것입니다.",

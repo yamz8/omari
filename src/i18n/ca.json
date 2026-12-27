@@ -233,6 +233,7 @@
     "many": "S'han desat %Ln de mesures a %1",
     "other": "S'han desat %Ln mesures a %1"
   },
+  "Saving the picture. Omari closes when it's done.": "S'està desant la imatge. L'Omari es tancarà quan acabi.",
   "Scan": "Exploració",
   "Scan details": "Detalls de l'exploració",
   "Scanner": "Equip",
@@ -277,6 +278,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "El fitxer només indica una part de la mida del vòxel: en les altres direccions, les longituds són en píxels (px)",
   "The file's own brightness and contrast": "Brillantor i contrast propis del fitxer",
   "The file's own brightness and contrast: %1": "Brillantor i contrast propis del fitxer: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "L'altra exploració no s'ha obert. Torneu-la a obrir quan vulgueu.",
   "The portal file picker failed: %1": "El selector de fitxers del portal ha fallat: %1",
   "The saved measurements are from a newer Omari.": "Les mesures desades són d'una versió més nova de l'Omari.",
   "The saved measurements are of a scan with another grid.": "Les mesures desades són d'una exploració amb una altra graella.",

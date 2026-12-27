@@ -244,6 +244,7 @@
     "many": "Сохранено %Ln измерений в %1",
     "other": "Сохранено %Ln измерения в %1"
   },
+  "Saving the picture. Omari closes when it's done.": "Изображение сохраняется. Затем Omari закроется.",
   "Scan": "Снимок",
   "Scan details": "Сведения о снимке",
   "Scanner": "Томограф",
@@ -289,6 +290,7 @@
   "The file gives only part of the voxel size: lengths across the rest are in pixels (px)": "Размер вокселя указан в файле лишь частично: по остальным направлениям длины даны в пикселях (px)",
   "The file's own brightness and contrast": "Яркость и контраст, заданные в файле",
   "The file's own brightness and contrast: %1": "Яркость и контраст, заданные в файле: %1",
+  "The other scan wasn't opened. Open it again when you're ready.": "Другой снимок не был открыт. Откройте его снова, когда будете готовы.",
   "The portal file picker failed: %1": "Ошибка окна выбора файлов портала: %1",
   "The saved measurements are from a newer Omari.": "Сохранённые измерения сделаны в более новой версии Omari.",
   "The saved measurements are of a scan with another grid.": "Сохранённые измерения относятся к снимку с другой сеткой.",
