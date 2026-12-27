@@ -154,14 +154,19 @@ LoadResult loadNifti(const QByteArray &file) {
     volume.ny = r.get<qint16>(44);
     volume.nz = dimensions >= 3 ? r.get<qint16>(46) : 1;
     volume.nt = dimensions >= 4 ? r.get<qint16>(48) : 1;
-    // A size of nothing or less is a damaged header, not a kind of file.
-    if (volume.nx < 1 || volume.ny < 1 || volume.nz < 1 || volume.nt < 1)
+    if (volume.nx < 1 || volume.ny < 1 || volume.nz < 0 || volume.nt < 0)
         return failure("truncated");
-    // Extra singleton axes need no storage. Otherwise we would silently
-    // show just the first component of a multidimensional scan.
-    for (int axis = 5; axis <= dimensions; ++axis)
-        if (r.get<qint16>(40 + axis * 2) != 1)
+    // Some writers put zero in unused axes beyond the image's two sides.
+    // A real extra component, though, would be silently left out.
+    volume.nz = std::max(1, volume.nz);
+    volume.nt = std::max(1, volume.nt);
+    for (int axis = 5; axis <= dimensions; ++axis) {
+        const int size = r.get<qint16>(40 + axis * 2);
+        if (size < 0)
+            return failure("truncated");
+        if (size > 1)
             return failure("unsupported", QString("NIfTI %1D").arg(dimensions));
+    }
     const int sform = r.get<qint16>(254), qform = r.get<qint16>(252);
     // Lengths are in the unit the header names, or in millimeters when it
     // names none: meters, or the microns of a small animal's scan.

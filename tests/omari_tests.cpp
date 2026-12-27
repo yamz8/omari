@@ -1646,14 +1646,38 @@ private slots:
         QCOMPARE(loadScan(dir.path() + "/short.nii").error, QString("truncated"));
     }
 
-    void niftiRejectsEmptyDeclaredDimensions() {
+    void niftiAcceptsZeroForAnUnusedAxis() {
         QByteArray bytes = nifti(false);
         put<qint16>(bytes, 40, 4);
         put<qint16>(bytes, 48, 0);
-        QCOMPARE(scan::loadNifti(bytes).error, QString("truncated"));
-        put<qint16>(bytes, 48, 1);
-        put<qint16>(bytes, 46, -1);
-        QCOMPARE(scan::loadNifti(bytes).error, QString("truncated"));
+        const LoadResult stack = scan::loadNifti(bytes);
+        QVERIFY2(stack.volume, qPrintable(stack.error));
+        QCOMPARE(stack.volume->nt, 1);
+        QCOMPARE(stack.volume->at(3, 2, 1), 23.0f);
+
+        // All five axes after x and y are declared but unused.
+        put<qint16>(bytes, 40, 7);
+        put<qint16>(bytes, 46, 0);
+        bytes.truncate(352 + 12 * 2);
+        const LoadResult image = scan::loadNifti(gzip(bytes));
+        QVERIFY2(image.volume, qPrintable(image.error));
+        QCOMPARE(image.volume->nz, 1);
+        QCOMPARE(image.volume->nt, 1);
+        QCOMPARE(image.volume->at(3, 2, 0), 11.0f);
+    }
+
+    void niftiRejectsNegativeAxesAndEmptyImageSides() {
+        QByteArray bytes = nifti(false);
+        put<qint16>(bytes, 40, 7);
+        for (int axis = 1; axis <= 7; ++axis) {
+            QByteArray bad = bytes;
+            put<qint16>(bad, 40 + axis * 2, -1);
+            QCOMPARE(scan::loadNifti(bad).error, QString("truncated"));
+            if (axis <= 2) {
+                put<qint16>(bad, 40 + axis * 2, 0);
+                QCOMPARE(scan::loadNifti(bad).error, QString("truncated"));
+            }
+        }
     }
 
     void niftiReportsSeriesTooLargeToKeepWhole() {
