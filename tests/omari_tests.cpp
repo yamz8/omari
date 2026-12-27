@@ -553,8 +553,10 @@ QStringList detailKeys(const Volume &v) {
 
 // Runs the built omari without a display, as an agent's shell would, and
 // returns its exit code.
-int runOmari(const QStringList &arguments, QByteArray *out, QByteArray *errors = nullptr) {
+int runOmari(const QStringList &arguments, QByteArray *out, QByteArray *errors = nullptr, const QString &home = {}) {
     QProcessEnvironment bare = QProcessEnvironment::systemEnvironment();
+    if (!home.isEmpty())
+        bare.insert("HOME", home);
     for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"})
         bare.remove(name);
     QProcess process;
@@ -2594,6 +2596,56 @@ private slots:
         backend.setPlane(2);
         QVERIFY(backend.saveSlice(output));
         QCOMPARE(QImage(output).size(), QSize(3, 3));
+    }
+
+    void skillInstallationIsExplicitAndRespectsExistingLinks() {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const QString file = home.filePath(".agents/skills/omari/SKILL.md");
+        const QString link = home.filePath(".claude/skills/omari");
+        QByteArray out, errors;
+        auto run = [&](const QStringList &args) {
+            return runOmari(QStringList{"skill"} + args, &out, &errors, home.path());
+        };
+        QCOMPARE(run({"install", "--help"}), 0);
+        QVERIFY(out.contains("omari skill [install]"));
+        QCOMPARE(run({"install", "extra"}), 1);
+        QVERIFY(!errors.isEmpty());
+        QCOMPARE(run({"--json"}), 0);
+        const QString text = QJsonDocument::fromJson(out).object()["skill"].toString();
+        QVERIFY(text.contains("name: omari"));
+        QVERIFY(!QFile::exists(file));
+
+        QCOMPARE(run({"install", "--json"}), 0);
+        const auto installed = QJsonDocument::fromJson(out).object();
+        QCOMPARE(installed["file"].toString(), file);
+        QVERIFY(installed["link"].isNull());
+        QFile skill(file);
+        QVERIFY(skill.open(QIODevice::ReadOnly));
+        QCOMPARE(skill.readAll(), text.toUtf8());
+        skill.close();
+        QVERIFY(QDir().mkpath(home.filePath(".claude")));
+        for (int i = 0; i < 2; ++i) {
+            QCOMPARE(run({"--json", "install"}), 0);
+            QCOMPARE(QJsonDocument::fromJson(out).object()["link"].toString(), link);
+            QCOMPARE(QFileInfo(link).symLinkTarget(), QFileInfo(file).absolutePath());
+        }
+
+        // A link managed by the user is left untouched, even when broken.
+        const QString other = home.filePath("other");
+        QVERIFY(QFile::remove(link));
+        QVERIFY(QFile::link(other, link));
+        QVERIFY(write(file, "keep"));
+        QCOMPARE(run({"install"}), 1);
+        QCOMPARE(QFileInfo(link).symLinkTarget(), other);
+        QVERIFY(skill.open(QIODevice::ReadOnly));
+        QCOMPARE(skill.readAll(), QByteArray("keep"));
+        skill.close();
+        QVERIFY(QFile::remove(link));
+        QVERIFY(QFile::remove(file));
+        QVERIFY(QFile::link(other, file));
+        QCOMPARE(run({"install"}), 1);
+        QVERIFY(!QFile::exists(other));
     }
 
     void commandsNeedNoDisplay() {

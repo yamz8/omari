@@ -1047,38 +1047,54 @@ int registerScans(const QStringList &arguments) {
 
 // As Hype does: one shared copy, linked into Claude Code, found directly by Codex.
 int skill(const QStringList &arguments) {
+    QCommandLineParser parser;
+    parser.setApplicationDescription("Print the skill for coding agents, or install it in ~/.agents/skills/omari "
+                                     "and link it for Claude Code.");
+    parser.addHelpOption();
+    parser.addOption({"json", "Print JSON"});
+    if (helped(parser, arguments, "skill [install]"))
+        return 0;
+    const QStringList args = parser.positionalArguments();
+    if (!args.isEmpty() && args != QStringList{"install"})
+        return fail("Use omari skill to print the skill, or omari skill install.");
+
     QFile bundled(":/skill.md");
     if (!bundled.open(QIODevice::ReadOnly))
-        return 1;
+        return fail("Could not read the bundled skill.");
     const QByteArray text = bundled.readAll();
-    if (arguments.size() < 3) {
-        fputs(text.constData(), stdout);
+    if (args.isEmpty()) {
+        if (parser.isSet("json"))
+            print(QJsonObject{{"skill", QString::fromUtf8(text)}});
+        else
+            fputs(text.constData(), stdout);
         return 0;
     }
-    if (arguments.at(2) == "--help" || arguments.at(2) == "-h") {
-        print(stdout, "Usage: omari skill [install]\n\nPrints the skill that tells a coding agent how to use omari, or with install\n"
-                      "writes it to ~/.agents/skills/omari and links it for Claude Code.");
-        return 0;
-    }
-    if (arguments.at(2) != "install")
-        return fail("Use omari skill to print the skill, or omari skill install.");
+
     const QDir home = QDir::home();
     const QString directory = home.filePath(".agents/skills/omari");
-    QSaveFile file(directory + "/SKILL.md");
-    if (!QDir().mkpath(directory) || !file.open(QIODevice::WriteOnly) || file.write(text) < 0 || !file.commit())
-        return fail("Could not write " + file.fileName());
-    print(stdout, "Installed " + file.fileName());
-    if (!home.exists(".claude"))
-        return 0;
+    const bool claude = home.exists(".claude");
     const QString link = home.filePath(".claude/skills/omari");
     const QFileInfo existing(link);
-    if (existing.isSymLink())
-        QFile::remove(link);
-    else if (existing.exists())
-        return fail(link + " exists and is not a link; leaving it alone.");
-    if (!home.mkpath(".claude/skills") || !QFile::link("../../.agents/skills/omari", link))
+    // A previous install already has the right link. Leave any other
+    // destination alone, including a dangling link to a different skill.
+    if (claude && (existing.exists() || existing.isSymLink()) && existing.symLinkTarget() != directory)
+        return fail(link + " already points elsewhere or is not a link. Leaving it alone.");
+    QSaveFile file(directory + "/SKILL.md");
+    file.setDirectWriteFallback(false);
+    if (QFileInfo(directory).isSymLink() || QFileInfo(file.fileName()).isSymLink()
+        || !QDir().mkpath(directory) || !file.open(QIODevice::WriteOnly)
+        || file.write(text) != text.size() || !file.commit())
+        return fail("Could not write " + file.fileName());
+    if (claude && !existing.isSymLink()
+        && (!home.mkpath(".claude/skills") || !QFile::link("../../.agents/skills/omari", link)))
         return fail("Could not link " + link);
-    print(stdout, "Linked " + link);
+    if (parser.isSet("json")) {
+        print(QJsonObject{{"file", file.fileName()}, {"link", claude ? QJsonValue(link) : QJsonValue::Null}});
+    } else {
+        print(stdout, "Installed " + file.fileName());
+        if (claude)
+            print(stdout, "Linked " + link);
+    }
     return 0;
 }
 
