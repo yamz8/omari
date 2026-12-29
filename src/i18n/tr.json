@@ -243,6 +243,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O, bununla karşılaştırmak için ikinci bir tarama açar",
   "Shift+drag": "Shift+sürükle",
   "Shortcuts": "Kısayollar",
+  "Show or hide the shortcuts": "Kısayolları göster veya gizle",
   "Showing %Ln saved measurements": {
     "one": "%Ln kayıtlı ölçüm gösteriliyor",
     "other": "%Ln kayıtlı ölçüm gösteriliyor"

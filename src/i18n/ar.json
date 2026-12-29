@@ -287,6 +287,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O لفتح فحص ثانٍ للمقارنة بهذا الفحص",
   "Shift+drag": "Shift+سحب",
   "Shortcuts": "الاختصارات",
+  "Show or hide the shortcuts": "إظهار الاختصارات أو إخفاؤها",
   "Showing %Ln saved measurements": {
     "zero": "يُعرض %Ln قياس محفوظ",
     "one": "يُعرض قياس محفوظ واحد",

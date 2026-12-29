@@ -265,6 +265,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O otevře druhý sken k porovnání s tímto",
   "Shift+drag": "Shift+tažení",
   "Shortcuts": "Zkratky",
+  "Show or hide the shortcuts": "Zobrazit nebo skrýt zkratky",
   "Showing %Ln saved measurements": {
     "one": "Zobrazeno %Ln uložené měření",
     "few": "Zobrazena %Ln uložená měření",

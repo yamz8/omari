@@ -243,6 +243,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O åpner en skanning til å sammenligne denne med",
   "Shift+drag": "Shift+dra",
   "Shortcuts": "Snarveier",
+  "Show or hide the shortcuts": "Vis eller skjul snarveiene",
   "Showing %Ln saved measurements": {
     "one": "Viser %Ln lagret måling",
     "other": "Viser %Ln lagrede målinger"

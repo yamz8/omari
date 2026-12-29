@@ -215,7 +215,7 @@ int main(int argc, char *argv[]) {
     key(Qt::Key_D);
     key(Qt::Key_D);
 
-    QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
+    key(Qt::Key_F1);
     QTest::qWait(60);
     shot("shortcuts");
     for (const char c : {'f', 'i', 't'})
@@ -223,7 +223,7 @@ int main(int argc, char *argv[]) {
     shot("shortcuts-search");
     key(Qt::Key_Escape);
     window->resize(720, 600);
-    QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
+    key(Qt::Key_F1);
     QTest::qWait(60);
     shot("shortcuts-smallest");
     key(Qt::Key_Escape);
@@ -238,7 +238,7 @@ int main(int argc, char *argv[]) {
     shot("light-single");
     key(Qt::Key_V);
     shot("light-three");
-    QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
+    key(Qt::Key_F1);
     QTest::qWait(60);
     shot("light-shortcuts");
     key(Qt::Key_Escape);
@@ -251,7 +251,7 @@ int main(int argc, char *argv[]) {
     key(Qt::Key_G);
     shot("german-three");
     key(Qt::Key_Escape);
-    QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
+    key(Qt::Key_F1);
     QTest::qWait(60);
     shot("german-shortcuts");
     key(Qt::Key_Escape);
@@ -262,7 +262,7 @@ int main(int argc, char *argv[]) {
     wait([&] { return backend.property("secondLoaded").toBool(); });
     key(Qt::Key_D);
     shot("arabic-overlay");
-    QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
+    key(Qt::Key_F1);
     QTest::qWait(60);
     shot("arabic-shortcuts");
     key(Qt::Key_Escape);
@@ -276,7 +276,7 @@ int main(int argc, char *argv[]) {
     key(Qt::Key_D, Qt::ShiftModifier);
     key(Qt::Key_V);
     shot("large-text-three");
-    QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
+    key(Qt::Key_F1);
     QTest::qWait(60);
     shot("large-text-shortcuts");
     key(Qt::Key_Escape);
@@ -323,7 +323,7 @@ int main(int argc, char *argv[]) {
     rested();
     shot("solid-cut-moved");
     key(Qt::Key_1);
-    QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
+    key(Qt::Key_F1);
     QTest::qWait(60);
     shot("solid-shortcuts");
     key(Qt::Key_Escape);

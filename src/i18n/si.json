@@ -243,6 +243,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O මගින් මෙය සමඟ සැසඳීමට දෙවන ස්කෑනයක් විවෘත වේ",
   "Shift+drag": "Shift+අදින්න",
   "Shortcuts": "කෙටිමං",
+  "Show or hide the shortcuts": "කෙටිමං පෙන්වන්න හෝ සඟවන්න",
   "Showing %Ln saved measurements": {
     "one": "සුරැකි මිනුම් %Ln පෙන්වයි",
     "other": "සුරැකි මිනුම් %Ln පෙන්වයි"

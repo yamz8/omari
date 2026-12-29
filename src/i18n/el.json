@@ -243,6 +243,7 @@
   "Shift+O opens a second scan to compare with this one": "Το Shift+O ανοίγει μια δεύτερη εξέταση για σύγκριση με αυτήν",
   "Shift+drag": "Shift+σύρσιμο",
   "Shortcuts": "Συντομεύσεις",
+  "Show or hide the shortcuts": "Εμφάνιση ή απόκρυψη των συντομεύσεων",
   "Showing %Ln saved measurements": {
     "one": "Εμφανίζεται %Ln αποθηκευμένη μέτρηση",
     "other": "Εμφανίζονται %Ln αποθηκευμένες μετρήσεις"
