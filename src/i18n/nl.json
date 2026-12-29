@@ -243,7 +243,6 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O opent een tweede scan om met deze te vergelijken",
   "Shift+drag": "Shift+sleep",
   "Shortcuts": "Sneltoetsen",
-  "Show or hide the shortcuts": "Toon of verberg de sneltoetsen",
   "Showing %Ln saved measurements": {
     "one": "%Ln opgeslagen meting getoond",
     "other": "%Ln opgeslagen metingen getoond"

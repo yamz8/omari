@@ -243,7 +243,6 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O para magbukas ng ikalawang scan na ihahambing sa scan na ito",
   "Shift+drag": "Shift+drag",
   "Shortcuts": "Mga shortcut",
-  "Show or hide the shortcuts": "Ipakita o itago ang mga shortcut",
   "Showing %Ln saved measurements": {
     "one": "Ipinapakita ang %Ln naka-save na sukat",
     "other": "Ipinapakita ang %Ln na naka-save na sukat"

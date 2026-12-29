@@ -74,6 +74,11 @@ bool rested(QQuickWindow *window) {
     return QTest::qWaitFor([window] { return !window->property("gliding").toBool(); });
 }
 
+// Opens the list of shortcuts, which no key does.
+void openHelp(QQuickWindow *window) {
+    QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
+}
+
 // A hyprctl that answers with response.json beside it and counts its calls.
 QString fakeHyprctl(const QString &directory) {
     const QString command = directory + "/hyprctl";
@@ -3270,7 +3275,7 @@ private slots:
         QCOMPARE(plain(item(window->contentItem(), "name")->property("text").toString()), QString("FLAIR"));
 
         auto *help = window->findChild<QObject *>("help");
-        QTest::keyClick(window, '?');
+        openHelp(window);
         QTRY_VERIFY(help->property("opened").toBool());
         // A Material popup animates out: `opened` drops at once, `visible` after.
         QTest::keyClick(window, Qt::Key_Escape);
@@ -5590,11 +5595,11 @@ private slots:
         auto *view = item(content, "helpView");
         QVERIFY(view);
         auto open = [&] {
-            QTest::keyClick(window, '?');
+            openHelp(window);
             QTRY_VERIFY(help->property("opened").toBool());
         };
         auto close = [&] {
-            QTest::keyClick(window, '?');
+            QTest::keyClick(window, Qt::Key_Escape);
             QTRY_VERIFY(!help->property("visible").toBool());
         };
         // The whole popup is inside the window, and nothing in it scrolls.
@@ -6059,7 +6064,7 @@ private slots:
         QVERIFY(text("fit").startsWith("Fitted by the pictures: moved "));
 
         // The shortcuts list it.
-        QTest::keyClick(window, '?');
+        openHelp(window);
         auto *help = window->findChild<QObject *>("help");
         QTRY_VERIFY(help->property("opened").toBool());
         std::function<bool(QQuickItem *)> lists = [&](QQuickItem *from) {
@@ -6070,7 +6075,7 @@ private slots:
             return false;
         };
         QVERIFY(lists(help->property("contentItem").value<QQuickItem *>()));
-        QTest::keyClick(window, '?');
+        QTest::keyClick(window, Qt::Key_Escape);
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
@@ -7509,22 +7514,30 @@ private slots:
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
-    void theShortcutsAreAlwaysPointedTo() {
-        // With no scan open, and beside the slider once one is.
+    void theShortcutsArePointedToUntilAScanIsOpen() {
+        // With no scan open a click on the hint shows them. Once one is, the
+        // bar is left to the scan. ? does nothing in either.
         Shown empty(QByteArray("not a scan"));
         QVERIFY(empty.window && QTest::qWaitForWindowExposed(empty.window));
-        QTRY_VERIFY(empty.find("emptyShortcutsHint")->isVisible());
+        QQuickItem *hint = empty.find("emptyShortcutsHint");
+        QTRY_VERIFY(hint->isVisible());
+        QVERIFY(rested(empty.window));
+        auto *help = empty.window->findChild<QObject *>("help");
+        QVERIFY(help && !help->property("opened").toBool());
+        QTest::keyClick(empty.window, Qt::Key_Question);
+        QTest::qWait(100);
+        QVERIFY(!help->property("visible").toBool());
+        QTest::mouseClick(empty.window, Qt::LeftButton, {}, hint->mapToScene(QPointF(hint->width() / 2, hint->height() / 2)).toPoint());
+        QTRY_VERIFY(help->property("opened").toBool());
         Shown shown(nifti(true));
         QVERIFY(shown.ready());
-        QQuickItem *hint = shown.find("shortcutsHint");
-        shown.window->resize(1100, 760);
-        QTRY_VERIFY(hint->isVisible() && hint->width() > 50);
-        shown.window->resize(561, 583);
-        QTRY_VERIFY(hint->isVisible() && hint->width() < 30);
-        auto *help = shown.window->findChild<QObject *>("help");
+        QTRY_VERIFY(!shown.find("emptyShortcutsHint")->isVisible());
+        QVERIFY(!shown.find("shortcutsHint"));
+        help = shown.window->findChild<QObject *>("help");
         QVERIFY(help && !help->property("opened").toBool());
-        QTest::mouseClick(shown.window, Qt::LeftButton, {}, hint->mapToScene(QPointF(hint->width() / 2, hint->height() / 2)).toPoint());
-        QTRY_VERIFY(help->property("opened").toBool());
+        QTest::keyClick(shown.window, Qt::Key_Question);
+        QTest::qWait(100);
+        QVERIFY(!help->property("visible").toBool());
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
@@ -8057,7 +8070,7 @@ private slots:
         QQuickItem *searchHint = item(content, "helpSearchHint");
         QVERIFY(search && searchHint);
         auto open = [&] {
-            QTest::keyClick(shown.window, '?');
+            openHelp(shown.window);
             return QTest::qWaitFor([&] { return help->property("opened").toBool(); }, 2000);
         };
         auto closed = [&] { return QTest::qWaitFor([&] { return !help->property("visible").toBool(); }, 2000); };
@@ -8189,18 +8202,14 @@ private slots:
         QTest::qWait(100);
         QVERIFY(help->property("opened").toBool());
 
-        // With something typed, ? is typed too; Escape closes the sheet.
-        QTest::keyClick(shown.window, '?');
+        // A ? is typed like any other character; Escape closes the sheet.
+        QTest::keyClick(shown.window, Qt::Key_Question);
         QCOMPARE(search->property("text").toString(), QString("zzz?"));
         QVERIFY(help->property("opened").toBool());
         QTest::keyClick(shown.window, Qt::Key_Escape);
         QVERIFY(closed());
-        // With nothing typed, ? closes it as it opened it.
-        QVERIFY(open());
-        QTest::keyClick(shown.window, '?');
-        QVERIFY(closed());
 
-        // After a search closed with Escape, ? opens it again, empty: once
+        // After a search closed with Escape, it opens again, empty: once
         // it has gone, and in a smaller window too.
         QVERIFY(open());
         type("fit");
@@ -8213,11 +8222,11 @@ private slots:
         QCOMPARE(search->property("text").toString(), QString());
         QVERIFY(search->hasActiveFocus());
         QVERIFY(shows("Quit"));
-        // A ? that comes at once, while the sheet is still going, may be
-        // lost with it; the next one opens it, empty, all the same.
+        // Opening it at once, while the sheet is still going, may be lost
+        // with it; the next time opens it, empty, all the same.
         type("fit");
         QTest::keyClick(shown.window, Qt::Key_Escape);
-        QTest::keyClick(shown.window, '?');
+        openHelp(shown.window);
         const bool atOnce = QTest::qWaitFor([&] { return help->property("opened").toBool(); }, 1000);
         if (!atOnce) {
             QVERIFY(closed());
@@ -8236,7 +8245,7 @@ private slots:
         auto *help = shown.window->findChild<QObject *>("help");
         QVERIFY(help);
         auto search = [&](const QString &keys) {
-            QTest::keyClick(shown.window, '?');
+            openHelp(shown.window);
             QTRY_VERIFY(help->property("opened").toBool());
             for (const QChar key : keys)
                 QTest::keyClick(shown.window, key.toLatin1());
@@ -8558,7 +8567,7 @@ private slots:
                 QTest::keyClick(shown.window, c.toLatin1());
         };
         auto open = [&] {
-            QTest::keyClick(shown.window, '?');
+            openHelp(shown.window);
             return QTest::qWaitFor([&] { return help->property("opened").toBool(); }, 2000);
         };
         auto closed = [&] { return QTest::qWaitFor([&] { return !help->property("visible").toBool(); }, 2000); };
@@ -8638,7 +8647,7 @@ private slots:
 
     void theCurveIsOnlyForATimeSeries() {
         auto typed = [](Shown &shown, QObject *help) {
-            QTest::keyClick(shown.window, '?');
+            openHelp(shown.window);
             if (!QTest::qWaitFor([&] { return help->property("opened").toBool(); }, 2000))
                 return -1;
             for (const char c : QByteArray("across"))
@@ -8893,7 +8902,7 @@ private slots:
         QVERIFY(shown.ready());
         auto *help = shown.window->findChild<QObject *>("help");
         QVERIFY(help);
-        QTest::keyClick(shown.window, '?');
+        openHelp(shown.window);
         QTRY_VERIFY(help->property("opened").toBool());
         QTest::keyClick(shown.window, 's');
         const int found = int(help->property("found").toList().size());
@@ -9832,7 +9841,7 @@ private slots:
             }
             return nullptr;
         };
-        QTest::keyClick(shown.window, '?');
+        openHelp(shown.window);
         QTRY_VERIFY(help->property("opened").toBool());
         // With the other measuring tools, under its keys.
         QQuickItem *row = saying(content, "Measure the volume of what you click");
@@ -10597,12 +10606,10 @@ private slots:
         shown.window->resize(shown.window->minimumSize());
         QVERIFY(rested(shown.window));
         QQuickItem *position = shown.find("position");
-        QQuickItem *hint = shown.find("shortcutsHint");
-        QVERIFY(position && hint);
+        QVERIFY(position);
         auto scene = [](QQuickItem *it) { return it->mapRectToScene(QRectF(0, 0, it->width(), it->height())); };
         QTRY_VERIFY(scene(choices[0]).left() >= scene(position).right());
-        QVERIFY(scene(choices[2]).right() <= scene(hint).left());
-        QVERIFY(scene(hint).right() <= shown.window->width());
+        QVERIFY(scene(choices[2]).right() <= shown.window->width());
     }
 
     void theScanIn3DHasThePlanesBesideIt() {
@@ -10916,7 +10923,7 @@ private slots:
             return row && row->isVisible();
         };
         auto open = [&] {
-            QTest::keyClick(shown.window, '?');
+            openHelp(shown.window);
             return QTest::qWaitFor([&] { return help->property("opened").toBool(); }, 2000);
         };
         auto closed = [&] { return QTest::qWaitFor([&] { return !help->property("visible").toBool(); }, 2000); };

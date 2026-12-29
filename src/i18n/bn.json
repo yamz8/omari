@@ -243,7 +243,6 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O এই স্ক্যানের সঙ্গে তুলনার জন্য দ্বিতীয় স্ক্যান খোলে",
   "Shift+drag": "Shift+টানুন",
   "Shortcuts": "শর্টকাট",
-  "Show or hide the shortcuts": "শর্টকাট দেখান বা লুকান",
   "Showing %Ln saved measurements": {
     "one": "%Lnটি সংরক্ষিত পরিমাপ দেখানো হচ্ছে",
     "other": "%Lnটি সংরক্ষিত পরিমাপ দেখানো হচ্ছে"

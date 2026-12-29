@@ -2,7 +2,7 @@
 
 ![Omari showing a T1 head scan in 3D from behind, cut open through a tumor whose measured volume, about 87.2 cm³, is tinted yellow on the cut faces, with the axial, coronal and sagittal planes beside it and the volume outlined in each](docs/screenshot.png)
 
-A viewer for MRI scans on [Omarchy](https://omarchy.org). It opens a scan and shows it in the axial, coronal and sagittal planes, one at a time or all three together, linked through one point, and in 3D, cut open at that point. You walk through the slices, adjust brightness and contrast, zoom in, and read the value of any voxel, and in a time series how that value changes from one volume to the next. You measure distances, angles, the values inside a region, and the volume of something from a click inside it, and the measurements stay on the scan while you look around. A second scan of the same patient opens beside the first or over it, lined up through where each lies in the patient, and `F` fits it to the first by the pictures when the patient moved between the two. `I` shows what the file says about the scan. There is a key for every tool, and `?` shows them all. Omari never changes your scans: the only file it writes beside one is its measurements, and only when you press `Ctrl+S`.
+A viewer for MRI scans on [Omarchy](https://omarchy.org). It opens a scan and shows it in the axial, coronal and sagittal planes, one at a time or all three together, linked through one point, and in 3D, cut open at that point. You walk through the slices, adjust brightness and contrast, zoom in, and read the value of any voxel, and in a time series how that value changes from one volume to the next. You measure distances, angles, the values inside a region, and the volume of something from a click inside it, and the measurements stay on the scan while you look around. A second scan of the same patient opens beside the first or over it, lined up through where each lies in the patient, and `F` fits it to the first by the pictures when the patient moved between the two. `I` shows what the file says about the scan. There is a key for every tool. Omari never changes your scans: the only file it writes beside one is its measurements, and only when you press `Ctrl+S`.
 
 Omari is for looking at scans, not for diagnosis.
 
@@ -41,7 +41,7 @@ Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't r
 
 ## Shortcuts
 
-`?` shows them all in the window. Type to search, then press `Return` to run the chosen action. If a row lists several keys, type the exact shortcut to pick one. For example, `End` goes to the last slice and `Shift+E` saves an annotated picture.
+A click on **Shortcuts**, while no scan is open, shows them all in the window. Type to search, then press `Return` to run the chosen action. If a row lists several keys, type the exact shortcut to pick one. For example, `End` goes to the last slice and `Shift+E` saves an annotated picture.
 
 **Scan**
 
@@ -110,7 +110,6 @@ Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't r
 
 | Key | Action |
 | --- | --- |
-| `?` | Show or hide the shortcuts |
 | `Q` | Quit (asking first when measurements aren't saved) |
 
 Moving the pointer over the slice shows the voxel under it and its value, and with a second scan open, the second's value there too.

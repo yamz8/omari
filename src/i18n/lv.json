@@ -254,7 +254,6 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O atver otru izmeklējumu salīdzināšanai ar šo",
   "Shift+drag": "Shift+vilkt",
   "Shortcuts": "Īsinājumtaustiņi",
-  "Show or hide the shortcuts": "Rādīt vai slēpt īsinājumtaustiņus",
   "Showing %Ln saved measurements": {
     "zero": "Tiek rādīti %Ln saglabāto mērījumu",
     "one": "Tiek rādīts %Ln saglabātais mērījums",

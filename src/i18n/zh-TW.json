@@ -232,7 +232,6 @@
   "Shift+O opens a second scan to compare with this one": "按 Shift+O 開啟第二個掃描，與此掃描比較",
   "Shift+drag": "Shift+拖曳",
   "Shortcuts": "快速鍵",
-  "Show or hide the shortcuts": "顯示或隱藏快速鍵",
   "Showing %Ln saved measurements": {
     "other": "正在顯示 %Ln 項已儲存的測量結果"
   },

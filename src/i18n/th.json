@@ -232,7 +232,6 @@
   "Shift+O opens a second scan to compare with this one": "กด Shift+O เพื่อเปิดภาพสแกนที่สองมาเปรียบเทียบกับภาพนี้",
   "Shift+drag": "Shift+ลาก",
   "Shortcuts": "ปุ่มลัด",
-  "Show or hide the shortcuts": "แสดงหรือซ่อนปุ่มลัด",
   "Showing %Ln saved measurements": {
     "other": "กำลังแสดงผลการวัดที่บันทึกไว้ %Ln รายการ"
   },
