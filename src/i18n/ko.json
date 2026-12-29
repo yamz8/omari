@@ -232,6 +232,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O로 이 스캔과 비교할 두 번째 스캔 열기",
   "Shift+drag": "Shift+끌기",
   "Shortcuts": "단축키",
+  "Show or hide the shortcuts": "단축키 표시 또는 숨기기",
   "Showing %Ln saved measurements": {
     "other": "저장된 측정값 %Ln개 표시 중"
   },

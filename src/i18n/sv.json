@@ -243,6 +243,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O öppnar en andra undersökning att jämföra den här med",
   "Shift+drag": "Shift+dra",
   "Shortcuts": "Kortkommandon",
+  "Show or hide the shortcuts": "Visa eller dölj kortkommandona",
   "Showing %Ln saved measurements": {
     "one": "Visar %Ln sparad mätning",
     "other": "Visar %Ln sparade mätningar"

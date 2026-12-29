@@ -243,6 +243,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O отваря второ изследване за сравнение с това",
   "Shift+drag": "Shift+влачене",
   "Shortcuts": "Клавишни комбинации",
+  "Show or hide the shortcuts": "Показване или скриване на клавишните комбинации",
   "Showing %Ln saved measurements": {
     "one": "Показва се %Ln запазено измерване",
     "other": "Показват се %Ln запазени измервания"

@@ -243,6 +243,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O इस स्कैन से तुलना के लिए दूसरा स्कैन खोलता है",
   "Shift+drag": "Shift+खींचें",
   "Shortcuts": "शॉर्टकट",
+  "Show or hide the shortcuts": "शॉर्टकट दिखाएँ या छिपाएँ",
   "Showing %Ln saved measurements": {
     "one": "%Ln सहेजा गया माप दिखाया जा रहा है",
     "other": "%Ln सहेजे गए माप दिखाए जा रहे हैं"

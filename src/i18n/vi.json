@@ -232,6 +232,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O để mở ảnh chụp thứ hai và so sánh với ảnh này",
   "Shift+drag": "Shift+kéo",
   "Shortcuts": "Phím tắt",
+  "Show or hide the shortcuts": "Hiện hoặc ẩn phím tắt",
   "Showing %Ln saved measurements": {
     "other": "Đang hiện %Ln số đo đã lưu"
   },

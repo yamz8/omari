@@ -265,6 +265,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O открывает второй снимок для сравнения с этим",
   "Shift+drag": "Shift+тянуть",
   "Shortcuts": "Горячие клавиши",
+  "Show or hide the shortcuts": "Показать или скрыть горячие клавиши",
   "Showing %Ln saved measurements": {
     "one": "Показано %Ln сохранённое измерение",
     "few": "Показано %Ln сохранённых измерения",

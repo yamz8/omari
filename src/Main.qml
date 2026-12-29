@@ -43,7 +43,7 @@ ApplicationWindow {
     // What was just saved, shown for a few seconds.
     property string notice: ""
     // How to use what was just chosen, said for a few seconds in the corner
-    // and then left to the list of shortcuts.
+    // and then left to the list of shortcuts (F1).
     property string hint: ""
     // Whether a second scan was open, to tell one opening from one changing,
     // and whether the three planes have been explained.
@@ -685,6 +685,7 @@ ApplicationWindow {
     // these only ever act on the scan.
     readonly property bool viewing: backend.loaded
 
+    Shortcut { sequence: "F1"; onActivated: help.open() }
     Shortcut { sequence: "Q"; onActivated: win.close() }
     Shortcut { sequence: "O"; onActivated: win.whenSaved(() => backend.chooseScan()) }
     Shortcut { sequence: "Ctrl+S"; enabled: win.viewing; onActivated: win.saveMeasurements(null) }
@@ -1708,21 +1709,34 @@ ApplicationWindow {
         }
     }
 
-    // Leads to the list of every key, while no scan is open.
+    // The one key that leads to all the others, shown while no scan is
+    // open, and a button for whoever reaches for the mouse.
     component ShortcutsHint: Item {
         id: hint
-        implicitWidth: hintLabel.implicitWidth
+        implicitWidth: hintRow.implicitWidth
         implicitHeight: Math.round(32 * win.em)
         opacity: hintArea.containsMouse ? 1 : 0.7
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("Shortcuts")
         Accessible.onPressAction: help.open()
 
-        Label {
-            id: hintLabel
+        Row {
+            id: hintRow
             anchors.verticalCenter: parent.verticalCenter
-            text: qsTr("Shortcuts")
-            color: theme.foreground
+            spacing: 8
+            Rectangle {
+                width: hintKey.implicitWidth + 12
+                height: Math.round(22 * win.em)
+                radius: Math.min(4, theme.radius)
+                color: "transparent"
+                border.color: theme.foreground
+                Label { id: hintKey; anchors.centerIn: parent; text: "F1"; color: theme.foreground }
+            }
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Shortcuts")
+                color: theme.foreground
+            }
         }
         MouseArea {
             id: hintArea

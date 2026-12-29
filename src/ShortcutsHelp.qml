@@ -197,6 +197,7 @@ Popup {
             { keys: "Ctrl+S", action: qsTr("Save the measurements beside the scan"), on: () => host.viewing, run: () => host.saveMeasurements(null) }
         ] },
         { title: qsTr("App"), rows: [
+            { keys: "F1", action: qsTr("Show or hide the shortcuts"), run: () => {} },
             { keys: "Q", action: qsTr("Quit"), run: () => host.close() }
         ] }
     ]
@@ -271,6 +272,9 @@ Popup {
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                     panel.run()
+                    event.accepted = true
+                } else if (event.key === Qt.Key_F1) {
+                    panel.close()
                     event.accepted = true
                 } else if (search.text === "" && event.key === Qt.Key_Home) {
                     flick.contentY = 0

@@ -232,6 +232,7 @@
   "Shift+O opens a second scan to compare with this one": "按 Shift+O 打开第二个扫描，与此扫描比较",
   "Shift+drag": "Shift+拖动",
   "Shortcuts": "快捷键",
+  "Show or hide the shortcuts": "显示或隐藏快捷键",
   "Showing %Ln saved measurements": {
     "other": "正在显示 %Ln 项已保存的测量结果"
   },

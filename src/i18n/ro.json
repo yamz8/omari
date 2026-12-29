@@ -254,6 +254,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O deschide o a doua scanare pentru comparație cu aceasta",
   "Shift+drag": "Shift+tragere",
   "Shortcuts": "Scurtături",
+  "Show or hide the shortcuts": "Afișați sau ascundeți scurtăturile",
   "Showing %Ln saved measurements": {
     "one": "Se afișează %Ln măsurătoare salvată",
     "few": "Se afișează %Ln măsurători salvate",

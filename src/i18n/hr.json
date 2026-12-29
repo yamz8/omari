@@ -254,6 +254,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O otvara drugu snimku za usporedbu s ovom",
   "Shift+drag": "Shift+povuci",
   "Shortcuts": "Prečaci",
+  "Show or hide the shortcuts": "Prikaži ili sakrij prečace",
   "Showing %Ln saved measurements": {
     "one": "Prikazano %Ln spremljeno mjerenje",
     "few": "Prikazana %Ln spremljena mjerenja",

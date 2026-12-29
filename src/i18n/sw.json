@@ -243,6 +243,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O hufungua skani ya pili ya kulinganisha na hii",
   "Shift+drag": "Shift+buruta",
   "Shortcuts": "Njia za mkato",
+  "Show or hide the shortcuts": "Onyesha au ficha njia za mkato",
   "Showing %Ln saved measurements": {
     "one": "Inaonyesha kipimo %Ln kilichohifadhiwa",
     "other": "Inaonyesha vipimo %Ln vilivyohifadhiwa"

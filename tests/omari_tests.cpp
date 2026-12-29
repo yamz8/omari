@@ -74,9 +74,9 @@ bool rested(QQuickWindow *window) {
     return QTest::qWaitFor([window] { return !window->property("gliding").toBool(); });
 }
 
-// Opens the list of shortcuts, which no key does.
+// Opens the list of shortcuts.
 void openHelp(QQuickWindow *window) {
-    QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
+    QTest::keyClick(window, Qt::Key_F1);
 }
 
 // A hyprctl that answers with response.json beside it and counts its calls.
@@ -7516,7 +7516,8 @@ private slots:
 
     void theShortcutsArePointedToUntilAScanIsOpen() {
         // With no scan open a click on the hint shows them. Once one is, the
-        // bar is left to the scan. ? does nothing in either.
+        // bar is left to the scan. F1 shows and hides them in either, and
+        // ? does nothing.
         Shown empty(QByteArray("not a scan"));
         QVERIFY(empty.window && QTest::qWaitForWindowExposed(empty.window));
         QQuickItem *hint = empty.find("emptyShortcutsHint");
@@ -7538,6 +7539,15 @@ private slots:
         QTest::keyClick(shown.window, Qt::Key_Question);
         QTest::qWait(100);
         QVERIFY(!help->property("visible").toBool());
+        // F1 puts them away too, with something typed as without.
+        for (const bool typed : {false, true}) {
+            openHelp(shown.window);
+            QTRY_VERIFY(help->property("opened").toBool());
+            if (typed)
+                QTest::keyClick(shown.window, 'q');
+            QTest::keyClick(shown.window, Qt::Key_F1);
+            QTRY_VERIFY(!help->property("visible").toBool());
+        }
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 

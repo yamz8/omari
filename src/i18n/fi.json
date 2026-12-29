@@ -243,6 +243,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O avaa toisen kuvauksen tähän verrattavaksi",
   "Shift+drag": "Shift+veto",
   "Shortcuts": "Pikanäppäimet",
+  "Show or hide the shortcuts": "Näytä tai piilota pikanäppäimet",
   "Showing %Ln saved measurements": {
     "one": "Näytetään %Ln tallennettu mittaus",
     "other": "Näytetään %Ln tallennettua mittausta"

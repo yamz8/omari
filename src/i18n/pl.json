@@ -265,6 +265,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O otwiera drugie badanie do porównania z tym",
   "Shift+drag": "Shift+ciągnij",
   "Shortcuts": "Skróty",
+  "Show or hide the shortcuts": "Pokaż lub ukryj skróty",
   "Showing %Ln saved measurements": {
     "one": "Pokazano %Ln zapisany pomiar",
     "few": "Pokazano %Ln zapisane pomiary",

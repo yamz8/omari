@@ -116,14 +116,6 @@ int main(int argc, char *argv[]) {
     auto wait = [&](auto condition) { return QTest::qWaitFor(condition, 60000); };
 
     still("01-empty");
-    // The list of shortcuts opens from here, while no scan is open.
-    auto *help = window->findChild<QObject *>("help");
-    QMetaObject::invokeMethod(help, "open");
-    QTest::qWait(500);
-    still("21-shortcuts");
-    key(Qt::Key_Escape);
-    if (!wait([&] { return !help->property("visible").toBool(); }))
-        return 1;
 
     backend.openPath(study);
     if (!wait([&] { return backend.loaded(); }))
@@ -447,5 +439,8 @@ int main(int argc, char *argv[]) {
     QTest::mouseMove(window, in(axial, pair.width() * 0.47, pair.height() * 0.42));
     still("20-overlay");
 
+    key(Qt::Key_F1);
+    QTest::qWait(500);
+    still("21-shortcuts");
     return 0;
 }

@@ -243,6 +243,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O opnar aðra myndrannsókn til samanburðar við þessa",
   "Shift+drag": "Shift+draga",
   "Shortcuts": "Flýtilyklar",
+  "Show or hide the shortcuts": "Sýna eða fela flýtilyklana",
   "Showing %Ln saved measurements": {
     "one": "Sýnir %Ln vistaða mælingu",
     "other": "Sýnir %Ln vistaðar mælingar"

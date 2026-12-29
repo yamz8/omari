@@ -243,6 +243,7 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O öffnet eine zweite Aufnahme zum Vergleich mit dieser",
   "Shift+drag": "Shift+Ziehen",
   "Shortcuts": "Tastenkürzel",
+  "Show or hide the shortcuts": "Tastenkürzel ein- oder ausblenden",
   "Showing %Ln saved measurements": {
     "one": "%Ln gespeicherte Messung wird angezeigt",
     "other": "%Ln gespeicherte Messungen werden angezeigt"

@@ -243,6 +243,7 @@
   "Shift+O opens a second scan to compare with this one": "A Shift+O megnyit egy második felvételt, hogy összevesse ezzel",
   "Shift+drag": "Shift+húzás",
   "Shortcuts": "Gyorsbillentyűk",
+  "Show or hide the shortcuts": "Gyorsbillentyűk megjelenítése vagy elrejtése",
   "Showing %Ln saved measurements": {
     "one": "%Ln mentett mérés megjelenítve",
     "other": "%Ln mentett mérés megjelenítve"
