@@ -186,7 +186,13 @@ Side by side, the two panes zoom and move together, a ring marks in each where t
 
 Scans that don't say where they lie are lined up by their centers, and the corner says so, since the centers may not be the same place. Of a time series, the second scan's first volume is compared. If the patient moved between the two, `F` fits the second to the first by the pictures, and `F` again puts it back.
 
-## 16. The shortcuts
+## 16. Ask your agent
+
+`Shift+A`, or the speech bubble in the bar, asks what you want to know about the scan. `Return` opens your default Omarchy agent with the question and with what you are looking at: the scan, the slice, the point, and the second scan if there is one. `Shift+Return` starts a new line. If there are measurements that aren't saved, Omari offers to save them first, since the agent only sees saved ones.
+
+Unless your agent runs on this computer, what it reads goes to its provider, and a scan's files can name the patient.
+
+## 17. The shortcuts
 
 `?` shows every key, grouped by what it acts on. So does a click on **Shortcuts**, at the end of the bar. Type to search them: only the rows that match stay, the arrows move through them, and `Return` does what the chosen row says.
 

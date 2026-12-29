@@ -284,12 +284,25 @@ QVariantList annotationsOn(const Volume &v, int plane, int slice, int volume, co
     return out;
 }
 
+// Whether a detail is about how the scan was made rather than whose it is:
+// those that are, by name, so that one added later is private until it is
+// said not to be. The series' name and protocol are kept, since they say
+// which scan is which.
+bool isAcquisition(const QString &key) {
+    static const QSet<QString> kept{
+        "series-description", "protocol", "modality", "sequence", "tr", "te", "ti", "flip-angle", "echo-train",
+        "averages", "pixel-bandwidth", "slice-thickness", "slice-gap", "field-strength", "coil", "contrast-agent",
+        "body-part", "patient-position", "data-type", "space", "intent", "manufacturer", "model", "left-out"};
+    return kept.contains(key);
+}
+
 int info(const QStringList &arguments) {
     QCommandLineParser parser;
     parser.setApplicationDescription("Describe a scan: its size, voxels, and the series beside it.");
     parser.addHelpOption();
     parser.addPositionalArgument("scan", "A NIfTI file, a DICOM file, or a folder of DICOM files");
     parser.addOption({"series", "The DICOM series to describe, by its id or its number", "id"});
+    parser.addOption({"private", "Leave out who the patient is, when and where they were scanned, and notes"});
     parser.addOption({"json", "Print JSON"});
     if (helped(parser, arguments, "info"))
         return 0;
@@ -300,6 +313,12 @@ int info(const QStringList &arguments) {
     if (!result.volume)
         return fail(reason(result, path));
     const Volume &v = *result.volume;
+    QList<Detail> told = v.details;
+    if (parser.isSet("private"))
+        told.removeIf([](const Detail &detail) { return !isAcquisition(detail.key); });
+    // A DICOM scan's description is its series' name. A NIfTI file's is a
+    // note that anyone may have written anything in.
+    const QString description = parser.isSet("private") && result.seriesId.isEmpty() ? QString() : v.description;
     const QString file = sidecarOf(result, path);
     // As `measurements` counts them: a saved volume that no longer grows
     // as it was saved doesn't fit the scan.
@@ -308,7 +327,7 @@ int info(const QStringList &arguments) {
 
     if (parser.isSet("json")) {
         QJsonObject details;
-        for (const Detail &detail : v.details)
+        for (const Detail &detail : told)
             details.insert(detail.key, detail.value);
         QJsonArray series;
         for (const SeriesInfo &s : result.series) {
@@ -321,7 +340,7 @@ int info(const QStringList &arguments) {
         QJsonArray windows;
         for (const ValueWindow &w : v.windows)
             windows << QJsonObject{{"name", w.name}, {"width", w.width}, {"level", w.level}};
-        print(QJsonObject{{"description", v.description},
+        print(QJsonObject{{"description", description},
                           {"modality", v.modality},
                           {"size", QJsonArray{v.nx, v.ny, v.nz}},
                           {"volumes", v.nt},
@@ -342,8 +361,8 @@ int info(const QStringList &arguments) {
                                                                                        : QJsonValue(saved.error)}}}});
         return 0;
     }
-    if (!v.description.isEmpty())
-        print(stdout, v.description);
+    if (!description.isEmpty())
+        print(stdout, description);
     auto size = [](double mm, bool known) { return known ? QString::number(mm) : QString("?"); };
     print(stdout, QString("%1 x %2 x %3 voxels of %4 x %5 x %6 mm").arg(v.nx).arg(v.ny).arg(v.nz)
                       .arg(size(v.sx, v.sized[0]), size(v.sy, v.sized[1]), size(v.sz, v.sized[2])));
@@ -373,7 +392,7 @@ int info(const QStringList &arguments) {
         print(stdout, "Saved measurements: " + sidecarReason(saved, file));
     else if (saved.exists)
         print(stdout, QString("%1 saved measurements in %2").arg(saved.entries.size()).arg(file));
-    for (const Detail &detail : v.details)
+    for (const Detail &detail : told)
         print(stdout, detail.key + ": " + detail.value);
     return 0;
 }

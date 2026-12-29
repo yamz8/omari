@@ -14,9 +14,12 @@ A scan is a NIfTI file (`.nii`, `.nii.gz`), any DICOM file of a series (the rest
 ```sh
 omari info scan.nii.gz --json
 omari info path/to/study/ --json
+omari info path/to/study/ --private --json
 ```
 
 Gives `description` and `modality` (empty when the file has none), `size` (voxels along x, y, z), `voxel_mm` (null along an axis whose size the file doesn't give), `volumes` (more than 1 for a time series), `slices` per plane, `min` and `max`, the default `window`, `file_windows` (the ranges the file itself asks to be shown with, each a `name`, `width` and `level` for `export --window` and `--level`), and for DICOM every `series` found, with `open` marking the one described. A folder opens on its largest series; pass `--series <id>` for another.
+
+`--private` leaves out who the patient is, the dates, the institution and free notes, and keeps how the scan was made and the series' names. Use it unless the question is about those details.
 
 Scans are turned to the patient: x runs to the left, y to the back, z to the head. `oriented` is false when the file doesn't say how it lies. `origin_mm` is where the centre of voxel 0,0,0 lies in the patient, in millimeters along the same axes (DICOM's LPS), or null when the file doesn't say; without `--json` it is the `Voxel 0,0,0 at` line.
 

@@ -22,6 +22,7 @@ Omari is for looking at scans, not for diagnosis.
 - **Two scans compared.** `Shift+O` opens a second scan (a T2 or FLAIR beside a T1, after contrast beside before), and `Shift+S` takes another series of the same study. `D` shows them side by side, the second over the first, or either alone. The overlay is in color or gray, stronger or fainter, and each scan has its own brightness and contrast. The pointer reads both scans' values at once, and a region gives both scans' numbers. `F` fits the second to the first when the patient moved between them.
 - **Scan details.** `I` shows what the file says about the patient, the study, the acquisition (sequence, TR, TE, flip angle, field strength and so on), the grid and the scanner.
 - **A slice as a picture.** `E` saves the slice as you see it, overlay included, as a PNG with square pixels, and in the 3D view the scan as you have turned it. `Shift+E` saves it to show someone: larger, with its measurements and the letters of the patient's sides drawn on it.
+- **Ask your agent.** `Shift+A` takes a question about the scan and opens your default Omarchy agent with it, along with the scan's path, the slice and the point you are looking at. The agent reads the scan with [Omari's own commands](#from-the-terminal).
 - **In your language.** Omari follows the Omarchy language and theme.
 
 ## What it opens
@@ -110,6 +111,7 @@ Color images, NIfTI-2, big-endian and deflated DICOM, and MPEG or HTJ2K aren't r
 
 | Key | Action |
 | --- | --- |
+| `Shift+A` | Ask your agent about the scan |
 | `?` | Show or hide the shortcuts |
 | `Q` | Quit (asking first when measurements aren't saved) |
 
@@ -128,6 +130,7 @@ With a tool on, a click on a measurement's label or handle selects it, and dragg
 - The curve of a voxel across the volumes is of the first scan. It is as tall as that voxel's own range, so a change of a few units looks as large as a change of hundreds: read the lowest and highest values written beside it.
 - A second scan that is a time series is compared by its first volume.
 - Scans are lined up through where their files say they lie until `F` fits them. The fit is rigid: it moves the second as one piece, so it takes the head to have moved without changing shape. It doesn't follow a brain that changed (swelling, surgery, a growing tumor), the jaw and neck moving apart from the skull, or the stretching that functional and diffusion scans carry along one direction; there it finds the best compromise, which can still be millimeters off in places. On synthetic heads it lands within 1 mm (0.1 to 0.7 mm); look at the overlay to check it before reading anything into the pair.
+- Asking an agent needs Omarchy's `omarchy-agent`. Unless your agent runs on this computer, what it reads goes to its provider: slices, details and file names, which can name the patient. Omari tells it to use `--private` and to leave the scan's files alone, but an agent decides for itself what it reads and does. It sees only measurements you have saved, and what it says of a scan can be wrong, and isn't a diagnosis.
 - Most of the window's text in the 49 languages other than English is machine translated, and nobody who reads scans in them has checked it yet. Corrections are welcome: each language is one file in `src/i18n`.
 
 ## From the terminal
@@ -138,6 +141,7 @@ These commands need no display, take `--json`, and exit 0 or 1 with the reason o
 
 ```sh
 omari info study/                     # size, voxels, values, where it lies, details, every series
+omari info study/ --private           # the same, without who the patient is
 omari export study/ slice.png --plane sagittal --slice 40
 omari export scan.nii.gz measured.png --slice 98 --annotate
 omari export t1.nii.gz overlay.png --overlay flair.nii.gz --opacity 40
@@ -152,7 +156,7 @@ omari skill install                   # teach your coding agents to use them
 
 `omari skill` prints the bundled instructions. `omari skill install` writes them to `~/.agents/skills/omari/SKILL.md` and links that folder under `~/.claude/skills` if you use Claude Code. You can share the whole skills folder or link the Omari folder to an existing directory. The installer leaves a symlinked `SKILL.md` or a conflicting Claude Code entry alone. With `--json`, it reports the `file` path and the `link` path, or `null` when there is no Claude Code folder.
 
-`info` gives where the first voxel lies in the patient and what the file says about the scan, the same details as `I`. `export --annotate` draws the measurements saved beside the scan on the slice, as `Shift+E` does. `export --overlay` draws a second scan over the slice in color, lined up as in the window, and `--register` fits it first, as `F` does. `register` gives the fit: the shift in millimeters and the turn in degrees, as a matrix too, and how alike the two are before and after; it exits 1 when it can't fit them. `render` saves a picture of the scan in 3D, as `4` shows it: seen from `--azimuth` degrees around the patient (0 in front, 90 at the patient's left, 180 behind) and `--elevation` degrees above, cut open at `--point`, or with `--style` `whole`, `see-through` or `cut-see-through`. `--mark` draws the voxels above zero of a second scan, such as a segmentation, in a highlight color; the volumes measured in the window aren't drawn. `stats` measures the voxels inside an ellipse on a slice, given in the slice's pixels. With `--grow x,y,z` it measures a volume instead, grown from that voxel as `Shift+G` grows it from a click, at the threshold it works out or the one `--tolerance` gives, and exits 1 when nothing stands out there. With `--voxel x,y,z` it gives one voxel's value in every volume of a time series, which is what `T` plots. Both take the voxel as the window names the one under the pointer, counted from 1. `measurements` lists what was saved with `Ctrl+S`, its numbers worked out from the scan, and `info` says how many there are. `omari <command> --help` lists every option.
+`info` gives where the first voxel lies in the patient and what the file says about the scan, the same details as `I`. With `--private` it leaves out the patient, the dates, the institution and free notes, and keeps how the scan was made and what its series are called. File names, and a name written into a series' own description, are not hidden. `export --annotate` draws the measurements saved beside the scan on the slice, as `Shift+E` does. `export --overlay` draws a second scan over the slice in color, lined up as in the window, and `--register` fits it first, as `F` does. `register` gives the fit: the shift in millimeters and the turn in degrees, as a matrix too, and how alike the two are before and after; it exits 1 when it can't fit them. `render` saves a picture of the scan in 3D, as `4` shows it: seen from `--azimuth` degrees around the patient (0 in front, 90 at the patient's left, 180 behind) and `--elevation` degrees above, cut open at `--point`, or with `--style` `whole`, `see-through` or `cut-see-through`. `--mark` draws the voxels above zero of a second scan, such as a segmentation, in a highlight color; the volumes measured in the window aren't drawn. `stats` measures the voxels inside an ellipse on a slice, given in the slice's pixels. With `--grow x,y,z` it measures a volume instead, grown from that voxel as `Shift+G` grows it from a click, at the threshold it works out or the one `--tolerance` gives, and exits 1 when nothing stands out there. With `--voxel x,y,z` it gives one voxel's value in every volume of a time series, which is what `T` plots. Both take the voxel as the window names the one under the pointer, counted from 1. `measurements` lists what was saved with `Ctrl+S`, its numbers worked out from the scan, and `info` says how many there are. `omari <command> --help` lists every option.
 
 ## Building
 

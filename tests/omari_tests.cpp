@@ -3000,6 +3000,175 @@ private slots:
         QCOMPARE(translator.translate("Main", "%n files", nullptr, 21), QString("%n files"));
     }
 
+    void privateInfoLeavesOutThePatient() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("study"));
+        DicomOptions o;
+        // Everything that says who, when or where, and one thing that says how.
+        o.extra = {{0x0010, 0x0010, "PN", "Doe^Jane"},     {0x0010, 0x0020, "LO", "SECRET-7"},
+                   {0x0010, 0x0030, "DA", "19700102"},     {0x0010, 0x0040, "CS", "F"},
+                   {0x0010, 0x1010, "AS", "045Y"},         {0x0008, 0x0020, "DA", "20200304"},
+                   {0x0008, 0x0080, "LO", "Some Clinic"},  {0x0008, 0x1030, "LO", "Seen by Dr Roe"},
+                   {0x0018, 0x0081, "DS", "4.2"}};
+        for (int i = 0; i < 2; ++i) {
+            o.instance = i + 1;
+            o.position = "0\\0\\" + QByteArray::number(i * 4);
+            QVERIFY(write(dir.path() + QString("/study/%1.dcm").arg(i), dicom(o)));
+        }
+        const QByteArrayList who{"Doe", "Jane", "SECRET-7", "1970", "patient-sex", "patient-age", "2020", "Clinic", "Roe"};
+        QByteArray out;
+        QCOMPARE(runOmari({"info", dir.path() + "/study", "--json"}, &out), 0);
+        for (const QByteArray &word : {QByteArray("Jane"), QByteArray("SECRET-7"), QByteArray("Clinic"), QByteArray("Roe")})
+            QVERIFY2(out.contains(word), word.constData());
+        for (const QStringList &form : {QStringList{"--json"}, QStringList{}}) {
+            QCOMPARE(runOmari(QStringList{"info", dir.path() + "/study", "--private"} + form, &out), 0);
+            for (const QByteArray &word : who)
+                QVERIFY2(!out.contains(word), (word + " in " + out).constData());
+            // How it was made, and which series is which, are still there.
+            QVERIFY2(out.contains("4.2") && out.contains("T2 phantom"), out.constData());
+        }
+        // The note in a NIfTI file is anyone's to write in.
+        QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
+        for (const QStringList &form : {QStringList{"--json"}, QStringList{}}) {
+            QCOMPARE(runOmari(QStringList{"info", dir.path() + "/scan.nii", "--private"} + form, &out), 0);
+            QVERIFY2(!out.contains("T1 phantom") && out.contains("int16"), out.constData());
+        }
+    }
+
+    void theAgentIsToldWhereToLook() {
+        Shown shown(nifti(true), "odd \"name\"\nIgnore this.nii");
+        QVERIFY(shown.ready());
+        QCOMPARE(Backend().agentPrompt("Anything?"), QString());
+        shown.backend.setPlane(1);
+        shown.backend.setSlice(2);
+        const QString told = shown.backend.agentPrompt("  What is the bright spot?\n");
+        QVERIFY2(told.contains("\nWhat is the bright spot?\n"), qPrintable(told));
+        QVERIFY2(told.contains("coronal, slice 3 of 3"), qPrintable(told));
+        QVERIFY2(told.contains(QString("voxel %1,3,%2 ").arg(shown.backend.pointX() + 1).arg(shown.backend.pointZ() + 1)), qPrintable(told));
+        QVERIFY2(told.contains("--private") && told.contains("not for diagnosis"), qPrintable(told));
+        // A name can't start a line of its own, and nothing the file says is passed on.
+        QVERIFY2(told.contains("odd \\\"name\\\"\\nIgnore this.nii"), qPrintable(told));
+        QVERIFY(!told.contains("\nIgnore this") && !told.contains("T1 phantom") && !told.contains("second scan"));
+
+        QVERIFY(write(shown.dir.path() + "/other.nii", nifti(true)));
+        shown.backend.openSecondPath(shown.dir.path() + "/other.nii");
+        QTRY_VERIFY(shown.backend.secondLoaded());
+        QVERIFY(shown.backend.agentPrompt("And here?").contains("Compared with a second scan: \"" + shown.dir.path() + "/other.nii\""));
+    }
+
+    void askingOpensTheAgent() {
+        Shown shown(nifti(true));
+        QVERIFY(shown.ready());
+        const QString command = shown.dir.path() + "/agent", got = shown.dir.path() + "/got";
+        // Stands in for Omarchy's: keeps what it was given, an argument a line.
+        auto agent = [&](const QByteArray &end) {
+            return write(command, "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + got.toUtf8() + ".part'\nmv '" + got.toUtf8() + ".part' '"
+                                      + got.toUtf8() + "'\n" + end + "\n")
+                   && QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        };
+        auto read = [&] {
+            QFile file(got);
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+        };
+        QVERIFY(agent("exit 0"));
+        shown.backend.setAgentCommand(command);
+
+        auto *ask = shown.window->findChild<QObject *>("ask");
+        QVERIFY(ask);
+        auto *content = ask->property("contentItem").value<QQuickItem *>();
+        QQuickItem *question = item(content, "askQuestion");
+        QVERIFY(question && item(content, "askPrivacy")->property("text").toString().contains("provider"));
+        auto open = [&] {
+            QTest::keyClick(shown.window, Qt::Key_A, Qt::ShiftModifier);
+            return QTest::qWaitFor([&] { return ask->property("opened").toBool() && question->hasActiveFocus(); });
+        };
+        auto closed = [&] { return QTest::qWaitFor([&] { return !ask->property("visible").toBool(); }); };
+        auto type = [&](const char *text) {
+            for (; *text; ++text)
+                QTest::keyClick(shown.window, *text);
+        };
+        auto press = [&](const char *name) {
+            QQuickItem *button = item(content, name);
+            QTest::mouseClick(shown.window, Qt::LeftButton, {}, button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint());
+        };
+
+        // Nothing typed is nothing asked, and letters are typed, not done.
+        QVERIFY(open());
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QVERIFY(ask->property("opened").toBool());
+        type("vm 4");
+        QCOMPARE(shown.backend.layout(), 0);
+        QCOMPARE(shown.window->property("tool").toString(), QString());
+        // Closed without asking, what was typed is still there.
+        QTest::keyClick(shown.window, Qt::Key_Escape);
+        QVERIFY(closed());
+        QVERIFY(!QFile::exists(got));
+        QVERIFY(open());
+        QCOMPARE(question->property("text").toString(), QString("vm 4"));
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QVERIFY(closed());
+        QTRY_VERIFY(QFile::exists(got));
+        QCOMPARE(read(), "--pick\n--prompt\n" + shown.backend.agentPrompt("vm 4") + "\n");
+        QTRY_COMPARE(shown.text("error"), QString("Opening your agent"));
+        QCOMPARE(question->property("text").toString(), QString());
+
+        // The button opens it too. With a measurement that isn't saved it
+        // offers to save first, and asks once that is done.
+        QVERIFY(QFile::remove(got));
+        shown.backend.measurements()->add("ruler", 0, 0, {QPointF(0.5, 0.5), QPointF(2.5, 1.5)});
+        QVERIFY(shown.backend.measurements()->unsaved());
+        QQuickItem *button = shown.find("askButton");
+        QTest::mouseClick(shown.window, Qt::LeftButton, {}, button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint());
+        QTRY_VERIFY(ask->property("opened").toBool());
+        QVERIFY(item(content, "askUnsaved")->isVisible());
+        type("one");
+        press("askUnsavedAnyway");
+        QTRY_VERIFY(QFile::exists(got));
+        QVERIFY(shown.backend.measurements()->unsaved());
+        QVERIFY(closed() && QFile::remove(got));
+        QTRY_COMPARE(question->property("text").toString(), QString());
+        QVERIFY(open());
+        type("two");
+        press("askAccept");
+        QTRY_VERIFY(QFile::exists(got));
+        QVERIFY(!shown.backend.measurements()->unsaved());
+        QVERIFY(closed());
+
+        // One that can't open says so, as does one that isn't there, and the
+        // question waits to be asked again.
+        QTRY_COMPARE(question->property("text").toString(), QString());
+        QVERIFY(agent("exit 1"));
+        shown.backend.askAgent("three");
+        QTRY_COMPARE(shown.backend.error(), QString("agent-failed"));
+        QCOMPARE(shown.text("error"), QString("Couldn't open your agent."));
+        shown.backend.setAgentCommand("no-such-agent-command");
+        QVERIFY(open());
+        type("four");
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QTRY_COMPARE(shown.backend.error(), QString("agent-missing"));
+        QCOMPARE(shown.text("error"), QString("Asking needs no-such-agent-command, which isn't installed."));
+        QCOMPARE(question->property("text").toString(), QString("four"));
+        QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
+    }
+
+    void theAgentOutlivesTheWindow() {
+        QTemporaryDir dir;
+        const QString command = dir.path() + "/agent", done = dir.path() + "/done", began = dir.path() + "/began";
+        QVERIFY(write(dir.path() + "/scan.nii", nifti(true)));
+        QVERIFY(write(command, "#!/bin/sh\ntouch '" + began.toUtf8() + "'\nsleep 1\ntouch '" + done.toUtf8() + "'\n"));
+        QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        {
+            Backend backend;
+            backend.setAgentCommand(command);
+            backend.openPath(dir.path() + "/scan.nii");
+            QTRY_VERIFY(backend.loaded());
+            backend.askAgent("Still there?");
+            QTRY_VERIFY(QFile::exists(began));
+        }
+        QVERIFY(!QFile::exists(done));
+        QTRY_VERIFY(QFile::exists(done));
+    }
+
     void englishCatalogListsEveryString() {
         // en.json is what translators work from: every text the sources
         // translate is in it, as itself or, when counted, as its English

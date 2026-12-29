@@ -287,6 +287,8 @@ void Backend::finishSecond() {
         m_secondName = read.description.isEmpty() ? QFileInfo(m_secondLoadingPath).fileName() : read.description;
         // Only a series of the first's own study is one of `series`.
         m_secondSeriesId = m_secondLoadingPath == m_path ? load.read.seriesId : QString();
+        m_secondPath = m_secondLoadingPath;
+        m_secondReadSeries = load.read.seriesId;
         m_secondCentred = load.centred;
         // Its own window to start, from the scan as it was read: the part
         // resampling filled in where it doesn't reach would skew it.

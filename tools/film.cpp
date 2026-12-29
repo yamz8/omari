@@ -66,7 +66,7 @@ constexpr QSize kFrame(1920, 1080);
 // with a scan in it, and goes straight to the 3D view: what stops a thumb
 // in a feed comes first. A film whose first scene is "open" starts with
 // the empty desktop instead, and the window opening on it.
-const QStringList kShort = {"title", "solid", "volume", "solid-volume", "planes", "ruler", "compare", "search", "end"};
+const QStringList kShort = {"title", "solid", "volume", "solid-volume", "planes", "ruler", "compare", "ask", "search", "end"};
 // With --plain: the app alone, no caption under it and no card after it,
 // and no scene held longer than it plays, since there is nothing to read.
 // Its first frame is the 3D view, which is what a feed shows of it before
@@ -74,7 +74,7 @@ const QStringList kShort = {"title", "solid", "volume", "solid-volume", "planes"
 // see-through head, which is also where a film that loops looks best.
 // Nothing in it shows for less than about a second: with no caption to
 // say what a view is, one that comes and goes at once reads as a fault.
-const QStringList kPlain = {"glass-open", "solid-cut", "planes-held", "ruler", "compare-once", "find-volume", "glass"};
+const QStringList kPlain = {"glass-open", "solid-cut", "planes-held", "ruler", "compare-once", "ask", "find-volume", "glass"};
 const QStringList kLong = {"tour-open",    "tour-walk", "tour-planes",    "tour-measure",   "tour-picture", "tour-compare",
                            "tour-overlay", "tour-fit",  "tour-shortcuts", "tour-languages", "tour-end"};
 // The one other language the short cut changes to, and its own name.
@@ -644,6 +644,8 @@ int main(int argc, char *argv[]) {
     picker.second = QUrl::fromLocalFile(QFileInfo(given.value(1)).absoluteFilePath());
     picker.picture = QUrl::fromLocalFile(home.path() + "/picture.png");
     Backend backend(&picker);
+    // The film asks, but opens no agent on the desktop of whoever films.
+    backend.setAgentCommand("true");
     qmlRegisterType<SliceItem>("Omari", 1, 0, "SliceView");
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("translator", &translator);
@@ -1082,6 +1084,22 @@ int main(int argc, char *argv[]) {
              film.hold(1.2);
              film.key({"D"}, Qt::Key_D, {}, 1.4);
              return true;
+         }},
+
+        // A question for the user's own agent, typed and sent.
+        {"ask", "Ask your agent.", "", 4.4, Scene::Anywhere, From().onePlane().at(kTumor).alone().unmarked().unpointed(),
+         [&] {
+             film.hold(0.3);
+             film.key({"Shift", "A"}, Qt::Key_A, Qt::ShiftModifier, 0.5);
+             film.type("How big is the tumor on this slice?", 0.05);
+             film.hold(0.7);
+             film.key({"Enter"}, Qt::Key_Return, {}, 0.2);
+             film.hold(0.9);
+             // The next scene opens on the slice alone.
+             film.quiet(true);
+             window->setProperty("notice", QString());
+             film.quiet(false);
+             return backend.error().isEmpty();
          }},
 
         // What is typed is found; nothing is done with it here.

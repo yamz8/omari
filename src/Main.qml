@@ -482,6 +482,7 @@ ApplicationWindow {
             win.tell(qsTr("Copied %Ln measurements", "", copied))
     }
     function showDetails() { details.open() }
+    function askAgent() { ask.open() }
     function toggleCurve() {
         win.curveShown = !win.curveShown
         win.suggest(win.curveShown ? qsTr("The curve follows the pointer · Click it to go to a volume") : "")
@@ -526,6 +527,8 @@ ApplicationWindow {
         case "fit-bounds": return qsTr("Couldn't fit the second scan: no good fit within 50 mm and 30°. It stays placed by position.")
         case "fit-unrelated": return qsTr("Couldn't fit the second scan: the two pictures share too little. It stays placed by position.")
         case "fit-no-gain": return qsTr("The second scan already lines up: nothing fits better than its position.")
+        case "agent-missing": return qsTr("Asking needs %1, which isn't installed.").arg(detail)
+        case "agent-failed": return qsTr("Couldn't open your agent.")
         case "picker": return detail
         default: return qsTr("That isn't a NIfTI or DICOM scan.")
         }
@@ -569,6 +572,10 @@ ApplicationWindow {
             // An error from another operation takes priority over a receipt.
             if (backend.error === "")
                 win.tell(qsTr("Saved %1").arg(fileName))
+        }
+        function onAgentOpened() {
+            ask.sent()
+            win.tell(qsTr("Opening your agent"))
         }
         function onExportsFinished(success) {
             if (!win.closeAfterExport)
@@ -774,6 +781,7 @@ ApplicationWindow {
     Shortcut { sequence: "Shift+E"; enabled: win.viewing; onActivated: win.exportAnnotated() }
     Shortcut { sequence: "S"; enabled: win.viewing && backend.series.length > 1; onActivated: win.chooseSeries(false) }
     Shortcut { sequence: "I"; enabled: win.viewing; onActivated: details.open() }
+    Shortcut { sequence: "Shift+A"; enabled: win.viewing; onActivated: win.askAgent() }
     // Escape puts the ruler away, first the ruler and then the mode.
     // What it puts away is an angle still being drawn, and then the tool;
     // finished measurements stay.
@@ -1496,6 +1504,8 @@ ApplicationWindow {
 
                     LayoutSwitch {}
 
+                    AskButton { named: win.width >= 900 }
+
                     ShortcutsHint {
                         objectName: "shortcutsHint"
                         // The key alone where the slider needs the room.
@@ -1614,6 +1624,7 @@ ApplicationWindow {
         }
     }
     ScanDetails { id: details }
+    AskPopup { id: ask; host: win }
 
     QuestionPopup {
         id: unsavedQuestion
@@ -1712,6 +1723,65 @@ ApplicationWindow {
                     onClicked: win.showLayout(choice.index)
                 }
             }
+        }
+    }
+
+    // What Shift+A does, for whoever reaches for the mouse: a speech bubble,
+    // with its name where there is room.
+    component AskButton: Item {
+        id: asker
+        objectName: "askButton"
+        property bool named: true
+        implicitWidth: askRow.implicitWidth
+        implicitHeight: Math.round(32 * win.em)
+        opacity: askArea.containsMouse ? 1 : 0.7
+        Accessible.role: Accessible.Button
+        Accessible.name: qsTr("Ask agent")
+        Accessible.onPressAction: win.askAgent()
+        ToolTip.visible: askArea.containsMouse
+        ToolTip.delay: 600
+        ToolTip.text: qsTr("Ask agent") + "  ·  Shift+A"
+
+        Row {
+            id: askRow
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
+            Canvas {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.round(20 * win.em)
+                height: Math.round(18 * win.em)
+                readonly property color ink: theme.foreground
+                onInkChanged: requestPaint()
+                onWidthChanged: requestPaint()
+                onPaint: {
+                    const c = getContext("2d")
+                    c.reset()
+                    c.strokeStyle = ink
+                    c.lineWidth = 1.5
+                    c.lineJoin = "round"
+                    const w = width - 2, h = height - 2, foot = h * 0.74
+                    c.translate(1, 1)
+                    c.beginPath()
+                    c.moveTo(0, 0); c.lineTo(w, 0); c.lineTo(w, foot)
+                    c.lineTo(w * 0.5, foot); c.lineTo(w * 0.24, h); c.lineTo(w * 0.24, foot)
+                    c.lineTo(0, foot)
+                    c.closePath()
+                    c.stroke()
+                }
+            }
+            Label {
+                visible: asker.named
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Ask agent")
+                color: theme.foreground
+            }
+        }
+        MouseArea {
+            id: askArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: win.askAgent()
         }
     }
 

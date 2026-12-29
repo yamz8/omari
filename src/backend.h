@@ -299,6 +299,15 @@ public:
     // The slice as a PNG with square pixels, as the pane the keys act on
     // shows it, overlay and all. Says `saved` or sets the error.
     bool saveSlice(const QString &path);
+    // Opens the user's default coding agent, in a window of its own, with
+    // this question and where to find what it is about: the scan's path and
+    // the view onto it. Says `agentOpened`, or sets the error.
+    Q_INVOKABLE void askAgent(const QString &question);
+    // What the agent is told. Nothing in it is read out of the scan's files,
+    // whose text someone else wrote: only paths, places and the question.
+    QString agentPrompt(const QString &question) const;
+    // What opens the agent, by name or path; the tests put their own here.
+    void setAgentCommand(const QString &command) { m_agentCommand = command; }
     // The name offered for the picture: the scan, the plane and the slice.
     QString suggestedName(bool annotated = false) const;
 
@@ -311,6 +320,7 @@ signals:
     void pointChanged();
     void saved(const QString &fileName);
     void exportsFinished(bool success);
+    void agentOpened();
     void secondChanged();
     void compareChanged();
 
@@ -352,6 +362,7 @@ private:
     void moveTo(const int to[3]);
 
     FilePicker *m_picker;
+    QString m_agentCommand = "omarchy-agent";
     // The picture as it looked when the user asked to export it.
     QImage m_picture;
     QThreadPool m_exports;
@@ -405,6 +416,10 @@ private:
     std::shared_ptr<const Volume> m_second;
     QString m_secondName;
     QString m_secondSeriesId;
+    // Where the second was read from, and which series of it, for an agent
+    // to read it too.
+    QString m_secondPath;
+    QString m_secondReadSeries;
     bool m_secondCentred = false;
     // The second's first volume as read, and the second on the first's grid
     // where the files place it; m_second is that or the fitted one.

@@ -197,6 +197,7 @@ Popup {
             { keys: "Ctrl+S", action: qsTr("Save the measurements beside the scan"), on: () => host.viewing, run: () => host.saveMeasurements(null) }
         ] },
         { title: qsTr("App"), rows: [
+            { keys: "Shift+A", action: qsTr("Ask agent"), on: () => host.viewing, run: () => host.askAgent() },
             { keys: "?", action: qsTr("Show or hide the shortcuts"), run: () => {} },
             { keys: "Q", action: qsTr("Quit"), run: () => host.close() }
         ] }
@@ -220,7 +221,7 @@ Popup {
     readonly property real halfWidth: Math.min(476, (roomWidth - 2 * margin - gap) / 2)
     // Rows breathe a little where there is room to, and sit close in the
     // smallest window, which two columns only just fit in some languages.
-    readonly property int rowSpacing: roomHeight >= 660 ? 3 : 1
+    readonly property int rowSpacing: roomHeight >= 660 ? 3 : tight ? 0 : 1
     readonly property bool wideEnough: halfWidth >= 260
     readonly property real columnWidth: wideEnough ? halfWidth : Math.max(200, roomWidth - 2 * margin)
     readonly property bool twoColumns: wideEnough && sheet.split.tallest <= roomHeight - rowsTop - rowsBottom
