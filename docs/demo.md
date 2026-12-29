@@ -8,9 +8,9 @@ The scans are public. The T1 head series and the functional run are the [datalad
 
 ## The film
 
-[![Omari on the Omarchy desktop, showing a head scan in 3D, see-through, with a measured tumor in orange inside it and the three planes beside it](demo/film.png)](https://github.com/yamz8/omari/releases/download/v0.6.0/omari-demo.mp4)
+[![Omari on the Omarchy desktop, showing a head scan in 3D, see-through, with a measured tumor in orange inside it and the three planes beside it](demo/film.png)](https://github.com/yamz8/omari/releases/download/v0.6.2/omari-demo.mp4)
 
-**[A 25-second film](https://github.com/yamz8/omari/releases/download/v0.6.0/omari-demo.mp4)** of the real window, driven by `tools/film.cpp`, with no sound. It uses the scan with a tumor below and a diffusion scan of the same patient, from the same data set. This is a demonstration, not a reading.
+**[A 25-second film](https://github.com/yamz8/omari/releases/download/v0.6.2/omari-demo.mp4)** of the real window, driven by `tools/film.cpp`, with no sound. It uses the scan with a tumor below and a diffusion scan of the same patient, from the same data set. This is a demonstration, not a reading.
 
 ## 1. Open a scan
 

@@ -8,9 +8,9 @@ Omari is for looking at scans, not for diagnosis.
 
 **[See the demo](docs/demo.md)**: every feature, step by step, on real scans.
 
-[![Omari on the Omarchy desktop, showing a head scan in 3D, see-through, with a measured tumor in orange inside it and the three planes beside it](docs/demo/film.png)](https://github.com/yamz8/omari/releases/download/v0.6.0/omari-demo.mp4)
+[![Omari on the Omarchy desktop, showing a head scan in 3D, see-through, with a measured tumor in orange inside it and the three planes beside it](docs/demo/film.png)](https://github.com/yamz8/omari/releases/download/v0.6.2/omari-demo.mp4)
 
-**[Watch the film](https://github.com/yamz8/omari/releases/download/v0.6.0/omari-demo.mp4)** (25 seconds, no sound): a tumor inside the see-through head, the scan cut open in 3D, a ruler across the tumor, a second scan fitted to the first, and the tumor's volume from one click.
+**[Watch the film](https://github.com/yamz8/omari/releases/download/v0.6.2/omari-demo.mp4)** (25 seconds, no sound): a tumor inside the see-through head, the scan cut open in 3D, a ruler across the tumor, a second scan fitted to the first, and the tumor's volume from a search and one click.
 
 ## What it does
 
