@@ -66,7 +66,7 @@ constexpr QSize kFrame(1920, 1080);
 // with a scan in it, and goes straight to the 3D view: what stops a thumb
 // in a feed comes first. A film whose first scene is "open" starts with
 // the empty desktop instead, and the window opening on it.
-const QStringList kShort = {"title", "solid", "volume", "solid-volume", "planes", "ruler", "compare", "search", "end"};
+const QStringList kShort = {"title", "solid", "volume", "solid-volume", "planes", "ruler", "compare", "end"};
 // With --plain: the app alone, no caption under it and no card after it,
 // and no scene held longer than it plays, since there is nothing to read.
 // Its first frame is the 3D view, which is what a feed shows of it before
@@ -74,9 +74,9 @@ const QStringList kShort = {"title", "solid", "volume", "solid-volume", "planes"
 // see-through head, which is also where a film that loops looks best.
 // Nothing in it shows for less than about a second: with no caption to
 // say what a view is, one that comes and goes at once reads as a fault.
-const QStringList kPlain = {"glass-open", "solid-cut", "planes-held", "ruler", "compare-once", "find-volume", "glass"};
+const QStringList kPlain = {"glass-open", "solid-cut", "planes-held", "ruler", "compare-once", "volume-once", "glass"};
 const QStringList kLong = {"tour-open",    "tour-walk", "tour-planes",    "tour-measure",   "tour-picture", "tour-compare",
-                           "tour-overlay", "tour-fit",  "tour-shortcuts", "tour-languages", "tour-end"};
+                           "tour-overlay", "tour-fit",  "tour-languages", "tour-end"};
 // The one other language the short cut changes to, and its own name.
 constexpr const char *kTongue = "ja";
 
@@ -1084,28 +1084,13 @@ int main(int argc, char *argv[]) {
              return true;
          }},
 
-        // What is typed is found; nothing is done with it here.
-        {"search", "Search every command.", "", 2.7, Scene::Anywhere, From().unpointed(),
-         [&] {
-             QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
-             film.hold(0.6);
-             film.type("ruler", 0.1);
-             film.hold(0.9);
-             film.key({"Esc"}, Qt::Key_Escape, {}, 0.3);
-             return true;
-         }},
-
-        // A command found by a word of it and run from the sheet, and the
-        // one click it is for: the tumor's volume.
-        {"find-volume", "Search every command.", "", 0, Scene::Anywhere, From().onePlane().at(kTumor - 1).alone().unmarked().unpointed(),
+        // The volume of the tumor again, from its key and one click, and the
+        // slice left as it is for the head of glass that follows.
+        {"volume-once", "One click. Its volume.", "", 0, Scene::Anywhere, From().onePlane().at(kTumor - 1).alone().unmarked().unpointed(),
          [&] {
              keep();
              film.hold(0.3);
-             QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
-             film.hold(0.5);
-             film.type("volume", 0.08);
-             film.hold(0.6);
-             film.key({"Enter"}, Qt::Key_Return, {}, 0.3);
+             film.key({"Shift", "G"}, Qt::Key_G, Qt::ShiftModifier, 0.3);
              if (window->property("tool").toString() != "volume")
                  return false;
              QQuickItem *view = pane("view");
@@ -1195,30 +1180,6 @@ int main(int argc, char *argv[]) {
                  QMetaObject::invokeMethod(solid, "lookFrom", Q_ARG(double, 150 + (i + 1) * 1.5), Q_ARG(double, 28.0));
                  film.hold(1.0 / kRate);
              }
-             return true;
-         }},
-
-        // Search and the languages on the one sheet, where every line of it
-        // changes: a word typed and found, taken out again, and the whole
-        // sheet in a language read from the left and one read from the right.
-        {"tongues", "Search every command, in 50 languages.", "", 0, Scene::Anywhere, From().onePlane().alone().unpointed(),
-         [&] {
-             QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
-             film.hold(0.5);
-             film.type("ruler", 0.08);
-             film.hold(0.7);
-             for (int i = 0; i < 5; ++i) {
-                 QTest::keyClick(window, Qt::Key_Backspace);
-                 film.hold(0.04);
-             }
-             film.hold(0.2);
-             speak("de");
-             film.hold(0.8);
-             speak("ar");
-             film.hold(1.0);
-             speak("en");
-             film.hold(0.3);
-             film.key({"Esc"}, Qt::Key_Escape, {}, 0.2);
              return true;
          }},
 
@@ -1383,18 +1344,6 @@ int main(int argc, char *argv[]) {
              if (!wait([&] { return backend.fitted(); }))
                  return false;
              film.hold(1.0);
-             return true;
-         }},
-
-        // The sheet is the menu: what is typed is found, and Enter does it.
-        {"tour-shortcuts", "Every command in one list", "Typing finds one, and Enter does it", 0, Scene::Anywhere, From().unpointed(),
-         [&] {
-             QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
-             film.hold(1.5);
-             film.type("details", 0.12);
-             film.hold(0.6);
-             film.key({"Enter"}, Qt::Key_Return, {}, 1.8);
-             film.key({"Esc"}, Qt::Key_Escape, {}, 0.5);
              return true;
          }},
 
