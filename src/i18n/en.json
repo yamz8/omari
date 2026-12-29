@@ -243,7 +243,6 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O opens a second scan to compare with this one",
   "Shift+drag": "Shift+drag",
   "Shortcuts": "Shortcuts",
-  "Show or hide the shortcuts": "Show or hide the shortcuts",
   "Showing %Ln saved measurements": {
     "one": "Showing %Ln saved measurement",
     "other": "Showing %Ln saved measurements"

@@ -254,7 +254,6 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O abre um segundo exame para comparar com este",
   "Shift+drag": "Shift+arrastar",
   "Shortcuts": "Atalhos",
-  "Show or hide the shortcuts": "Mostrar ou ocultar os atalhos",
   "Showing %Ln saved measurements": {
     "one": "Mostrando %Ln medida salva",
     "many": "Mostrando %Ln de medidas salvas",

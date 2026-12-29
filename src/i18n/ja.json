@@ -232,7 +232,6 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O で、このスキャンと比較する 2 つ目のスキャンを開く",
   "Shift+drag": "Shift+ドラッグ",
   "Shortcuts": "ショートカット",
-  "Show or hide the shortcuts": "ショートカットを表示または非表示",
   "Showing %Ln saved measurements": {
     "other": "保存済みの計測 %Ln 件を表示中"
   },

@@ -188,7 +188,7 @@ Scans that don't say where they lie are lined up by their centers, and the corne
 
 ## 16. The shortcuts
 
-`?` shows every key, grouped by what it acts on. So does a click on **Shortcuts**, while no scan is open. Type to search them: only the rows that match stay, the arrows move through them, and `Return` does what the chosen row says.
+A click on **Shortcuts**, while no scan is open, shows every key, grouped by what it acts on. Type to search them: only the rows that match stay, the arrows move through them, and `Return` does what the chosen row says.
 
 ![The shortcuts overlay, in six groups](demo/21-shortcuts.png)
 

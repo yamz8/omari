@@ -243,7 +243,6 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O avab teise uuringu, et seda käesolevaga võrrelda",
   "Shift+drag": "Shift+lohista",
   "Shortcuts": "Kiirklahvid",
-  "Show or hide the shortcuts": "Näita või peida kiirklahve",
   "Showing %Ln saved measurements": {
     "one": "Näidatakse %Ln salvestatud mõõtmist",
     "other": "Näidatakse %Ln salvestatud mõõtmist"

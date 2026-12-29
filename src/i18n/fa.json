@@ -243,7 +243,6 @@
   "Shift+O opens a second scan to compare with this one": "Shift+O اسکن دومی را برای مقایسه با این اسکن باز می‌کند",
   "Shift+drag": "Shift+کشیدن",
   "Shortcuts": "میان‌برها",
-  "Show or hide the shortcuts": "نمایش یا پنهان کردن میان‌برها",
   "Showing %Ln saved measurements": {
     "one": "نمایش %Ln اندازه‌گیری ذخیره‌شده",
     "other": "نمایش %Ln اندازه‌گیری ذخیره‌شده"

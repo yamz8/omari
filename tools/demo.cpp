@@ -439,7 +439,7 @@ int main(int argc, char *argv[]) {
     QTest::mouseMove(window, in(axial, pair.width() * 0.47, pair.height() * 0.42));
     still("20-overlay");
 
-    key(Qt::Key_Question);
+    QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
     QTest::qWait(500);
     still("21-shortcuts");
     return 0;

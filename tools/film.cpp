@@ -1087,7 +1087,8 @@ int main(int argc, char *argv[]) {
         // What is typed is found; nothing is done with it here.
         {"search", "Search every command.", "", 2.7, Scene::Anywhere, From().unpointed(),
          [&] {
-             film.key({"?"}, Qt::Key_Question, {}, 0.6);
+             QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
+             film.hold(0.6);
              film.type("ruler", 0.1);
              film.hold(0.9);
              film.key({"Esc"}, Qt::Key_Escape, {}, 0.3);
@@ -1100,7 +1101,8 @@ int main(int argc, char *argv[]) {
          [&] {
              keep();
              film.hold(0.3);
-             film.key({"?"}, Qt::Key_Question, {}, 0.5);
+             QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
+             film.hold(0.5);
              film.type("volume", 0.08);
              film.hold(0.6);
              film.key({"Enter"}, Qt::Key_Return, {}, 0.3);
@@ -1201,7 +1203,8 @@ int main(int argc, char *argv[]) {
         // sheet in a language read from the left and one read from the right.
         {"tongues", "Search every command, in 50 languages.", "", 0, Scene::Anywhere, From().onePlane().alone().unpointed(),
          [&] {
-             film.key({"?"}, Qt::Key_Question, {}, 0.5);
+             QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
+             film.hold(0.5);
              film.type("ruler", 0.08);
              film.hold(0.7);
              for (int i = 0; i < 5; ++i) {
@@ -1384,9 +1387,10 @@ int main(int argc, char *argv[]) {
          }},
 
         // The sheet is the menu: what is typed is found, and Enter does it.
-        {"tour-shortcuts", "Every command, one key away", "? lists them all, and typing finds one", 0, Scene::Anywhere, From().unpointed(),
+        {"tour-shortcuts", "Every command in one list", "Typing finds one, and Enter does it", 0, Scene::Anywhere, From().unpointed(),
          [&] {
-             film.key({"?"}, Qt::Key_Question, {}, 1.5);
+             QMetaObject::invokeMethod(window->findChild<QObject *>("help"), "open");
+             film.hold(1.5);
              film.type("details", 0.12);
              film.hold(0.6);
              film.key({"Enter"}, Qt::Key_Return, {}, 1.8);

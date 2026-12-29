@@ -43,7 +43,7 @@ ApplicationWindow {
     // What was just saved, shown for a few seconds.
     property string notice: ""
     // How to use what was just chosen, said for a few seconds in the corner
-    // and then left to the shortcuts (?).
+    // and then left to the list of shortcuts.
     property string hint: ""
     // Whether a second scan was open, to tell one opening from one changing,
     // and whether the three planes have been explained.
@@ -685,7 +685,6 @@ ApplicationWindow {
     // these only ever act on the scan.
     readonly property bool viewing: backend.loaded
 
-    Shortcut { sequence: "?"; onActivated: help.open() }
     Shortcut { sequence: "Q"; onActivated: win.close() }
     Shortcut { sequence: "O"; onActivated: win.whenSaved(() => backend.chooseScan()) }
     Shortcut { sequence: "Ctrl+S"; enabled: win.viewing; onActivated: win.saveMeasurements(null) }
@@ -1709,34 +1708,21 @@ ApplicationWindow {
         }
     }
 
-    // The one key that leads to all the others, shown while no scan is
-    // open, and a button for whoever reaches for the mouse.
+    // Leads to the list of every key, while no scan is open.
     component ShortcutsHint: Item {
         id: hint
-        implicitWidth: hintRow.implicitWidth
+        implicitWidth: hintLabel.implicitWidth
         implicitHeight: Math.round(32 * win.em)
         opacity: hintArea.containsMouse ? 1 : 0.7
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("Shortcuts")
         Accessible.onPressAction: help.open()
 
-        Row {
-            id: hintRow
+        Label {
+            id: hintLabel
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
-            Rectangle {
-                width: Math.round(22 * win.em)
-                height: width
-                radius: Math.min(4, theme.radius)
-                color: "transparent"
-                border.color: theme.foreground
-                Label { anchors.centerIn: parent; text: "?"; color: theme.foreground }
-            }
-            Label {
-                anchors.verticalCenter: parent.verticalCenter
-                text: qsTr("Shortcuts")
-                color: theme.foreground
-            }
+            text: qsTr("Shortcuts")
+            color: theme.foreground
         }
         MouseArea {
             id: hintArea
