@@ -1495,12 +1495,6 @@ ApplicationWindow {
                     }
 
                     LayoutSwitch {}
-
-                    ShortcutsHint {
-                        objectName: "shortcutsHint"
-                        // The key alone where the slider needs the room.
-                        named: win.width >= 900
-                    }
                 }
             }
         }
@@ -1715,11 +1709,10 @@ ApplicationWindow {
         }
     }
 
-    // The one key that leads to all the others, always in sight, and a
-    // button for whoever reaches for the mouse.
+    // The one key that leads to all the others, shown while no scan is
+    // open, and a button for whoever reaches for the mouse.
     component ShortcutsHint: Item {
         id: hint
-        property bool named: true
         implicitWidth: hintRow.implicitWidth
         implicitHeight: Math.round(32 * win.em)
         opacity: hintArea.containsMouse ? 1 : 0.7
@@ -1740,7 +1733,6 @@ ApplicationWindow {
                 Label { anchors.centerIn: parent; text: "?"; color: theme.foreground }
             }
             Label {
-                visible: hint.named
                 anchors.verticalCenter: parent.verticalCenter
                 text: qsTr("Shortcuts")
                 color: theme.foreground

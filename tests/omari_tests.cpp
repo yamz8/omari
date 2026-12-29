@@ -7509,21 +7509,25 @@ private slots:
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
 
-    void theShortcutsAreAlwaysPointedTo() {
-        // With no scan open, and beside the slider once one is.
+    void theShortcutsArePointedToUntilAScanIsOpen() {
+        // With no scan open a click on the hint shows them. Once one is, the
+        // bar is left to the scan, and the key still does.
         Shown empty(QByteArray("not a scan"));
         QVERIFY(empty.window && QTest::qWaitForWindowExposed(empty.window));
-        QTRY_VERIFY(empty.find("emptyShortcutsHint")->isVisible());
+        QQuickItem *hint = empty.find("emptyShortcutsHint");
+        QTRY_VERIFY(hint->isVisible());
+        QVERIFY(rested(empty.window));
+        auto *help = empty.window->findChild<QObject *>("help");
+        QVERIFY(help && !help->property("opened").toBool());
+        QTest::mouseClick(empty.window, Qt::LeftButton, {}, hint->mapToScene(QPointF(hint->width() / 2, hint->height() / 2)).toPoint());
+        QTRY_VERIFY(help->property("opened").toBool());
         Shown shown(nifti(true));
         QVERIFY(shown.ready());
-        QQuickItem *hint = shown.find("shortcutsHint");
-        shown.window->resize(1100, 760);
-        QTRY_VERIFY(hint->isVisible() && hint->width() > 50);
-        shown.window->resize(561, 583);
-        QTRY_VERIFY(hint->isVisible() && hint->width() < 30);
-        auto *help = shown.window->findChild<QObject *>("help");
+        QTRY_VERIFY(!shown.find("emptyShortcutsHint")->isVisible());
+        QVERIFY(!shown.find("shortcutsHint"));
+        help = shown.window->findChild<QObject *>("help");
         QVERIFY(help && !help->property("opened").toBool());
-        QTest::mouseClick(shown.window, Qt::LeftButton, {}, hint->mapToScene(QPointF(hint->width() / 2, hint->height() / 2)).toPoint());
+        QTest::keyClick(shown.window, Qt::Key_Question);
         QTRY_VERIFY(help->property("opened").toBool());
         QVERIFY2(shown.warnings.isEmpty(), qPrintable(shown.warnings.join('\n')));
     }
@@ -10597,12 +10601,10 @@ private slots:
         shown.window->resize(shown.window->minimumSize());
         QVERIFY(rested(shown.window));
         QQuickItem *position = shown.find("position");
-        QQuickItem *hint = shown.find("shortcutsHint");
-        QVERIFY(position && hint);
+        QVERIFY(position);
         auto scene = [](QQuickItem *it) { return it->mapRectToScene(QRectF(0, 0, it->width(), it->height())); };
         QTRY_VERIFY(scene(choices[0]).left() >= scene(position).right());
-        QVERIFY(scene(choices[2]).right() <= scene(hint).left());
-        QVERIFY(scene(hint).right() <= shown.window->width());
+        QVERIFY(scene(choices[2]).right() <= shown.window->width());
     }
 
     void theScanIn3DHasThePlanesBesideIt() {
