@@ -3,7 +3,12 @@
 # [--scenes a,b,...] <T1 with a tumor> <second scan> <video.mp4>. The short
 # cut unless --long asks for the whole tour, or --scenes for some scenes
 # only: tools/film.cpp says which there are, and so does --list, which
-# films nothing. The desktop gets a monitor nobody sees, with its
+# films nothing. With --agent the film is of a coding agent measuring the
+# first scan from a terminal beside the window, and the window showing what
+# it leaves: Claude Code, started in the scan's folder, which has to be one
+# it was already told to trust, with a .claude/settings.json there that
+# allows it the omari command and the skill in .claude/skills. The second
+# scan isn't used then. The desktop gets a monitor nobody sees, with its
 # own bar and wallpaper, where the film's window is tiled without taking the
 # keyboard; the film is of that whole monitor. The monitor and the rules
 # that place the window are taken away again, whatever happens.
@@ -12,10 +17,12 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 # What comes before the scans is for the film itself.
 options=()
+agent=
 while [[ ${1:-} == --* ]]; do
   case $1 in
     --list) exec "$here/build/omari_film" --list ;;
     --scenes) [[ $# -ge 2 ]] || break; options+=("$1" "$2"); shift ;;
+    --agent) agent=1; options+=("$1") ;;
     *) options+=("$1") ;;
   esac
   shift
@@ -53,6 +60,10 @@ print(m["x"] + int(sys.argv[2]), m["y"] + int(sys.argv[3]))' "$focused" "$pointe
 }
 
 tidy() {
+  if [[ -n $agent ]]; then
+    tmux -L "$OMARI_FILM_TMUX" kill-server 2>/dev/null || true
+    hyprctl eval 'hl.window_rule({ name = "omari-film-terminal", enabled = false })' >/dev/null || true
+  fi
   hyprctl eval 'hl.window_rule({ name = "omari-film", enabled = false })' >/dev/null || true
   hyprctl eval "hl.workspace_rule({ workspace = \"m[$monitor]\", enabled = false, gaps_out = ${gap:-10} })" >/dev/null || true
   hyprctl output remove "$monitor" >/dev/null || true
@@ -72,6 +83,22 @@ hyprctl eval "hl.monitor({ output = \"$monitor\", mode = \"1920x1080@60\", posit
 # dock, if the desktop keeps one out, is under the caption.
 gap=$(hyprctl getoption general:gaps_out | sed -n 's/^css gap data: \([0-9]*\) .*/\1/p')
 gap=${gap:-10}
+# The agent's terminal: tmux, so that the film can type to it and read it
+# without the keyboard, with the agent already in it. It finds this build's
+# omari first, and none of what the shell that films may be running in set.
+if [[ -n $agent ]]; then
+  export OMARI_FILM_TMUX=omari-film-$$
+  [[ ! -e $1.omari.json ]] || { echo "$1 has measurements saved beside it: the film starts without any" >&2; exit 1; }
+  (
+    cd "$(dirname "$1")"
+    for name in $(compgen -e | grep '^CLAUDE' || true); do unset "$name"; done
+    PATH="$here/build:$PATH" tmux -L "$OMARI_FILM_TMUX" -f /dev/null new-session -d -s film -x 60 -y 36 \
+      "claude --permission-mode dontAsk --setting-sources project --strict-mcp-config"
+  )
+  tmux -L "$OMARI_FILM_TMUX" set -g status off
+  tmux -L "$OMARI_FILM_TMUX" set -g escape-time 0
+  tmux -L "$OMARI_FILM_TMUX" set -ga terminal-overrides ",*:RGB"
+fi
 # A plain film has no caption, and the window has all of the workspace.
 room=49
 [[ " ${options[*]} " == *" --plain "* ]] && room=0
@@ -86,6 +113,19 @@ sleep 1
 restore
 sleep 2
 
+# The terminal first, so that it is on the left, where a line is read before
+# what comes of it; then narrower than half, since the scan is the picture.
+if [[ -n $agent ]]; then
+  hyprctl eval "hl.window_rule({ name = \"omari-film-terminal\", enabled = true, match = { class = \"^omari-film-terminal\$\" }, monitor = \"$monitor\", tile = true, no_focus = true, no_initial_focus = true, focus_on_activate = false, render_unfocused = true })" >/dev/null
+  foot --app-id omari-film-terminal --override "main.font=JetBrainsMono Nerd Font:size=${OMARI_FILM_FONT:-10}" tmux -L "$OMARI_FILM_TMUX" attach -t film &
+  for _ in $(seq 100); do
+    tmux -L "$OMARI_FILM_TMUX" capture-pane -p -t film | grep -q 'Trust this folder' && { echo "Claude Code asks whether to trust $(dirname "$1"): run it there once and say so" >&2; exit 1; }
+    tmux -L "$OMARI_FILM_TMUX" capture-pane -p -t film | grep -q '^❯' && break
+    sleep 0.2
+  done
+  restore
+fi
+
 # A window that opens may still draw the pointer to its monitor: it is
 # given back the moment the window is there, and looked after until the end.
 "$here/build/omari_film" "${options[@]}" "$1" "$2" "$monitor" "$3" &
@@ -95,6 +135,11 @@ while kill -0 "$film" 2>/dev/null; do
   # A dock that the desktop keeps out always lies over the foot of a tiled
   # window, and makes way for a maximized one: alone on its workspace the
   # window is the same size either way, so it is maximized once it is there.
+  if [[ -n $agent && -z $maximized ]] && hyprctl clients -j | grep -q '"class": "omari-film"'; then
+    hyprctl eval "hl.dispatch(hl.dsp.window.resize({ x = ${OMARI_FILM_WIDER:--130}, y = 0, relative = true, window = \"class:^omari-film\$\" }))" >/dev/null || true
+    [[ -n $border ]] && hyprctl eval "hl.dispatch(hl.dsp.window.set_prop({ prop = \"inactive_border_color\", value = \"$border\", window = \"class:^omari-film\$\" }))" >/dev/null || true
+    maximized=1
+  fi
   if [[ -z $maximized ]] && hyprctl clients -j | grep -q '"class": "omari-film"'; then
     hyprctl eval 'hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "set", window = "class:^omari-film$" }))' >/dev/null || true
     # The border of the window being worked in, which it is in the film,

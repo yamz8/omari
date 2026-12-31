@@ -77,6 +77,13 @@ const QStringList kShort = {"title", "solid", "volume", "solid-volume", "planes"
 const QStringList kPlain = {"glass-open", "solid-cut", "planes-held", "ruler", "compare-once", "find-volume", "glass"};
 const QStringList kLong = {"tour-open",    "tour-walk", "tour-planes",    "tour-measure",   "tour-picture", "tour-compare",
                            "tour-overlay", "tour-fit",  "tour-shortcuts", "tour-languages", "tour-end"};
+// With --agent: a coding agent in a terminal beside the window, asked to
+// measure, and what it leaves in the window as it works. The agent is a real
+// one, running as the film is taken, so no two takes are the same, and what
+// it finds is its own. Its working is shown faster than it was.
+const QStringList kAgent = {"agent-ask", "agent-work", "agent-walk", "agent-glass", "agent-end"};
+// How many times faster than it was the agent's working is shown.
+constexpr double kHaste = 8;
 // The one other language the short cut changes to, and its own name.
 constexpr const char *kTongue = "ja";
 
@@ -249,6 +256,27 @@ public:
             write(taken[shown].second);
         }
     }
+
+    // What goes on in its own time and takes longer than anyone would
+    // watch, such as an agent working: pictures as fast as they can be
+    // taken until it is done, shown this many times faster than it was.
+    template <typename Done> bool lapse(Done done, double haste, double atMost) {
+        QElapsedTimer clock;
+        clock.start();
+        qint64 written = 0;
+        bool over = false;
+        while (!over) {
+            QCoreApplication::processEvents();
+            const QImage shot = capture();
+            over = done() || clock.elapsed() > atMost * 1000;
+            const qint64 due = std::max<qint64>(1, std::llround(clock.elapsed() / 1000.0 / haste * kRate));
+            for (; written < due; ++written)
+                write(shot);
+        }
+        return done();
+    }
+    // The caption under more than the window: under all that is filmed.
+    void under(const QRect &all) { m_under = all; }
 
     // With the app's icon before it, and there at once, for the first frame.
     void opening(const QString &title, const QString &line) {
@@ -493,8 +521,9 @@ private:
         const double in = m_caption.value() * (1 - m_cardIn.value());
         if (m_plain || in <= 0.001)
             return;
-        const int below = kFrame.height() - m_place.bottom();
-        const QRect strip(m_place.left() - 3, m_place.bottom() + 1 + (below - 58) / 2, m_place.width() + 6, 58);
+        const QRect over = m_under.isEmpty() ? m_place : m_under;
+        const int below = kFrame.height() - over.bottom();
+        const QRect strip(over.left() - 3, over.bottom() + 1 + (below - 58) / 2, over.width() + 6, 58);
         p.fillRect(strip, faded(m_theme->background(), 0.94 * in));
         const QColor ink = m_theme->foreground();
         int left = strip.left() + 22;
@@ -579,6 +608,7 @@ private:
     QPointF m_pointer;
     bool m_cross = false;
     std::function<bool()> m_ready;
+    QRect m_under;
     Glide m_caption, m_cardIn, m_pictureIn, m_pictureCloser, m_pointerIn;
     QPointF m_closerAt;
 };
@@ -601,6 +631,7 @@ int main(int argc, char *argv[]) {
     QCommandLineParser asked;
     asked.addOptions({{"long", "The whole tour, not the short cut."},
                       {"plain", "The app alone: no captions, no keys shown, no card at the end."},
+                      {"agent", "A coding agent measuring in a terminal beside the window: tools/film-desktop starts it."},
                       {"scenes", "Only these scenes, in this order.", "a,b,..."},
                       {"list", "Say which scenes there are, and film nothing."}});
     asked.addHelpOption();
@@ -830,6 +861,15 @@ int main(int argc, char *argv[]) {
         if (film.isPlain())
             keep();
         film.quiet(false);
+    };
+
+    // What the film says to the agent's terminal, and reads from it.
+    const QString socket = qEnvironmentVariable("OMARI_FILM_TMUX");
+    auto tmux = [&](const QStringList &what) {
+        QProcess asked;
+        asked.start("tmux", QStringList{"-L", socket} + what);
+        asked.waitForFinished(5000);
+        return QString::fromUtf8(asked.readAllStandardOutput());
     };
 
     // Every scene there is. Which of them a film has, and in what order, is
@@ -1240,6 +1280,102 @@ int main(int argc, char *argv[]) {
              return true;
          }},
 
+        // ---- An agent measuring ----
+        // The terminal beside the window is tmux with a coding agent in it,
+        // which tools/film-desktop started: what is typed to it goes through
+        // tmux, so the keyboard stays with whoever sits at the desktop.
+
+        // The line that asks, a letter at a time, as it was typed.
+        {"agent-ask", "Ask your coding agent.", "", 0, Scene::Anywhere, {},
+         [&] {
+             film.hold(1.0);
+             const QString ask = qEnvironmentVariable("OMARI_FILM_ASK", "Measure both kidneys in abdomen.nii.gz and leave them in the viewer for me.");
+             QElapsedTimer clock;
+             clock.start();
+             qsizetype sent = 0;
+             film.lapse(
+                 [&] {
+                     const qsizetype due = std::min<qsizetype>(ask.size(), clock.elapsed() / 38);
+                     if (due > sent)
+                         tmux({"send-keys", "-t", "film", "-l", ask.mid(sent, due - sent)});
+                     sent = due;
+                     return sent == ask.size() && clock.elapsed() > ask.size() * 38 + 700;
+                 },
+                 1, 60);
+             tmux({"send-keys", "-t", "film", "Enter"});
+             film.live(0.6);
+             return true;
+         }},
+
+        // The agent at work, faster than it was, and each measurement in
+        // the window as it is saved.
+        {"agent-work", "It measures. The window follows.", QString("%1× speed").arg(kHaste), 0, Scene::Anywhere, {},
+         [&] {
+             bool worked = false;
+             QElapsedTimer idle;
+             const bool done = film.lapse(
+                 [&] {
+                     const QString pane = tmux({"capture-pane", "-p", "-t", "film"});
+                     if (pane.contains("esc to interrupt")) {
+                         worked = true;
+                         idle.invalidate();
+                     } else if (worked && !idle.isValid()) {
+                         idle.start();
+                     }
+                     return worked && idle.isValid() && idle.elapsed() > 2500;
+                 },
+                 kHaste, 600);
+             if (!done || backend.measurements()->count() == 0) {
+                 fputs("The agent left no measurement\n", stderr);
+                 return false;
+             }
+             // What it said at the end, for as long as it takes to see it.
+             film.hold(1.2);
+             return true;
+         }},
+
+        // Each of them in turn, on its own slice.
+        {"agent-walk", "Step through what it found.", "", 0, Scene::Anywhere, {},
+         [&] {
+             const int count = std::min(4, backend.measurements()->count());
+             for (int i = 0; i < count; ++i)
+                 film.key({"N"}, Qt::Key_N, {}, 0.8);
+             return true;
+         }},
+
+        // And all of them inside the body, seen through, from the front.
+        {"agent-glass", "And see it in 3D.", "", 0, Scene::Anywhere, {},
+         [&] {
+             const double front = qEnvironmentVariable("OMARI_FILM_FRONT", "0").toDouble();
+             film.quiet(true);
+             solidFrom(front - 35, 14);
+             if (QQuickItem *near = pane("solid.view"))
+                 QMetaObject::invokeMethod(near, "zoomBy", Q_ARG(double, 1.3));
+             window->setProperty("cut", false);
+             window->setProperty("glass", true);
+             window->setProperty("solidExplained", true);
+             film.quiet(false);
+             film.key({"4"}, Qt::Key_4, {}, 0.6);
+             QQuickItem *solid = pane("solid.view");
+             for (int i = 0; i < 100; ++i) {
+                 QMetaObject::invokeMethod(solid, "lookFrom", Q_ARG(double, front - 35 + (i + 1) * 0.7), Q_ARG(double, 14.0));
+                 film.hold(1.0 / kRate);
+             }
+             film.hold(0.5);
+             return true;
+         }},
+
+        {"agent-end", "", "", 3.0, Scene::Last, {},
+         [&] {
+             film.follow(nullptr);
+             film.card({"Omari", "github.com/yamz8/omari",
+                        "Measurements, not a diagnosis. The agent is Claude Code, shown faster than it worked.\n"
+                        "Scan: T2-weighted Kidney MRI Segmentation, Daniel et al., Zenodo 5153568 (CC BY 4.0)",
+                        true},
+                       12);
+             return true;
+         }},
+
         // ---- The whole tour ----
         // Each of these starts from what the one before it in kLong leaves,
         // and plays as it always has.
@@ -1436,7 +1572,11 @@ int main(int argc, char *argv[]) {
     }
 
     // The scenes asked for, each where it can be.
-    const QStringList names = asked.isSet("scenes") ? asked.value("scenes").split(',', Qt::SkipEmptyParts) : asked.isSet("long") ? kLong : asked.isSet("plain") ? kPlain : kShort;
+    const QStringList names = asked.isSet("scenes") ? asked.value("scenes").split(',', Qt::SkipEmptyParts) : asked.isSet("long") ? kLong : asked.isSet("agent") ? kAgent : asked.isSet("plain") ? kPlain : kShort;
+    if (asked.isSet("agent") && socket.isEmpty()) {
+        fputs("--agent needs the agent's terminal: tools/film-desktop --agent starts it\n", stderr);
+        return 1;
+    }
     QList<const Scene *> playing;
     for (const QString &name : names) {
         const auto found = std::find_if(scenes.begin(), scenes.end(), [&](const Scene &scene) { return scene.name == name; });
@@ -1468,7 +1608,25 @@ int main(int argc, char *argv[]) {
         // open, and the scan read.
         if (!window && scene->where != Scene::First) {
             film.quiet(true);
-            const bool there = open(1.0) && read(kTumor);
+            bool there = open(1.0) && read(asked.isSet("agent") ? 0 : kTumor);
+            // An abdomen is looked at from the front, through its middle, and
+            // the caption is under the terminal too.
+            if (there && asked.isSet("agent")) {
+                backend.setProperty("plane", 1);
+                backend.setProperty("slice", backend.property("sliceCount").toInt() / 2);
+                window->setProperty("pointingExplained", true);
+                QRect all;
+                for (const QJsonValue &value : hyprland("clients").array()) {
+                    const QJsonObject client = value.toObject();
+                    if (!client.value("class").toString().startsWith("omari-film"))
+                        continue;
+                    const QJsonArray at = client.value("at").toArray(), size = client.value("size").toArray();
+                    all |= QRect(std::lround((at[0].toInt() - origin.x()) * scale), std::lround((at[1].toInt() - origin.y()) * scale),
+                                 std::lround(size[0].toInt() * scale), std::lround(size[1].toInt() * scale));
+                }
+                film.under(all);
+                film.hold(0.5);
+            }
             film.quiet(false);
             if (!there)
                 return 1;
