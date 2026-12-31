@@ -185,7 +185,12 @@ Popup {
             { keys: "M", action: qsTr("Measure a distance with a ruler (Esc to stop)"), on: () => host.viewing, run: () => host.toggleTool("ruler") },
             { keys: "A", action: qsTr("Measure an angle: drag one arm, then click the other"), on: () => host.viewing, run: () => host.toggleTool("angle") },
             { keys: "G", action: qsTr("Measure the values in an ellipse (Shift for a circle)"), on: () => host.viewing, run: () => host.toggleTool("region") },
-            { keys: "Shift+G", action: qsTr("Measure the volume of what you click"), on: () => host.viewing, run: () => host.toggleTool("volume") },
+            { keys: "Shift+G", action: qsTr("Measure the volume of what you click"), on: () => host.viewing, run: () => host.toggleTool("volume") }
+        // Only there with something to go to: the two columns have no row
+        // to spare in the smallest window.
+        ].concat(backend.measurements.count > 0 ? [{ keys: "N  Shift+N", action: qsTr("Go to the next or previous measurement"), on: () => host.viewing,
+                                                     run: () => backend.measurements.showNext(1),
+                                                     byKey: { "shift+n": () => backend.measurements.showNext(-1) } }] : []).concat([
             { keys: "Del  Shift+Del", action: qsTr("Remove the selected measurement, or all of them"),
               on: () => host.viewing && backend.measurements.count > 0 && (panel.key !== "del" || backend.measurements.selected >= 0),
               run: () => backend.measurements.selected >= 0 ? backend.measurements.removeSelected() : host.removeAll(),
@@ -195,7 +200,7 @@ Popup {
               run: () => backend.measurements.undo(), byKey: { "ctrl+shift+z": () => backend.measurements.redo() } },
             { keys: "Ctrl+C", action: qsTr("Copy the measurements as a table"), on: () => host.viewing && backend.measurements.count > 0, run: () => host.copyMeasurements() },
             { keys: "Ctrl+S", action: qsTr("Save the measurements beside the scan"), on: () => host.viewing, run: () => host.saveMeasurements(null) }
-        ] },
+        ]) },
         { title: qsTr("App"), rows: [
             { keys: "F1", action: qsTr("Show or hide the shortcuts"), run: () => {} },
             { keys: "Q", action: qsTr("Quit"), run: () => host.close() }

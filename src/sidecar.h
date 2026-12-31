@@ -11,7 +11,8 @@ struct Volume;
 // The file beside a scan that keeps its measurements: what was drawn, where,
 // and on what grid, as JSON. Only geometry is kept; the numbers are worked
 // out again from the scan whenever it is read, so a file can't make a scan
-// say what it doesn't. Nothing about the patient goes in it. The file comes
+// say what it doesn't. Nothing about the patient goes in it but what a
+// note says, which is whatever its writer put there. The file comes
 // from the disk, so it is read as untrusted: bounded in size and count, and
 // anything that doesn't fit the scan it sits beside is refused.
 namespace sidecar {
@@ -21,7 +22,8 @@ namespace sidecar {
 // that can hold what is in it: one without a volume is still version 1, and
 // reads in an Omari from before there were any, while one with a volume
 // says it is from a later Omari there, rather than showing in part.
-constexpr int version = 2;
+// Version 3 added notes, and a file with one is written as version 3.
+constexpr int version = 3;
 // Far beyond what anyone draws, and small enough to read at once.
 constexpr qint64 maxBytes = 2 * 1024 * 1024;
 constexpr int maxMeasurements = 2000;
@@ -31,6 +33,8 @@ constexpr int maxMeasurements = 2000;
 // that no scan's values could step by.
 constexpr int maxVolumes = 64;
 constexpr double maxTolerance = 1e9;
+// A note is a few words beside a measurement, not a report.
+constexpr int maxNote = 80;
 
 // One measurement as the file keeps it. kind is 0 ruler, 1 angle, 2 region,
 // 3 volume, as Measurements::Kind; plane is 0 axial, 1 coronal, 2 sagittal;
@@ -46,7 +50,8 @@ constexpr double maxTolerance = 1e9;
 // from a scan that was replaced by another on the same grid, or in an Omari
 // that grows differently, is another region with another volume. One that
 // doesn't match doesn't fit the scan, and is skipped as any other that
-// doesn't (see fits).
+// doesn't (see fits). Any kind can carry a note: a few words that say what
+// was measured, as whoever measured it put them.
 struct Entry {
     int kind = 0;
     int plane = 0;
@@ -57,10 +62,12 @@ struct Entry {
     double tolerance = 0;
     qint64 voxels = 0;
     QString shape = QString();
+    QString note = QString();
     bool operator==(const Entry &other) const {
         return kind == other.kind && plane == other.plane && slice == other.slice && points == other.points
                && seed[0] == other.seed[0] && seed[1] == other.seed[1] && seed[2] == other.seed[2]
-               && time == other.time && tolerance == other.tolerance && voxels == other.voxels && shape == other.shape;
+               && time == other.time && tolerance == other.tolerance && voxels == other.voxels && shape == other.shape
+               && note == other.note;
     }
     bool operator!=(const Entry &other) const { return !(*this == other); }
 };
@@ -114,6 +121,10 @@ Read read(const QString &path, const Grid &grid);
 // Whether a volume grown again is the one the file has: as many voxels, in
 // the same places.
 bool fits(const Entry &entry, qint64 voxels, const QString &shape);
+
+// Whether a note can be kept: one line of no more than maxNote characters,
+// with nothing in it that isn't written out.
+bool goodNote(const QString &note);
 
 // The names the file and the window give kinds and planes.
 QString kindName(int kind);
