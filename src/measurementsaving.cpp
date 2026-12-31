@@ -18,6 +18,7 @@ QList<sidecar::Entry> Measurements::entries() const {
             continue;
         const Measurement &m = m_list[i];
         sidecar::Entry e{int(m.kind), m.plane, m.slice, m.points};
+        e.note = m.note;
         if (m.kind == Kind::Volume) {
             std::copy_n(m.seed, 3, e.seed);
             e.time = m.grownIn;
@@ -54,38 +55,14 @@ void Measurements::reload() {
     m_problem.clear();
     m_skipped = 0;
     m_unfitted = false;
+    m_outside = false;
+    m_onDisk = {};
     m_file.clear();
     if (m_backend->m_volume) {
         m_file = sidecar::pathFor(m_backend->m_path, m_backend->m_seriesFolder, m_backend->m_seriesId);
-        const sidecar::Read read = sidecar::read(m_file, sidecar::gridOf(*m_backend->m_volume));
-        m_problem = read.error;
-        m_skipped = read.skipped;
-        for (const sidecar::Entry &e : read.entries) {
-            Measurement m;
-            m.kind = Kind(e.kind);
-            m.plane = e.plane;
-            m.slice = e.slice;
-            m.points = e.points;
-            std::copy_n(e.seed, 3, m.seed);
-            m.grownIn = e.time;
-            m.tolerance = e.tolerance;
-            // Worked out from the scan, never taken from the file. A
-            // volume's region takes too long to make the window wait for:
-            // it is in the list at once, as the file has it, and is grown
-            // behind the window.
-            if (m.kind == Kind::Volume) {
-                m.awaited = ++m_lastAwaited;
-                m.grown = nothingGrown();
-                m.savedVoxels = e.voxels;
-                m.savedShape = e.shape;
-            }
-            compute(m);
-            m_list << m;
-        }
-        // What was read is what is saved, so it starts saved. A file read in
-        // part keeps what it couldn't read until it is replaced on purpose.
-        m_saved = read.entries;
+        take(sidecar::read(m_file, sidecar::gridOf(*m_backend->m_volume)), {});
     }
+    watch();
     emit changed();
     // The last scan's volumes are gone, whatever this one has.
     if (masked)
@@ -93,6 +70,111 @@ void Measurements::reload() {
     growSaved();
     if (m_backend->m_volume)
         emit opened(int(m_list.size()), m_problem, m_skipped);
+}
+
+void Measurements::take(const sidecar::Read &read, const QList<Measurement> &had) {
+    m_onDisk = read;
+    m_problem = read.error;
+    m_skipped = read.skipped;
+    for (const sidecar::Entry &e : read.entries) {
+        Measurement m;
+        m.kind = Kind(e.kind);
+        m.plane = e.plane;
+        m.slice = e.slice;
+        m.points = e.points;
+        std::copy_n(e.seed, 3, m.seed);
+        m.grownIn = e.time;
+        m.tolerance = e.tolerance;
+        m.note = e.note;
+        // Worked out from the scan, never taken from the file. A
+        // volume's region takes too long to make the window wait for:
+        // it is in the list at once, as the file has it, and is grown
+        // behind the window. One that shows already is the same region,
+        // being of the same voxel and tolerance and the shape the file has.
+        if (m.kind == Kind::Volume) {
+            for (const Measurement &old : had) {
+                if (old.kind == Kind::Volume && !old.awaited && old.grownIn == m.grownIn && old.tolerance == m.tolerance
+                    && std::equal(old.seed, old.seed + 3, m.seed) && sidecar::fits(e, old.grown->count, old.grown->shape)) {
+                    m.grown = old.grown;
+                    break;
+                }
+            }
+            if (!m.grown) {
+                m.awaited = ++m_lastAwaited;
+                m.grown = nothingGrown();
+                m.savedVoxels = e.voxels;
+                m.savedShape = e.shape;
+            }
+        }
+        compute(m);
+        m_list << m;
+    }
+    // What was read is what is saved, so it starts saved. A file read in
+    // part keeps what it couldn't read until it is replaced on purpose.
+    m_saved = read.entries;
+}
+
+void Measurements::watch() {
+    if (!m_watch.directories().isEmpty())
+        m_watch.removePaths(m_watch.directories());
+    if (!m_watch.files().isEmpty())
+        m_watch.removePaths(m_watch.files());
+    if (m_file.isEmpty())
+        return;
+    // The folder says when the file is made, replaced or taken away, and
+    // the file when it is written in place.
+    m_watch.addPath(QFileInfo(m_file).absolutePath());
+    if (QFileInfo::exists(m_file))
+        m_watch.addPath(m_file);
+}
+
+void Measurements::lookAgain() {
+    if (!m_backend->m_volume || m_file.isEmpty())
+        return;
+    // A press is growing a volume: once it is over.
+    if (growing()) {
+        m_look.start();
+        return;
+    }
+    // A file that was replaced is another file to watch.
+    if (QFileInfo::exists(m_file) && !m_watch.files().contains(m_file))
+        m_watch.addPath(m_file);
+    const sidecar::Read read = sidecar::read(m_file, sidecar::gridOf(*m_backend->m_volume));
+    if (read.exists == m_onDisk.exists && read.error == m_onDisk.error && read.skipped == m_onDisk.skipped
+        && read.entries == m_onDisk.entries)
+        return;
+    // Changes here that aren't saved stay, and so does the file: which of
+    // the two is kept is for the user to say, on saving.
+    if (unsaved()) {
+        m_onDisk = read;
+        if (!m_outside) {
+            m_outside = true;
+            emit changed();
+            emit changedOutside();
+        }
+        return;
+    }
+    const QList<Measurement> had = m_list;
+    const int selected = m_selected;
+    dropSaved();
+    m_list.clear();
+    m_undo.clear();
+    m_redo.clear();
+    m_changing = false;
+    m_unfinished = -1;
+    m_unfitted = false;
+    m_outside = false;
+    take(read, had);
+    // What was there before is at the front of a list that only grew.
+    int added = int(m_list.size() - had.size());
+    for (int i = 0; added > 0 && i < had.size(); ++i)
+        if (had.at(i).kind != m_list.at(i).kind || had.at(i).points != m_list.at(i).points
+            || !std::equal(had.at(i).seed, had.at(i).seed + 3, m_list.at(i).seed))
+            added = 0;
+    m_selected = added > 0 ? int(m_list.size()) - 1 : std::min(selected, int(m_list.size()) - 1);
+    emit changed();
+    growSaved();
+    emit arrived(added > 0 ? m_selected : -1, std::max(added, 0));
 }
 
 QString Measurements::save(bool replace) {
@@ -144,6 +226,10 @@ QString Measurements::save(bool replace) {
     m_problem.clear();
     m_skipped = 0;
     m_unfitted = false;
+    m_outside = false;
+    m_onDisk = {};
+    m_onDisk.exists = !list.isEmpty();
+    m_onDisk.entries = list;
     if (m_backend->m_error == "save-measurements") {
         m_backend->m_error.clear();
         m_backend->m_errorDetail.clear();

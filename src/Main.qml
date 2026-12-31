@@ -151,7 +151,8 @@ ApplicationWindow {
     property bool scanLetGo: false
     // Why the measurements saved beside the scan couldn't be read, if they
     // couldn't.
-    readonly property string fileProblem: win.fileProblemText(backend.measurements.problem, backend.measurements.skipped, translator.language)
+    readonly property string fileProblem: backend.measurements.outside ? win.fileProblemText("outside", 0, translator.language)
+                                         : win.fileProblemText(backend.measurements.problem, backend.measurements.skipped, translator.language)
     // The pane the keys act on: the single one, the large one of the three,
     // which is the active plane's, or the scan in 3D.
     readonly property Item activePane: backend.layout === 2 ? solid
@@ -274,6 +275,11 @@ ApplicationWindow {
     // `scan`, 0 the first and 1 the second; a ruler or an angle is only
     // geometry, the same over either.
     function plate(m, scan) {
+        // What it is, where the file beside the scan says, above its numbers.
+        const said = win.numbers(m, scan)
+        return m.note ? { label: [m.note].concat(said.label), brief: said.brief } : said
+    }
+    function numbers(m, scan) {
         if (m.kind === "ruler") {
             const length = (m.millimeters ? qsTr("%1 mm") : qsTr("%1 px")).arg(win.number(m.length, 1))
             return { label: [length], brief: length }
@@ -400,6 +406,7 @@ ApplicationWindow {
         case "version": return qsTr("The saved measurements are from a newer Omari.")
         case "grid": return qsTr("The saved measurements are of a scan with another grid.")
         case "partial": return qsTr("%Ln saved measurements don't fit this scan and aren't shown.", "", skipped)
+        case "outside": return qsTr("The saved measurements were changed outside this window.")
         default: return qsTr("The saved measurements file is damaged.")
         }
     }
@@ -616,6 +623,22 @@ ApplicationWindow {
             else if (count > 0)
                 win.tell(qsTr("Showing %Ln saved measurements", "", count))
         }
+        // Something else wrote the file while the scan is open, as the
+        // measure command does: the window shows what it holds now, and
+        // goes to what was added, so that it is seen where it is.
+        function onArrived(index, added) {
+            if (index >= 0)
+                backend.measurements.show(index)
+            if (backend.measurements.problem !== "")
+                win.tell(win.fileProblem)
+            else if (backend.measurements.count > 0)
+                win.tell(qsTr("Showing %Ln saved measurements", "", backend.measurements.count))
+            else
+                win.tell(qsTr("Removed the saved measurements"))
+        }
+        function onChangedOutside() {
+            win.tell(win.fileProblem)
+        }
         // A saved volume that came out as another region when it was grown
         // again doesn't fit the scan, and is said as the others that don't.
         function onUnfitted(skipped) {
@@ -744,6 +767,8 @@ ApplicationWindow {
     Shortcut { sequence: "A"; enabled: win.viewing; onActivated: win.toggleTool("angle") }
     Shortcut { sequence: "G"; enabled: win.viewing; onActivated: win.toggleTool("region") }
     Shortcut { sequence: "Shift+G"; enabled: win.viewing; onActivated: win.toggleTool("volume") }
+    Shortcut { sequence: "N"; enabled: win.viewing && backend.measurements.count > 0; onActivated: backend.measurements.showNext(1) }
+    Shortcut { sequence: "Shift+N"; enabled: win.viewing && backend.measurements.count > 0; onActivated: backend.measurements.showNext(-1) }
     Shortcut {
         sequences: ["Del", "Backspace"]
         enabled: win.viewing && backend.measurements.selected >= 0

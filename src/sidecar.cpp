@@ -79,6 +79,11 @@ bool entry(const QJsonValue &value, const Grid &grid, Entry *out) {
     e.kind = kind;
     e.plane = plane;
     e.slice = int(slice - 1);
+    if (object.contains("note")) {
+        if (!object.value("note").isString() || !goodNote(object.value("note").toString()))
+            return false;
+        e.note = object.value("note").toString();
+    }
     if (kind == 3) {
         // A voxel of the grid, on the slice it says it was clicked on, in a
         // volume the scan has, with a tolerance that is a distance.
@@ -147,6 +152,15 @@ QRectF Grid::pointBounds(int plane) const {
     return {-width, -height, 3 * width, 3 * height};
 }
 
+bool goodNote(const QString &note) {
+    if (note.size() > maxNote)
+        return false;
+    for (const QChar c : note)
+        if (!c.isPrint() && !c.isSurrogate())
+            return false;
+    return true;
+}
+
 bool fits(const Entry &entry, qint64 voxels, const QString &shape) {
     return entry.kind == 3 && voxels > 0 && voxels == entry.voxels && shape == entry.shape;
 }
@@ -175,25 +189,25 @@ QByteArray format(const QList<Entry> &entries, const Grid &grid) {
     QJsonArray list;
     int written = 1;
     for (const Entry &e : entries) {
-        if (e.kind == 3) {
-            written = 2;
-            list << QJsonObject{{"kind", kindName(e.kind)},
-                                {"plane", planeName(e.plane)},
-                                {"slice", e.slice + 1},
-                                {"seed", QJsonArray{e.seed[0] + 1, e.seed[1] + 1, e.seed[2] + 1}},
-                                {"volume", e.time + 1},
-                                {"tolerance", e.tolerance},
-                                {"voxels", e.voxels},
-                                {"shape", e.shape}};
-            continue;
+        QJsonObject item{{"kind", kindName(e.kind)}, {"plane", planeName(e.plane)}, {"slice", e.slice + 1}};
+        if (!e.note.isEmpty()) {
+            written = 3;
+            item.insert("note", e.note);
         }
-        QJsonArray points;
-        for (const QPointF &p : e.points)
-            points << QJsonArray{p.x(), p.y()};
-        list << QJsonObject{{"kind", kindName(e.kind)},
-                            {"plane", planeName(e.plane)},
-                            {"slice", e.slice + 1},
-                            {"points", points}};
+        if (e.kind == 3) {
+            written = std::max(written, 2);
+            item.insert("seed", QJsonArray{e.seed[0] + 1, e.seed[1] + 1, e.seed[2] + 1});
+            item.insert("volume", e.time + 1);
+            item.insert("tolerance", e.tolerance);
+            item.insert("voxels", e.voxels);
+            item.insert("shape", e.shape);
+        } else {
+            QJsonArray points;
+            for (const QPointF &p : e.points)
+                points << QJsonArray{p.x(), p.y()};
+            item.insert("points", points);
+        }
+        list << item;
     }
     const QJsonObject object{
         {"omari", "measurements"},

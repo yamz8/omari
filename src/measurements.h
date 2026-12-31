@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFileSystemWatcher>
 #include <QFutureWatcher>
 #include <QList>
 #include <QObject>
@@ -7,6 +8,7 @@
 #include <QString>
 #include <QVariantList>
 #include <QThreadPool>
+#include <QTimer>
 #include <QVariantMap>
 #include <QVector>
 
@@ -62,6 +64,7 @@ class Measurements : public QObject {
     //                region is still being grown again: it has its seed and
     //                tolerance, and until it arrives no voxels, no size and
     //                nothing to draw
+    //   note         a few words on what it is, where the file has them
     //   selected     whether it is the selected one
     Q_PROPERTY(QVariantList items READ items NOTIFY changed)
     Q_PROPERTY(int count READ count NOTIFY changed)
@@ -93,6 +96,11 @@ class Measurements : public QObject {
     // Whether saving would replace a file that couldn't be read whole, which
     // save only does when told to.
     Q_PROPERTY(bool guarded READ guarded NOTIFY changed)
+    // Whether the file was changed by something else (the measure command,
+    // another window) while this one has changes of its own that aren't
+    // saved: neither is put over the other until the user says, so saving
+    // is guarded as for a file that couldn't be read whole.
+    Q_PROPERTY(bool outside READ outside NOTIFY changed)
     // Whether a volume is being grown: from the press that starts one until
     // it is released and the region is found, or not.
     Q_PROPERTY(bool growing READ growing NOTIFY growingChanged)
@@ -125,6 +133,9 @@ public:
         // against (sidecar::fits).
         qint64 savedVoxels = 0;
         QString savedShape;
+        // A few words on what it is, from the file beside the scan, where
+        // the measure command puts them. Kept with it, and saved again.
+        QString note;
     };
 
     explicit Measurements(Backend *backend);
@@ -146,7 +157,8 @@ public:
     QString file() const { return m_file; }
     QString problem() const { return m_problem; }
     int skipped() const { return m_skipped; }
-    bool guarded() const { return !m_problem.isEmpty(); }
+    bool guarded() const { return !m_problem.isEmpty() || m_outside; }
+    bool outside() const { return m_outside; }
     bool growing() const { return m_held || m_growWatcher || m_shapeWatcher; }
     // The regions of the volumes, for whatever shows the scan in three
     // dimensions: each as it is kept, a box of the grid (grow.h), so that
@@ -200,6 +212,13 @@ public:
     // Selects a measurement by index, or none with -1. Selecting another
     // finishes an unfinished angle where it is.
     Q_INVOKABLE void select(int index);
+    // Selects a measurement and shows where it is: its plane, on its
+    // slice, and for a volume all three planes through the voxel it grew from.
+    Q_INVOKABLE void show(int index);
+    // Shows the measurement after the selected one, or with -1 the one
+    // before, going round at the ends; the first or the last when none is
+    // selected.
+    Q_INVOKABLE void showNext(int step = 1);
     // Removes a measurement; when it was the selected one, the one before it
     // is selected instead.
     Q_INVOKABLE void remove(int index);
@@ -254,6 +273,14 @@ signals:
     void discarded(int index);
     // What grownRegions gives has changed.
     void grownChanged();
+    // The file beside the scan was changed by something else, as by the
+    // measure command, and the list is now what it holds: `added` of them
+    // are new at its end, the last of which is at `index`; or -1 when it
+    // only lost some. Not said for a change this window saved itself.
+    void arrived(int index, int added);
+    // It was changed while this window has changes that aren't saved,
+    // which were left as they are (see outside).
+    void changedOutside();
     // The press was dragged further than a flood takes: the region is as
     // large as one gets, and stays so however far the drag goes on. Said
     // once for a press.
@@ -284,6 +311,14 @@ private:
     void restore(const Step &step);
     // Starts the scan that opened with what was saved beside it.
     void reload();
+    // Makes the list of what a file holds. A volume that `had` holds
+    // already, grown, isn't grown again.
+    void take(const sidecar::Read &read, const QList<Measurement> &had);
+    // Reads the file again after it changed on the disk, and shows what it
+    // holds now, unless there are changes here that it would lose.
+    void lookAgain();
+    // Watches the folder the file is in, and the file while there is one.
+    void watch();
     // The finished measurements, as the file keeps them.
     QList<sidecar::Entry> entries() const;
     // Shows the flood's region at the tolerance the press asks for, as a new
@@ -328,6 +363,13 @@ private:
     QList<sidecar::Entry> m_saved;
     QString m_problem;
     int m_skipped = 0;
+    // The file as it was last read or written here, to tell a change by
+    // something else from one of this window's own.
+    sidecar::Read m_onDisk;
+    bool m_outside = false;
+    QFileSystemWatcher m_watch;
+    // A change to a file comes as several: they are waited out.
+    QTimer m_look;
 
     // A flood takes a good part of a second on a large scan, so it runs
     // here, off the window's thread, one at a time. It hands no part of its

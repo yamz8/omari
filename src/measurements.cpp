@@ -61,6 +61,13 @@ Measurements::Measurements(Backend *backend) : QObject(backend), m_backend(backe
     m_pool.setMaxThreadCount(1);
     m_savedPool.setMaxThreadCount(1);
     connect(this, &Measurements::changed, this, &Measurements::noteGrown);
+    // The file beside the scan can be written by something else while the
+    // scan is open, as by the measure command: the window follows it.
+    m_look.setSingleShot(true);
+    m_look.setInterval(120);
+    connect(&m_look, &QTimer::timeout, this, &Measurements::lookAgain);
+    connect(&m_watch, &QFileSystemWatcher::directoryChanged, &m_look, qOverload<>(&QTimer::start));
+    connect(&m_watch, &QFileSystemWatcher::fileChanged, &m_look, qOverload<>(&QTimer::start));
     // A measurement is of the scan it was drawn on, so another scan or series
     // starts with those saved beside it, or without any.
     connect(backend, &Backend::scanChanged, this, &Measurements::reload);
@@ -162,6 +169,7 @@ QVariantMap Measurements::map(int index) const {
                     {"volume", m_time},
                     {"points", variants(m.points)},
                     {"millimeters", !m_backend->m_volume || scan::inMillimeters(*m_backend->m_volume, m.plane)},
+                    {"note", m.note},
                     {"selected", index == m_selected}};
     switch (m.kind) {
     case Kind::Ruler:
@@ -740,6 +748,36 @@ void Measurements::select(int index) {
     m_selected = index;
     settle();
     emit changed();
+}
+
+void Measurements::show(int index) {
+    if (index < 0 || index >= m_list.size() || !m_backend->m_volume)
+        return;
+    select(index);
+    const Measurement &m = m_list.at(index);
+    const Volume &v = *m_backend->m_volume;
+    int x = m.seed[0], y = m.seed[1], z = m.seed[2];
+    if (m.kind != Kind::Volume) {
+        // The middle of what was drawn, as PlaneView lays a slice out: z
+        // runs up a coronal or sagittal one.
+        QPointF middle;
+        for (const QPointF &p : m.points)
+            middle += p / m.points.size();
+        const int column = int(std::floor(middle.x())), row = int(std::floor(middle.y()));
+        x = m.plane == 2 ? m.slice : column;
+        y = m.plane == 0 ? row : m.plane == 1 ? m.slice : column;
+        z = m.plane == 0 ? m.slice : v.nz - 1 - row;
+    }
+    const int to[3] = {std::clamp(z, 0, v.nz - 1), std::clamp(y, 0, v.ny - 1), std::clamp(x, 0, v.nx - 1)};
+    m_backend->setPlane(m.plane);
+    m_backend->moveTo(to);
+}
+
+void Measurements::showNext(int step) {
+    const int count = int(m_list.size());
+    if (count == 0)
+        return;
+    show(m_selected < 0 ? (step < 0 ? count - 1 : 0) : ((m_selected + (step < 0 ? -1 : 1)) % count + count) % count);
 }
 
 void Measurements::setUnfinished(int index) {

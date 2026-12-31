@@ -50,6 +50,11 @@ bool write(const QString &path, const QByteArray &contents) {
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
 }
 
+QByteArray readFile(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
 int lines(const QString &path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
@@ -6163,7 +6168,7 @@ private slots:
         QCOMPARE(sidecar::parse("[]", g).error, QString("json"));
         QCOMPARE(sidecar::parse("{\"omari\":\"measurements\",\"version\":1}", g).error, QString("json"));
         QJsonObject edited = object;
-        edited["version"] = 3;
+        edited["version"] = sidecar::version + 1;
         QCOMPARE(sidecar::parse(QJsonDocument(edited).toJson(), g).error, QString("version"));
         edited["version"] = "1";
         QCOMPARE(sidecar::parse(QJsonDocument(edited).toJson(), g).error, QString("json"));
@@ -12162,6 +12167,226 @@ private slots:
         m.growTo(200);
         QCOMPARE(m.count(), 2);
         QCOMPARE(m.items()[0].toMap()["kind"].toString(), QString("volume"));
+    }
+    // The measure command writes what the window saves: a ruler, a region
+    // or a grown volume added to the file beside the scan, with a note.
+    void theMeasureCommandAddsToTheFileBesideTheScan() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/ball.nii";
+        const Volume ball = ballsIn(40, 48, 32, {1, 1, 1}, 100, {{14, 30, 20, 7, 200}});
+        const QByteArray scan = niftiOf(ball);
+        QVERIFY(write(path, scan));
+        const QString file = path + ".omari.json";
+        const auto found = scan::flood(ball, 14, 30, 20, 0);
+        const auto grown = scan::grownAt(ball, *found, found->automatic);
+
+        QByteArray out, errors;
+        QCOMPARE(runOmari({"measure", path, "--grow", "15,31,21", "--note", "A ball", "--json"}, &out, &errors), 0);
+        QJsonObject said = QJsonDocument::fromJson(out).object();
+        QCOMPARE(said["file"].toString(), file);
+        QCOMPARE(said["count"].toInt(), 1);
+        QJsonObject added = said["added"].toObject();
+        QCOMPARE(added["kind"].toString(), QString("volume"));
+        QCOMPARE(added["note"].toString(), QString("A ball"));
+        QCOMPARE(added["number"].toInt(), 1);
+        QCOMPARE(added["count"].toInt(), int(grown->count));
+        QCOMPARE(added["volume_mm3"].toDouble(), grown->volume);
+        // The file is the window's own, of the version that has notes, and
+        // reads back as the region it was grown as.
+        sidecar::Read read = sidecar::read(file, sidecar::gridOf(ball));
+        QCOMPARE(read.error, QString());
+        QCOMPARE(read.entries.size(), 1);
+        QCOMPARE(read.entries[0].note, QString("A ball"));
+        QVERIFY(sidecar::fits(read.entries[0], grown->count, grown->shape));
+        QVERIFY(readFile(file).contains("\"version\": 3"));
+
+        QCOMPARE(runOmari({"measure", path, "--slice", "21", "--ruler", "1,1,5,5"}, &out, &errors), 0);
+        QVERIFY2(out.startsWith("Added ruler on axial slice 21: 5.66 mm as number 2 of 2"), out.constData());
+        QCOMPARE(runOmari({"measure", path, "--plane", "coronal", "--slice", "31", "--center", "14.5,11.5", "--radius", "4,3",
+                           "--note", "Inside it", "--json"}, &out, &errors), 0);
+        added = QJsonDocument::fromJson(out).object()["added"].toObject();
+        QCOMPARE(added["kind"].toString(), QString("region"));
+        QCOMPARE(added["plane"].toString(), QString("coronal"));
+        QVERIFY(std::abs(added["mean"].toDouble() - 200) < 6);
+        QCOMPARE(runOmari({"measurements", path, "--json"}, &out), 0);
+        QJsonArray listed = QJsonDocument::fromJson(out).object()["measurements"].toArray();
+        QCOMPARE(listed.size(), 3);
+        QCOMPARE(listed[0].toObject()["note"].toString(), QString("A ball"));
+        QVERIFY(!listed[1].toObject().contains("note"));
+        QCOMPARE(listed[2].toObject()["note"].toString(), QString("Inside it"));
+        QCOMPARE(runOmari({"measurements", path}, &out), 0);
+        QVERIFY2(out.contains("\nA ball: volume from voxel 15,31,21"), out.constData());
+
+        // The saved volume shows in the 3D picture, and the note on a slice.
+        const QString picture = dir.path() + "/ball.png";
+        QCOMPARE(runOmari({"render", path, picture, "--style", "see-through", "--measured", "--json"}, &out, &errors), 0);
+        said = QJsonDocument::fromJson(out).object();
+        QCOMPARE(said["measured_volumes"].toInt(), 1);
+        QCOMPARE(said["marked_voxels"].toInt(), int(grown->count));
+        QCOMPARE(runOmari({"render", path, picture, "--measured", "--mark", path}, &out, &errors), 1);
+        QCOMPARE(runOmari({"export", path, picture, "--slice", "21", "--annotate", "--json"}, &out, &errors), 0);
+        QCOMPARE(QJsonDocument::fromJson(out).object()["measurements"].toInt(), 2);
+
+        // What it can't do it says, and the file stays as it was.
+        const QByteArray before = readFile(file);
+        const QList<QStringList> refused{
+            {"--grow", "15,31,21", "--ruler", "1,1,5,5"},
+            {"--note", "Alone"},
+            {"--center", "5,5"},
+            {"--ruler", "1,1,5"},
+            {"--ruler", "1,1,1,1"},
+            {"--ruler", "1,1,5000,5"},
+            {"--grow", "15,31,99"},
+            {"--grow", "15,31,21", "--slice", "3"},
+            {"--ruler", "1,1,5,5", "--tolerance", "3"},
+            {"--ruler", "1,1,5,5", "--slice", "99"},
+            {"--ruler", "1,1,5,5", "--note", QString(sidecar::maxNote + 1, 'a')},
+            {"--ruler", "1,1,5,5", "--note", "Two\nlines"},
+            {"--remove", "4"},
+            {"--remove", "1", "--note", "Gone"},
+            {"--clear", "--plane", "coronal"}};
+        for (const QStringList &arguments : refused) {
+            QCOMPARE(runOmari(QStringList{"measure", path} + arguments, &out, &errors), 1);
+            QVERIFY2(errors.startsWith("omari: "), errors.constData());
+            QCOMPARE(readFile(file), before);
+        }
+
+        QCOMPARE(runOmari({"measure", path, "--remove", "2", "--json"}, &out, &errors), 0);
+        QCOMPARE(QJsonDocument::fromJson(out).object()["count"].toInt(), 2);
+        read = sidecar::read(file, sidecar::gridOf(ball));
+        QCOMPARE(read.entries.size(), 2);
+        QCOMPARE(read.entries[1].note, QString("Inside it"));
+
+        // A file it can't read whole is never written over, nor a link.
+        QVERIFY(write(file, "{ not measurements"));
+        QCOMPARE(runOmari({"measure", path, "--ruler", "1,1,5,5"}, &out, &errors), 1);
+        QVERIFY2(errors.contains("left as it is"), errors.constData());
+        QCOMPARE(runOmari({"measure", path, "--clear"}, &out, &errors), 1);
+        QCOMPARE(readFile(file), QByteArray("{ not measurements"));
+        QVERIFY(QFile::remove(file));
+        QVERIFY(QFile::link(path, file));
+        QCOMPARE(runOmari({"measure", path, "--ruler", "1,1,5,5"}, &out, &errors), 1);
+        QVERIFY(QFile::remove(file));
+
+        // Cleared, the file goes; and the scan was never touched.
+        QCOMPARE(runOmari({"measure", path, "--ruler", "1,1,5,5"}, &out, &errors), 0);
+        QVERIFY(readFile(file).contains("\"version\": 1"));
+        QCOMPARE(runOmari({"measure", path, "--clear"}, &out, &errors), 0);
+        QVERIFY(!QFileInfo::exists(file));
+        QCOMPARE(readFile(path), scan);
+    }
+
+    // A note is a few words on one line, kept with any kind of measurement.
+    void aNoteIsKeptWithItsMeasurement() {
+        const sidecar::Grid g{8, 6, 4, 1, 2, 3};
+        sidecar::Entry ruler{0, 0, 1, {{1, 1}, {5, 5}}};
+        ruler.note = "Längs · 長さ";
+        const QByteArray bytes = sidecar::format({ruler}, g);
+        QCOMPARE(sidecar::parse(bytes, g).entries, QList<sidecar::Entry>{ruler});
+        QVERIFY(sidecar::goodNote(QString(sidecar::maxNote, 'a')));
+        QVERIFY(!sidecar::goodNote(QString(sidecar::maxNote + 1, 'a')));
+        QVERIFY(!sidecar::goodNote("a\tb"));
+        // One that isn't a note makes its measurement one that doesn't fit.
+        QJsonObject object = QJsonDocument::fromJson(bytes).object();
+        for (const QJsonValue &bad : {QJsonValue(3), QJsonValue("Two\nlines"), QJsonValue(QString(sidecar::maxNote + 1, 'a'))}) {
+            QJsonArray list = object["measurements"].toArray();
+            QJsonObject item = list[0].toObject();
+            item["note"] = bad;
+            list[0] = item;
+            object["measurements"] = list;
+            const sidecar::Read read = sidecar::parse(QJsonDocument(object).toJson(), g);
+            QCOMPARE(read.error, QString("partial"));
+            QCOMPARE(read.skipped, 1);
+        }
+    }
+
+    // What the measure command adds while the scan is open shows in the
+    // window, which goes to it; changes made here are never lost to it.
+    void theWindowShowsWhatTheMeasureCommandAdds() {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/ball.nii";
+        const Volume ball = ballsIn(40, 48, 32, {1, 1, 1}, 100, {{14, 30, 20, 7, 200}});
+        QVERIFY(write(path, niftiOf(ball)));
+        const QString file = path + ".omari.json";
+        Backend backend;
+        Measurements &m = *backend.measurements();
+        backend.openPath(path);
+        QTRY_VERIFY(backend.loaded());
+        QSignalSpy arrived(&m, &Measurements::arrived);
+        QSignalSpy outside(&m, &Measurements::changedOutside);
+        // The window does what the signal asks of it.
+        connect(&m, &Measurements::arrived, this, [&](int index) {
+            if (index >= 0)
+                m.show(index);
+        });
+
+        QByteArray out, errors;
+        QCOMPARE(runOmari({"measure", path, "--grow", "15,31,21", "--plane", "coronal", "--note", "A ball"}, &out, &errors), 0);
+        QTRY_COMPARE(arrived.size(), 1);
+        QCOMPARE(arrived[0][0].toInt(), 0);
+        QCOMPARE(arrived[0][1].toInt(), 1);
+        QCOMPARE(m.count(), 1);
+        QCOMPARE(m.selected(), 0);
+        QCOMPARE(m.current()["note"].toString(), QString("A ball"));
+        QVERIFY(!m.unsaved());
+        QVERIFY(!m.canUndo());
+        // On its plane, with all three planes through the voxel it grew from.
+        QCOMPARE(backend.plane(), 1);
+        QCOMPARE(backend.slice(), 30);
+        QTRY_VERIFY(!m.items()[0].toMap().contains("pending"));
+        const int voxels = m.items()[0].toMap()["count"].toInt();
+        QVERIFY(voxels > 1000);
+
+        // The next one arrives beside it: the volume isn't grown again.
+        QCOMPARE(runOmari({"measure", path, "--slice", "21", "--ruler", "1,1,5,5"}, &out, &errors), 0);
+        QTRY_COMPARE(arrived.size(), 2);
+        QCOMPARE(m.count(), 2);
+        QVERIFY(!m.items()[0].toMap().contains("pending"));
+        QCOMPARE(m.items()[0].toMap()["count"].toInt(), voxels);
+        QCOMPARE(m.selected(), 1);
+        QCOMPARE(backend.plane(), 0);
+        QCOMPARE(backend.slice(), 20);
+        // N goes round them.
+        m.showNext(1);
+        QCOMPARE(m.selected(), 0);
+        QCOMPARE(backend.plane(), 1);
+        m.showNext(-1);
+        QCOMPARE(m.selected(), 1);
+
+        // Saving here isn't taken for a change from outside.
+        m.add("ruler", 0, 20, {QPointF(2, 2), QPointF(9, 2)});
+        QCOMPARE(m.save(), QString("saved"));
+        QTest::qWait(400);
+        QCOMPARE(arrived.size(), 2);
+        QVERIFY(!m.outside());
+
+        // With a change here that isn't saved, the file's change waits:
+        // the list stays, and saving asks first.
+        m.add("ruler", 0, 20, {QPointF(3, 3), QPointF(3, 9)});
+        QVERIFY(m.unsaved());
+        QCOMPARE(runOmari({"measure", path, "--slice", "21", "--ruler", "10,10,12,12"}, &out, &errors), 0);
+        QTRY_COMPARE(outside.size(), 1);
+        QVERIFY(m.outside());
+        QCOMPARE(m.count(), 4);
+        QCOMPARE(arrived.size(), 2);
+        QVERIFY(m.guarded());
+        QCOMPARE(m.save(), QString("guarded"));
+        QCOMPARE(sidecar::read(file, sidecar::gridOf(ball)).entries.size(), 4);
+        QCOMPARE(m.save(true), QString("saved"));
+        QVERIFY(!m.outside());
+        QVERIFY(!m.guarded());
+        QCOMPARE(sidecar::read(file, sidecar::gridOf(ball)).entries.size(), 4);
+        QCOMPARE(sidecar::read(file, sidecar::gridOf(ball)).entries[3].points[1], QPointF(3, 9));
+
+        // One taken out, and all of them.
+        QCOMPARE(runOmari({"measure", path, "--remove", "2"}, &out, &errors), 0);
+        QTRY_COMPARE(m.count(), 3);
+        QCOMPARE(arrived.last()[0].toInt(), -1);
+        QVERIFY(!m.items()[0].toMap().contains("pending"));
+        QCOMPARE(runOmari({"measure", path, "--clear"}, &out, &errors), 0);
+        QTRY_COMPARE(m.count(), 0);
+        QVERIFY(!m.unsaved());
+        QVERIFY(!grownMask(m));
     }
 };
 
